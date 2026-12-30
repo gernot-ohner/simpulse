@@ -55,7 +55,8 @@ A process is a value of the model's own type, usually an enum with one variant p
 ```
 
 - `Model<P>` owns the simulation state (`Sim`) and the processes. `Model.run` and `Model.run_until` execute wakes, and `Model.finish` closes every process and returns a `Report`.
-- A process asks to be woken with `sim.hold` or `sim.request`. A granted request is always an event: the process is woken and takes its unit with `sim.collect()`.
+- A process asks to be woken with `sim.hold` or `sim.request`. A granted request is always an event: the process is woken and takes its unit with `sim.collect()`. A release is an event too, as in SimPy: the next in line is granted when it is processed.
+- Keep to one outstanding hold or request per process until M3 brings cancellation.
 - A `Unit` is linear, so a process that drops one does not compile.
 - Nothing on a `Model` or a `Sim` fails except `Model.finish`, which reports the first model error.
 - Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
@@ -71,7 +72,7 @@ A process is a value of the model's own type, usually an enum with one variant p
 blood run queue.main -- 100000
 ```
 
-It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 127 to 130 ms in a release build on an Apple M1 Pro, and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
+It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 184 to 199 ms in a release build on an Apple M1 Pro, and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
 
 ## Contents
 

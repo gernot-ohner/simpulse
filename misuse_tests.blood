@@ -90,3 +90,12 @@ test "a horizon at the current time runs the urgent events of this instant" {
     assert m.sim.now() == 0.0
     assert notes(Model.finish(move m)?) == "0@0.0 "
 }
+
+test "a model can ask whether it has failed before it is finished" {
+    let m = Model.new<Clumsy>()
+    assert m.sim.failure() == .None
+    m.spawn(Clumsy.HoldsForNobody)
+    m.run()
+    assert m.sim.failure() == .Some(ModelError.UnknownProcess { pid: 7 })
+    let _ = fault_of(move m)
+}
