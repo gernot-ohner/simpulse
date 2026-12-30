@@ -344,7 +344,7 @@ Status on 30 December 2026:
 - M2 is built on the branch `m2-process-layer` and meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. The branch also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package.
 - M3 to M5 have not been started.
 
-The library and the example have 139 tests between them.
+The library and the example have 140 tests between them.
 
 ## 6. Open questions
 
