@@ -1,0 +1,24 @@
+namespace tasks_spike
+
+// One process: k holds of (1 + id % 7) simulated ms each.
+priv fn hold_k(id: u64, k: u64) needs { std.tasks.Tasks } {
+    for j in 0..k {
+        std.tasks.sleep(std.time.Duration { ns: (1 + (id % 7u64).to_i64()) * 1000000 }) ?? ()
+    }
+}
+
+// n concurrent processes, each doing k holds. Returns how many finished.
+priv fn many(n: u64, k: u64) -> u64 needs { std.tasks.Tasks } {
+    let done = std.sync.Atomic.new(0u64)
+    scope {
+        let ts = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..n {
+            ts.push(fork {
+                hold_k(i, k)
+                let _ = done.fetch_add(1u64, std.sync.Ordering.Relaxed)
+            })
+        }
+        for t in move ts { std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Atomic.into_inner(move done)
+}

@@ -1,0 +1,25 @@
+namespace tasks_spike
+
+// What the VM engine can and cannot run. The skipped tests are refused by the VM;
+// spike/run.sh removes the @skip lines in a temporary copy to show it.
+
+test "vm runs 100 processes x 100 holds" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        assert many(100u64, 100u64) == 100u64
+        assert std.sys.Clock.now() == 700000000u64
+    }
+}
+
+test "vm runs 2000 processes x 5 holds" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } { assert many(2000u64, 5u64) == 2000u64 }
+}
+
+@skip("exhausts the VM's 64 MiB byte cap; see spike/README.md")
+test "vm limit: 100 processes x 300 holds" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } { assert many(100u64, 300u64) == 100u64 }
+}
+
+@skip("hits the VM's host depth limit; see spike/README.md")
+test "vm limit: 4000 processes x 2 holds" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } { assert many(4000u64, 2u64) == 4000u64 }
+}

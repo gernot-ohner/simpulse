@@ -1,0 +1,9 @@
+namespace tasks_spike
+
+test "a package can provide its own clock" {
+    provide { VClock } { assert std.sys.Clock.now() == 42u64 }
+}
+
+test "a package can wrap the task service" {
+    provide { std.tasks.Tasks.Deterministic, Narrow } { assert std.tasks.Tasks.width() == 1u64 }
+}

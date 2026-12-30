@@ -1,0 +1,66 @@
+namespace process_spike
+
+// Deterministic integer-valued inputs (a small LCG), so every sum is exact in an f64.
+@overflow(wrap)
+pub fn lcg(x: u64) -> u64 { x * 6364136223846793005u64 + 1442695040888963407u64 }
+
+@derive(Copy)
+pub struct Outcome {
+    events: u64,
+    mismatches: u64,      // customers whose wait differs from the Lindley recursion
+    total_wait: f64,
+    weighted_wait: f64,   // sum of wait * (position + 1): catches waits attached to the wrong customer
+    setup_ns: u64,
+    run_ns: u64,
+}
+
+// Runs n customers through a single-server FIFO queue.
+// `chained` false: every arrival is put on the event list up front (a list of n entries).
+// `chained` true: each arrival schedules the next, as a source process would (a short list).
+pub fn gg1(n: u64, seed: u64, chained: bool) -> Outcome {
+    let t0 = std.perf.now_ns()
+    let s = Sim.new()
+    let r = Resource.new(1)
+    let procs = Vec.new_linear<Customer>()
+    let lindley = Vec.new<f64>()
+    let gaps = Vec.new<f64>()
+    let services = Vec.new<f64>()
+    let state = seed
+    for i in 0..n {
+        state = lcg(state)
+        gaps.push(((state >> 33) % 10u64).to_f64() + 1.0)
+        state = lcg(state)
+        services.push(((state >> 33) % 9u64).to_f64() + 1.0)
+    }
+    let t = 0.0
+    let w = 0.0
+    for i in 0..n {
+        if i > 0 {
+            let cand = w + services[i - 1] - gaps[i]
+            w = if cand > 0.0 { cand } else { 0.0 }
+        }
+        lindley.push(w)
+        t = t + gaps[i]
+        let next_gap = if chained && i + 1 < n { gaps[i + 1] } else { -1.0 }
+        procs.push_linear(Customer.Arriving { service: services[i], next_gap })
+        if !chained || i == 0 {
+            s.fel.push(Ev { t, prio: 1, seq: s.seq, pid: i })
+            s.seq = s.seq + 1
+        }
+    }
+    let t1 = std.perf.now_ns()
+    let events = run<Customer>(mut procs, mut s, mut r)
+    let t2 = std.perf.now_ns()
+    let bad = 0u64
+    let total = 0.0
+    let weighted = 0.0
+    let i = 0u64
+    Vec.drain_with(move procs) { move c =>
+        let wait = Customer.finish(move c)
+        if wait != lindley[i] { bad = bad + 1 }
+        total = total + wait
+        weighted = weighted + wait * (i + 1u64).to_f64()
+        i = i + 1
+    }
+    Outcome { events, mismatches: bad, total_wait: total, weighted_wait: weighted, setup_ns: t1 - t0, run_ns: t2 - t1 }
+}

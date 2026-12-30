@@ -1,0 +1,59 @@
+# M0 feasibility spike
+
+Small experiments that back the statements the [spec](../docs/spec.md) marks "verified". They are evidence, not library code, and nothing here is part of the `simpulse` package.
+
+Run all of them from the repository root:
+
+```
+spike/run.sh
+```
+
+The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy environment described in the top-level README. It takes about half a minute and ends with `all spike checks passed`.
+
+## What is here
+
+| Path | What it shows |
+| --- | --- |
+| `tasks/` | A Blood package about the task system: what draft 0.1 of the spec wanted to build on |
+| `process/` | A Blood package with the state-machine design that replaced it |
+| `refused/` | Four programs the compiler must reject, each with the diagnostic it must give |
+| `simpy/` | Checks of SimPy 4.1 itself, and the prototype's queue written in SimPy |
+
+## Findings
+
+Measured on 30 December 2026 with Blood 0.0.28, SimPy 4.1.2 and Python 3.11.5 on an Apple M1 Pro (8 cores).
+
+### Tasks cannot carry simulated time in compiled code (OPEN-1)
+
+- `tasks/order_tests.blood`: three tasks that sleep 3, 1 and 2 simulated seconds wake in the order 2, 3, 1 under `blood test --engine vm`.
+- `blood run tasks_spike.main -- native`: the same code in a compiled binary wakes them in fork order with the clock at zero, and takes six seconds of wall time.
+- `tasks/layers.blood`: a package may provide its own `std.sys.Clock` layer and may wrap `std.tasks.Tasks`.
+- `refused/fork_layer.blood.txt`: a package may not implement `fork`.
+- `tasks/limits_tests.blood`: the VM runs 100 processes making 100 holds each, and 2,000 making 5 each. It refuses 100 making 300 each (a 64 MiB byte cap) and 4,000 making 2 each (a depth limit). Those two tests are marked `@skip`; the script removes the mark in a temporary copy.
+
+### Thread-backed processes are possible but small (section 3.3)
+
+`blood run tasks_spike.main -- threads N ROUNDS` runs N processes as `PoolTasks` tasks that block between holds. With a carrier limit of 254, 253 processes ran and 254 never finished. Throughput was between 150,000 and 200,000 holds a second.
+
+### State-machine processes work (section 3.3, OPEN-2, OPEN-5)
+
+- `process/kernel.blood`: an event list ordered by (time, priority, sequence), a resource whose units are linear tokens, and a `Process` trait.
+- `process/customer.blood`: a customer of a single-server queue as a linear enum.
+- `process/queue_tests.blood`: for eight seeds, every one of 2,000 waiting times equals the Lindley recursion, on both test engines.
+- `refused/leaked_unit.blood.txt`: dropping a state that holds a unit is rejected.
+- `refused/stored_capture.blood.txt` and `refused/fallible_callback.blood.txt`: a stored callback cannot capture and cannot declare a failure.
+
+### SimPy 4.1 (sections 3.2 and 4.4)
+
+- `simpy/priority.py`: an interrupt beats a timeout at the same time, `run(until=T)` stops before ordinary events at T, and a new process starts before ordinary events at the same time.
+- `simpy/gg1.py`: the prototype's queue in SimPy on identical inputs. The script checks that both give the same waiting times.
+
+Event-loop times for one million customers:
+
+| Implementation | Time | Events |
+| --- | --- | --- |
+| SimPy 4.1.2 | 6.2 s | 6.0 million |
+| Prototype, each arrival schedules the next | 38 ms | 2.85 million |
+| Prototype, all arrivals on the event list up front | 521 ms | 2.85 million |
+
+The prototype does much less per event than SimPy: it has no cancellation, trace, condition events or statistics. The numbers say the design is not slow; they do not predict the library's speed.

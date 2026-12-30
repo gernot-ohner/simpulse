@@ -1,0 +1,17 @@
+namespace tasks_spike
+
+// A third-party layer for the clock service is accepted.
+pub layer VClock: std.sys.Clock {
+    fn now() -> u64 { 42u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 42 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { }
+}
+
+// A third-party layer may wrap the task service and override `width`, `carrier_limit`,
+// `cancel` and `is_cancelled`. The scheduling operations must be delegated with `..`;
+// implementing one is refused (spike/refused/fork_layer.blood.txt).
+pub layer Narrow: std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { 1u64 }
+    ..
+}

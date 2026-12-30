@@ -1,0 +1,12 @@
+// into: spike/tasks
+// expect: cannot implement `std.tasks.Tasks.fork`
+namespace tasks_spike
+
+// A third-party scheduler: it implements `fork` itself instead of delegating it.
+pub layer MySched: std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn fork(frame: std.tasks.ScopeFrame, job: || -> ()) -> std.tasks.Task<(), std.tasks.NoError> {
+        job()
+        std.tasks.Tasks.fork(frame, { => () })
+    }
+    ..
+}

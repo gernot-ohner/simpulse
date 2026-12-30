@@ -1,0 +1,55 @@
+namespace process_spike
+
+// One customer of a single-server FIFO queue. The unit it holds lives in its state.
+pub linear enum Customer {
+    Arriving { service: f64, next_gap: f64 },
+    Queued { arrived: f64, service: f64 },
+    Serving { wait: f64, unit: Unit },
+    Done { wait: f64 },
+}
+
+impl Process for Customer {
+    fn resume(mut p: Customer, pid: u64, mut s: Sim, mut r: Resource) {
+        let old = std.mem.replace(mut p, Customer.Done { wait: 0.0 })
+        let next = match move old {
+            .Arriving { service, next_gap } => {
+                // A source in miniature: each arrival schedules the next one.
+                if next_gap >= 0.0 { s.wake(next_gap, 1, pid + 1u64) }
+                match r.seize(pid) {
+                    .Some(unit) => {
+                        s.wake(service, 1, pid)
+                        Customer.Serving { wait: 0.0, unit }
+                    }
+                    .None => Customer.Queued { arrived: s.now, service }
+                }
+            }
+            .Queued { arrived, service } => {
+                let unit = r.collect()
+                s.wake(service, 1, pid)
+                Customer.Serving { wait: s.now - arrived, unit }
+            }
+            .Serving { wait, unit } => {
+                r.release(move unit, mut s)
+                Customer.Done { wait }
+            }
+            .Done { wait } => Customer.Done { wait }
+        }
+        let placeholder = std.mem.replace(mut p, move next)
+        let _ = Customer.finish(move placeholder)
+    }
+}
+
+// Consumes a customer and returns its waiting time, or a negative number if it never
+// finished. Every variant has to be handled here: dropping one that holds a unit is
+// refused by the compiler (spike/refused/leaked_unit.blood.txt).
+pub fn Customer.finish(move c: Customer) -> f64 {
+    match move c {
+        .Done { wait } => wait,
+        .Arriving { .. } => -1.0,
+        .Queued { .. } => -1.0,
+        .Serving { wait, unit } => {
+            let Unit { .. } = move unit
+            -2.0
+        }
+    }
+}

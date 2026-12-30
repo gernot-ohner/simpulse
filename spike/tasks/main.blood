@@ -1,0 +1,28 @@
+namespace tasks_spike
+
+// blood run tasks_spike.main -- native
+//     Runs `run_three` in a compiled binary under Tasks.Deterministic and SimClock.
+// blood run tasks_spike.main -- threads N ROUNDS
+//     Runs N thread-backed processes for ROUNDS holds each on PoolTasks.
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let a = std.os.args()
+    if a.len() > 0 && a[0] == "threads" {
+        let n = if a.len() > 1 { std.num.parse_u64(a[1])? } else { 100u64 }
+        let rounds = if a.len() > 2 { std.num.parse_u64(a[2])? } else { 100u64 }
+        provide { std.tasks.PoolTasks } {
+            let w = std.tasks.Tasks.width()
+            let c = std.tasks.Tasks.carrier_limit()
+            // Printed first: with N at the carrier limit the run below never returns.
+            std.sys.Stdio.write_out("width=$w carrier_limit=$c\n")?
+            let t0 = std.sys.Clock.now()
+            let total = baton(n, rounds)
+            let ms = (std.sys.Clock.now() - t0) / 1000000u64
+            std.sys.Stdio.write_out("procs=$n holds=$total millis=$ms\n")?
+        }
+    } else {
+        let t0 = std.sys.Clock.now()
+        let out = provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } { run_three() }
+        let ms = (std.sys.Clock.now() - t0) / 1000000u64
+        std.sys.Stdio.write_out("order=$out\nwall_millis=$ms\n")?
+    }
+}
