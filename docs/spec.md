@@ -1,6 +1,6 @@
 # Discrete-event simulation library for Blood: specification
 
-Draft 0.1, 30 December 2026. Working package name: `des`.
+Draft 0.1, 30 December 2026. Working package name: `simpulse`.
 
 Blood is at 0.0.27 and pre-alpha. Every Blood identifier in this document that is not quoted from Blood's own material is a proposal, and no code here has been compiled. Items marked OPEN have to be settled by a feasibility spike (milestone M0) before anything else is built.
 
@@ -68,15 +68,15 @@ OPEN-2: how linear tokens behave when the losing branch of a `race` is cancelled
 An illustrative process, in unverified syntax:
 
 ```
-fn customer(server: des.Resource, service: des.Dist) -> ()
-    needs { des.Sim, des.Rng }
-    fails { des.Interrupted }
+fn customer(server: simpulse.Resource, service: simpulse.Dist) -> ()
+    needs { simpulse.Sim, simpulse.Rng }
+    fails { simpulse.Interrupted }
 {
-    let arrived = des.now()
+    let arrived = simpulse.now()
     let unit = server.seize()?
     defer server.release(move unit)
-    des.record("wait", des.now() - arrived)
-    des.hold(service.sample())?
+    simpulse.record("wait", simpulse.now() - arrived)
+    simpulse.hold(service.sample())?
 }
 ```
 

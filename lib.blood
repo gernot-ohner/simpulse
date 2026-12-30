@@ -1,9 +1,9 @@
-namespace des
+namespace simpulse
 
 pub fn greet() -> str {
-    "hello from des\n"
+    "hello from simpulse\n"
 }
 
 test "greets" {
-    assert greet() == "hello from des\n"
+    assert greet() == "hello from simpulse\n"
 }
