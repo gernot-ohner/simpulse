@@ -20,7 +20,7 @@ scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
     sed -e 's/"\.", //' -e 's/"examples\/queue", //' workspace.blood > "$dst/workspace.blood"
-    cp -R spike/tasks spike/process spike/services "$dst/spike/"
+    cp -R spike/tasks spike/process spike/services spike/copies "$dst/spike/"
     echo "$dst"
 }
 
@@ -47,6 +47,14 @@ out=$(cd "$dst" && "$BLOOD" test -k "vm limit" --engine vm 2>&1 || true)
 grep -q "VM byte cap spent" <<<"$out" || fail "100 processes x 300 holds did not hit the VM byte cap"
 grep -q "host_depth_limit" <<<"$out" || fail "4000 processes did not hit the VM depth limit"
 echo "VM refused both workloads: byte cap and host depth limit"
+
+step "match move copies every owned binding but the last"
+dst=$(scratch_copy copy_trap)
+sed -i.bak '/^@skip/d' "$dst/spike/copies/copies_tests.blood"
+out=$(cd "$dst" && "$BLOOD" test copies_spike --engine native 2>&1 || true)
+grep -q "passed=1 failed=1" <<<"$out" || fail "expected the list-last test to pass and the list-first test to fail"
+grep -q "buffer_copy_budget_exceeded" <<<"$out" || fail "a list bound before the last binding was not copied"
+echo "list bound last: moved; list bound first: copied on every step (budget trap)"
 
 step "deterministic runner in a compiled binary (sleeps about 6 s)"
 "$BLOOD" build tasks_spike.main --release -o "$TMP/tasks_spike" 2>&1 | tail -1

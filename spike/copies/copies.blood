@@ -1,0 +1,41 @@
+namespace copies_spike
+
+// When does `match move` copy a list? A state machine takes its state apart and rebuilds it
+// on every step. For a type that contains a linear value, Blood 0.0.28 moves out only the
+// binding written last in the arm's pattern and deep-copies every owned binding before it.
+// The order of the fields in the declaration and in the rebuilt value does not matter.
+
+pub linear struct Token {}
+
+pub fn spend(move t: Token) { let Token {} = move t }
+
+pub linear enum State {
+    Waiting { list: Vec<f64>, count: u64 },
+    Holding { token: Token },
+}
+
+/// The list is bound last: it is moved.
+pub fn step_list_last(move s: State) -> State {
+    match move s {
+        .Waiting { count, list } => State.Waiting { list, count: count + 1 },
+        .Holding { token } => State.Holding { token }
+    }
+}
+
+/// The list is bound before the last binding: it is copied on every step.
+pub fn step_list_first(move s: State) -> State {
+    match move s {
+        .Waiting { list, count } => State.Waiting { list, count: count + 1 },
+        .Holding { token } => State.Holding { token }
+    }
+}
+
+pub fn count_of(move s: State) -> u64 {
+    match move s {
+        .Waiting { count, .. } => count,
+        .Holding { token } => {
+            spend(move token)
+            0
+        }
+    }
+}

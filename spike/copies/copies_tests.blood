@@ -1,0 +1,24 @@
+namespace copies_spike
+
+@budget(max_buffer_copies: 0)
+priv fn steps_list_last(n: u64) -> u64 {
+    let s = State.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    for i in 0..n { s = step_list_last(move s) }
+    count_of(move s)
+}
+
+@budget(max_buffer_copies: 0)
+priv fn steps_list_first(n: u64) -> u64 {
+    let s = State.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    for i in 0..n { s = step_list_first(move s) }
+    count_of(move s)
+}
+
+test "a list bound last in the pattern is moved, not copied" {
+    assert steps_list_last(1000) == 1000
+}
+
+@skip("traps with buffer_copy_budget_exceeded, which is the finding; spike/run.sh runs it")
+test "copy trap: a list bound before the last binding is copied on every step" {
+    assert steps_list_first(1000) == 1000
+}

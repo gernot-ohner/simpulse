@@ -167,8 +167,9 @@ priv fn grant_waiting(mut sim: Sim, index: u64) {
 }
 
 /// Gives the simulation state a series of numbers to hold: arrival times, service times, a
-/// routing table. Lists belong here and not in the state of a process, because a process's
-/// state is taken apart on every wake, and Blood copies a list each time that happens.
+/// routing table. Lists belong here and not in the state of a process. A state is taken
+/// apart with `match move` on every wake, and Blood 0.0.28 then copies every owned field
+/// except the one bound last in the pattern (see `spike/copies`).
 pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
     sim.series.push(values)
     SeriesId { index: sim.series.len() - 1 }
