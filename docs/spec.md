@@ -43,7 +43,13 @@ OPEN-3: whether to offer an integer-tick time type as a compile-time alternative
 
 Executed events follow a total order on the key (time, priority, sequence). Priority has two levels, urgent (0) and normal (1). Sequence is a counter incremented at scheduling time. This is SimPy's rule, adopted so that the two implementations are comparable and so that simultaneous events have a documented, reproducible order.
 
-The two levels are the kernel's tie-break among events at the same time, and model code does not choose them. SimPy uses urgent for starting a process and for delivering an interrupt, so that both run before ordinary events at the same timestamp; that reading of SimPy has to be confirmed against its source in M3. Priorities between jobs or customers are a different thing. They belong to the priority resources of section 3.5 and can take any number of levels.
+The two levels are the kernel's tie-break among events at the same time, and model code does not choose them. SimPy 4.1.2 schedules exactly three kinds of event as urgent (verified in its source and by experiment):
+
+- Starting a process, so that a process cannot be interrupted before it has begun.
+- Delivering an interrupt, which therefore reaches its target before the target's own timeout at the same timestamp.
+- The stop event of `run(until=T)`. A run to time T ends before the ordinary events scheduled at exactly T, and the clock reads T.
+
+The library adopts all three. Priorities between jobs or customers are a different thing. They belong to the priority resources of section 3.5 and can take any number of levels.
 
 ### 3.3 Kernel in two layers
 
@@ -60,6 +66,8 @@ This replaces the design of draft 0.1, in which a process was a Blood task and t
 - The VM is a test tool with fixed budgets. A workload of 100 processes making 100 holds each ran. One of 100 processes making 300 holds each exhausted a 64 MiB cap, and one of 4,000 processes hit a depth limit.
 
 A prototype of the state-machine design compiled and ran on 0.0.28. A single-server FIFO queue of 2,000 customers matched the Lindley recursion exactly for eight seeds, on both the native and the VM test engine. A release build executed 14.2 million events for 5 million customers in 3.0 seconds on an 8-core laptop, with every waiting time still equal to the recursion.
+
+The same queue was then run in SimPy 4.1.2 on identical inputs. For one million customers every waiting time agreed between SimPy, the prototype and the recursion. SimPy took about 5.9 seconds and the prototype about 0.5. This is one model with one resource, and it compares waiting times, not traces; it is a first data point for section 4.4 and no more.
 
 The cost is readability. A SimPy process reads from top to bottom, while the same process as a state machine is a `match` on its state. Two things could bring straight-line process code back, and both are deferred:
 
@@ -240,7 +248,7 @@ The Blood version is pinned by the `toolchain` field of `package.blood`. The ful
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
-Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers were throwaway code and are not in the repository, so M0's exit criterion is not met. It is met when they are added as compiled examples and the questions still open in section 6 are answered.
+Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers, and the SimPy checks of sections 3.2 and 3.3, were throwaway code and are not in the repository, so M0's exit criterion is not met. It is met when they are added as compiled examples and the questions still open in section 6 are answered.
 
 ## 6. Open questions
 

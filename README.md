@@ -26,6 +26,13 @@ blood test
 blood lint
 ```
 
+SimPy is the reference implementation for the differential tests. It lives in a virtual environment that git ignores:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install 'simpy==4.1.*'
+```
+
 The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
 
 ## Milestones
