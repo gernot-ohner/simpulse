@@ -1,10 +1,12 @@
 # Discrete-event simulation library for Blood: specification
 
-Draft 0.2, 30 December 2026. Package name: `simpulse`.
+Draft 0.3, 30 December 2026. Package name: `simpulse`.
 
-Blood is at 0.0.28 and pre-alpha. Statements about Blood marked "verified" were checked on 30 December 2026 by compiling and running small experiments against the 0.0.28 compiler; statements marked "documented" were read in Blood's own guide and not exercised. Every other Blood identifier in this document that is not quoted from Blood's own material is a proposal. Items marked OPEN have to be settled by the feasibility spike (milestone M0) before the part of the design they affect is built.
+Blood is at 0.0.28 and pre-alpha. Statements about Blood marked "verified" were checked on 30 December 2026 by compiling and running small experiments against the 0.0.28 compiler; statements marked "documented" were read in Blood's own guide and not exercised. Every other Blood identifier in this document that is not quoted from Blood's own material is a proposal. The feasibility spike (milestone M0) settled the questions that earlier drafts marked OPEN; section 6 lists the answers.
 
 Draft 0.2 differs from draft 0.1 in one large way. Draft 0.1 assumed that a process could be a Blood task running in virtual time. The spike showed that this works only inside Blood's test VM (OPEN-1 in section 6), so a process is now an explicit state machine (section 3.3).
+
+Draft 0.3 records the answers to the last five open questions. Time is generic with doubles and integer ticks (3.1), random streams and the trace sink are fields of the simulation state (3.4), the process trait gained `close` and a simpler `step` (3.5), and the differential tests read committed SimPy traces (4.4).
 
 ## 1. Purpose
 
@@ -35,9 +37,9 @@ The exact oracles carry most of the weight. Statistical agreement with M/M/1 is 
 
 ### 3.1 Time
 
-Simulation time is an IEEE double, as in SimPy, so that traces can be compared bit for bit. Delays must be finite and non-negative; anything else is a model error reported at the call site. Test generators draw durations as integers stored in doubles, which keeps every sum exact below 2^53 and removes floating-point noise from the exact oracles.
+The kernel is generic over its time type. Two are provided: an IEEE double, as in SimPy, so that traces can be compared bit for bit, and a signed 64-bit count of ticks. Delays must be finite and non-negative; anything else is a model error reported at the call site. Test generators draw durations as integers stored in doubles, which keeps every sum exact below 2^53 and removes floating-point noise from the exact oracles.
 
-OPEN-3: whether to offer an integer-tick time type as a compile-time alternative.
+The two types can order the same model differently. Ten holds of 0.1 end at 0.9999999999999999 in doubles, before a single hold of 1.0; in ticks the two end at the same instant and the tie-break decides. SimPy accepts integers as well as floats and gives the same two answers (verified). A generic event list ran as fast with ticks as with doubles, so offering both costs a trait with three functions and no speed (verified). This settles OPEN-3.
 
 ### 3.2 Event order
 
@@ -57,7 +59,7 @@ The lower layer is an event-scheduling core: a binary-heap future event list wit
 
 An entry in the event list is plain data: time, priority, sequence, the identifier of the thing to wake, and a tag saying why. It holds no closure. Blood stores only functions that capture nothing, and the type of a stored function cannot declare failures (verified, OPEN-5), so the kernel hands each event to a driver loop that dispatches on the identifier and tag.
 
-The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel resumes it with the reason it was woken. The process then moves to its next state and says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
+The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel takes it out of its slot, passes it to the trait's `step` function with the reason it was woken, and stores the state that `step` returns. In that step the process says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
 
 This replaces the design of draft 0.1, in which a process was a Blood task and the library supplied virtual time to the standard `sleep`, `race`, `all` and `with_timeout`. The spike ruled that out (verified, OPEN-1):
 
@@ -82,9 +84,9 @@ Model code declares what it needs and never reaches for globals.
 
 The simulation state itself (the clock, the event list and the resources) is passed to model code as an explicit `mut` parameter, as in the prototype. Draft 0.1 proposed a simulation service instead. The one stateful layer inspected in Blood's standard library, its test clock, keeps its state behind a shared mutex. If that is the only way for a layer to hold mutable state, a simulation service would put a lock on every scheduling call.
 
-Services remain the right tool where a model should not care who is on the other end. Candidates are the named random streams, the trace sink and, later, a wall-clock driver for emulation against live equipment, which paces the event loop without any change to model code. A package may define its own layer for `std.sys.Clock` (verified).
+That is the only way: a layer may not hold a `mut` borrow (documented), and a layer written for the spike had to keep its state behind a shared mutex to compile. A random stream held that way took about 9 ns a draw against 1 ns for the same generator in a field of the simulation state (verified). The named random streams and the trace sink are therefore fields of the simulation state. This settles OPEN-7.
 
-OPEN-7: whether random streams and the trace sink are better as services or as fields of the simulation state. It turns on the measured cost of a service call inside the event loop.
+Services remain the right tool for what is called rarely and where a model should not care who is on the other end. The candidate is a wall-clock driver for emulation against live equipment, which paces the event loop without any change to model code. A package may define its own layer for `std.sys.Clock` (verified).
 
 ### 3.5 Resources
 
@@ -100,7 +102,7 @@ Seizing a unit yields a linear token that must be released exactly once. The tok
 
 A request that cannot be met at once queues the process and yields no token; the process collects its token when the resource wakes it. Every state that holds a unit names the token, so the code that handles an interrupt in that state has to say what happens to it. OPEN-2 asked what happens to a token held by the losing branch of a `race`. The design no longer uses `race`, and the rule above covers the cases that question was about.
 
-OPEN-8: a run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state is linear, so the run has to end by consuming every process. The shape of that final step, and what it reports about units still held, is undecided.
+A run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state is linear, so the run ends by consuming every process: the process trait has a second function, `close`, which a model writes for its process type and which the kernel calls on each process still alive. `close` receives the resources, and a state that holds a unit has to hand it back there, because the compiler accepts nothing else. In the prototype, a queue stopped in the middle of its run had every unit back after closing, for eight seeds, and the customers already served had the waiting times of the full run (verified). This settles OPEN-8. A run reports how many processes it closed and how many units they held.
 
 An illustrative process, a customer of a single-server queue. It is adapted from the prototype that compiled and ran; the `simpulse` names are proposals:
 
@@ -113,9 +115,8 @@ pub linear enum Customer {
 }
 
 impl simpulse.Process for Customer {
-    fn resume(mut c: Customer, pid: u64, mut sim: simpulse.Sim, mut server: simpulse.Resource) {
-        let state = std.mem.replace(mut c, Customer.Done { wait: 0.0 })
-        let next = match move state {
+    fn step(move c: Customer, pid: u64, mut sim: simpulse.Sim, mut server: simpulse.Resource) -> Customer {
+        match move c {
             .Arriving { service } => match server.seize(pid) {
                 .Some(unit) => {
                     sim.hold(pid, service)
@@ -134,15 +135,20 @@ impl simpulse.Process for Customer {
             }
             .Done { wait } => Customer.Done { wait }
         }
-        let placeholder = std.mem.replace(mut c, move next)
-        let _ = Customer.finish(move placeholder)
+    }
+
+    fn close(move c: Customer, mut server: simpulse.Resource) {
+        match move c {
+            .Serving { wait, unit } => server.reclaim(move unit),
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done { .. } => {}
+        }
     }
 }
 ```
 
-The first line and the last two lines of `resume` are plumbing that swaps the state out and back in, and every process would repeat them.
-
-OPEN-9: how much of that plumbing helper functions or derived code can remove. It is to be judged on the three examples of M5.
+`step` takes the state by value and returns the next state, so a process is one `match` and nothing else. Draft 0.2 had the process swap its own state out and back in, three lines that every process would have repeated. The kernel now does the swap, keeping each process in an optional slot. On the prototype's queue the two shapes ran at the same speed, within 5% over five million customers (verified). This settles OPEN-9 without helper functions or derived code.
 
 ### 3.6 Randomness
 
@@ -213,7 +219,7 @@ Scenarios are generated randomly and shrunk on failure. Comparison is exact on t
 
 The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
 
-OPEN-10: how the tests reach SimPy. Blood's VM test engine refuses tests that use real host services (documented), and SimPy runs in a Python process. Either these tests run on the native engine and start Python themselves, or the harness writes SimPy's traces to files beforehand and the tests only read them.
+The tests reach SimPy through files. The Python harness writes SimPy's traces beforehand, the traces are committed, and the tests read them; CI regenerates them and fails if they differ from what is committed. A native-engine test can also start a child process, so the tests could run Python themselves (verified), but then `blood test` would need a Python environment and would stop being reproducible from the repository alone. Both routes need `std.sys.Host`, which the VM engine refuses (verified), so the differential tests run on the native engine only. File paths in a test are relative to the directory `blood test` was started in, not to the package (verified), so these tests run from the repository root. This settles OPEN-10.
 
 ### 4.5 Statistical tests against queueing theory
 
@@ -250,7 +256,7 @@ The Blood version is pinned by the `toolchain` field of `workspace.blood`. The f
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
-Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers, and the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/`. M0's exit criterion is met when the questions still open in section 6 are answered as well. Nothing of the library itself, milestones M1 to M5, has been built.
+Status on 30 December 2026: M0 is complete. Every open question in section 6 has a written answer, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces. M1 is in progress on the branch `m1-event-core`. Milestones M2 to M5 have not been started.
 
 ## 6. Open questions
 
@@ -262,13 +268,13 @@ Answered by the spike on 30 December 2026, against Blood 0.0.28:
 - OPEN-5, on whether second-class closures constrain callbacks in the event-scheduling layer: yes. Only functions that capture nothing can be stored, and their type cannot declare failures, so the event list stores data and a driver loop dispatches (section 3.3).
 - OPEN-6, on whether a simulation library already exists: none in Blood's first-party catalog, which is all that `blood pkg search` covers. Blood has no central registry, so third-party packages cannot be searched this way. The first-party `verify` package has functions named `simulate`, but they run randomized test campaigns, not discrete-event models.
 
-Still open:
+- OPEN-3, on whether integer-tick time is worth offering beside doubles: yes, by making the kernel generic over its time type. The two types order some models differently, SimPy shows the same difference between its floats and integers, and the generic event list was no slower (section 3.1).
+- OPEN-7, on whether random streams and the trace sink are services or fields of the simulation state: fields. A layer has to keep its state behind a shared mutex, which made a draw about nine times as slow (section 3.4).
+- OPEN-8, on how a run that stops at a horizon consumes processes still holding units: the process trait has a `close` function that the kernel calls on every process still alive, and the compiler makes it hand back any unit (section 3.5).
+- OPEN-9, on how much of the state-machine plumbing can be removed: all of it. `step` takes the state by value and returns the next one, the kernel does the swap, and the speed is unchanged (section 3.5).
+- OPEN-10, on how the differential tests reach SimPy: they read traces that the Python harness wrote beforehand and that are committed, on the native test engine (section 4.4).
 
-- OPEN-3: Is an integer-tick time type worth offering alongside doubles?
-- OPEN-7: Are random streams and the trace sink better as services or as fields of the simulation state (section 3.4)?
-- OPEN-8: How does a run that stops at a horizon consume processes that are still holding units (section 3.5)?
-- OPEN-9: How much of the state-machine plumbing can helper functions or derived code remove (section 3.5)?
-- OPEN-10: Do the differential tests start Python themselves on the native engine, or read traces that the harness wrote beforehand (section 4.4)?
+No question is open. New ones found while building are added here with the next free number.
 
 ## 7. Risks
 

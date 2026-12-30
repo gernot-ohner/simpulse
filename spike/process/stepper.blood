@@ -1,0 +1,110 @@
+namespace process_spike
+
+// OPEN-9 and OPEN-8: a second shape for the process trait.
+//
+// `step` takes the state by value and returns the next state, so model code is a plain
+// `match` with no swapping. The kernel keeps each process in an `Option` slot and does the
+// swap itself. `close` consumes a process that the run leaves unfinished; a model has to
+// write it, because process state is linear, and that is where held units go back.
+pub trait Stepper {
+    fn step(move p: Self, pid: u64, mut s: Sim, mut r: Resource) -> Self;
+    fn close(move p: Self, mut r: Resource);
+}
+
+// Gives a unit back without waking anybody: for processes closed at the end of a run.
+pub fn Resource.reclaim(mut r: Resource, move u: Unit) {
+    let Unit { .. } = move u
+    r.in_use = r.in_use - 1
+}
+
+// Executes events with time below `horizon`; ordinary events at the horizon itself stay
+// unexecuted, as in SimPy. Returns the number of events executed.
+pub fn run_steps<P: Stepper + std.Storable + ?Discard>(mut procs: Vec<Option<P>>, mut s: Sim, mut r: Resource, horizon: f64) -> u64 {
+    loop (n: u64 = 0) {
+        let due = match s.fel.peek_view() {
+            .Some(ev) => ev.t < horizon,
+            .None => false
+        }
+        if !due { break n }
+        match s.fel.pop() {
+            .Some(ev) => {
+                s.now = ev.t
+                match std.Option.take(mut procs[ev.pid]) {
+                    .Some(p) => {
+                        let next = Stepper.step<P>(move p, ev.pid, mut s, mut r)
+                        match std.mem.replace(mut procs[ev.pid], .Some(next)) {
+                            .Some(stale) => Stepper.close<P>(move stale, mut r),
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                continue(n + 1)
+            }
+            .None => { break n }
+        }
+    }
+}
+
+// Ends a run: every process is consumed, finished or not.
+pub fn close_all<P: Stepper + ?Discard>(move procs: Vec<Option<P>>, mut r: Resource) {
+    for slot in move procs {
+        match move slot {
+            .Some(p) => P.close(move p, mut r),
+            .None => {}
+        }
+    }
+}
+
+// The customer of customer.blood again, with the plumbing gone.
+pub linear enum Client {
+    Arriving { service: f64, next_gap: f64 },
+    Queued { arrived: f64, service: f64 },
+    Serving { wait: f64, unit: Unit },
+    Done { wait: f64 },
+}
+
+impl Stepper for Client {
+    fn step(move c: Client, pid: u64, mut s: Sim, mut r: Resource) -> Client {
+        match move c {
+            .Arriving { service, next_gap } => {
+                if next_gap >= 0.0 { s.wake(next_gap, 1, pid + 1u64) }
+                match r.seize(pid) {
+                    .Some(unit) => {
+                        s.wake(service, 1, pid)
+                        Client.Serving { wait: 0.0, unit }
+                    }
+                    .None => Client.Queued { arrived: s.now, service }
+                }
+            }
+            .Queued { arrived, service } => {
+                let unit = r.collect()
+                s.wake(service, 1, pid)
+                Client.Serving { wait: s.now - arrived, unit }
+            }
+            .Serving { wait, unit } => {
+                r.release(move unit, mut s)
+                Client.Done { wait }
+            }
+            .Done { wait } => Client.Done { wait }
+        }
+    }
+
+    fn close(move c: Client, mut r: Resource) {
+        let _ = Client.finish(move c, mut r)
+    }
+}
+
+// Consumes a client. Returns its waiting time if it reached service, else a negative number.
+// A client still in service hands its unit back.
+pub fn Client.finish(move c: Client, mut r: Resource) -> f64 {
+    match move c {
+        .Done { wait } => wait,
+        .Serving { wait, unit } => {
+            r.reclaim(move unit)
+            wait
+        }
+        .Arriving { .. } => -1.0,
+        .Queued { .. } => -1.0,
+    }
+}

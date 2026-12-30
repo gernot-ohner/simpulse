@@ -1,0 +1,5 @@
+Package {
+    name: "services_spike"
+    version: "0.1.0"
+    entry: "services_spike.main"
+}

@@ -19,7 +19,7 @@ scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
     cp workspace.blood package.blood lib.blood "$dst/"
-    cp -R spike/tasks spike/process "$dst/spike/"
+    cp -R spike/tasks spike/process spike/services "$dst/spike/"
     echo "$dst"
 }
 
@@ -79,5 +79,27 @@ echo "simpy: $theirs"
 for key in total_wait weighted_wait; do
     [ "$(field "$ours" "$key")" = "$(field "$theirs" "$key")" ] || fail "$key differs"
 done
+
+step "the Stepper trait against the original process trait (OPEN-9)"
+"$TMP/process_spike" 2000000 chained | sed -E 's/ total_wait=[^ ]+ weighted_wait=[^ ]+//'
+out=$("$TMP/process_spike" 2000000 steps)
+echo "$out"
+[ "$(field "$out" lindley_mismatches)" = 0 ] || fail "the Stepper run disagrees with the Lindley recursion"
+
+step "doubles against integer ticks on a generic event list (OPEN-3)"
+out=$("$TMP/process_spike" 10000000 clock)
+echo "$out"
+[ "$(field "$out" same)" = true ] || fail "the two time types executed different numbers of events"
+
+step "a random stream in a field against one in a service (OPEN-7)"
+"$BLOOD" build services_spike.main --release -o "$TMP/services_spike" 2>&1 | tail -1
+out=$("$TMP/services_spike" 20000000)
+echo "$out"
+[ "$(field "$out" same)" = true ] || fail "the two streams drew different numbers"
+
+step "host access from tests (OPEN-10)"
+out=$("$BLOOD" test -k "a test can" --engine vm 2>&1 || true)
+[ "$(grep -c "host effects require native execution" <<<"$out")" = 2 ] || fail "expected the VM engine to refuse both host tests"
+echo "native engine ran both host tests (above); the VM engine refused both"
 
 printf '\nall spike checks passed\n'
