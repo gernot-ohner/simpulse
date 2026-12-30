@@ -2,13 +2,13 @@ namespace process_spike
 
 @derive(Copy)
 pub struct HorizonOutcome {
-    events: u64,
-    served: u64,          // customers that reached service before the run stopped
-    unserved: u64,        // customers still arriving or queued when it stopped
-    mismatches: u64,      // served customers whose wait differs from the Lindley recursion
-    held_at_stop: u64,    // units in use when the run stopped
-    held_after_close: u64,
-    run_ns: u64,
+    pub events: u64,
+    pub served: u64,          // customers that reached service before the run stopped
+    pub unserved: u64,        // customers still arriving or queued when it stopped
+    pub mismatches: u64,      // served customers whose wait differs from the Lindley recursion
+    pub held_at_stop: u64,    // units in use when the run stopped
+    pub held_after_close: u64,
+    pub run_ns: u64,
 }
 
 // The queue of queue.blood on the `Stepper` trait, stopped at `horizon`, then closed.

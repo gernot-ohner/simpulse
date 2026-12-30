@@ -2,7 +2,7 @@ namespace process_spike
 
 // ---- future event list: total order on (time, priority, sequence) ----------
 @derive(Copy)
-pub struct Ev { t: f64, prio: u8, seq: u64, pid: u64 }
+pub struct Ev { pub t: f64, pub prio: u8, pub seq: u64, pub pid: u64 }
 
 impl std.Eq for Ev { fn eq(a: Ev, b: Ev) -> bool { a.seq == b.seq } }
 // std.BinaryHeap pops the greatest element, so "greater" here means "earlier".
@@ -15,7 +15,7 @@ impl std.Ord for Ev {
     fn unordered(a: Ev) -> bool { false }
 }
 
-pub struct Sim { now: f64, seq: u64, fel: std.BinaryHeap<Ev> }
+pub struct Sim { pub now: f64, pub seq: u64, pub fel: std.BinaryHeap<Ev> }
 
 pub fn Sim.new() -> Sim { Sim { now: 0.0, seq: 0, fel: std.BinaryHeap.new<Ev>() } }
 
@@ -25,9 +25,9 @@ pub fn Sim.wake(mut s: Sim, delay: f64, prio: u8, pid: u64) {
 }
 
 // ---- a resource whose units are linear tokens ------------------------------
-pub linear struct Unit { res: u64 }
+pub linear struct Unit { pub res: u64 }
 
-pub struct Resource { capacity: u64, in_use: u64, waiting: std.VecDeque<u64> }
+pub struct Resource { pub capacity: u64, pub in_use: u64, pub waiting: std.VecDeque<u64> }
 
 pub fn Resource.new(capacity: u64) -> Resource {
     Resource { capacity, in_use: 0, waiting: std.VecDeque.new<u64>() }

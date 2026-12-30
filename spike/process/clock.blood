@@ -22,7 +22,7 @@ impl Time for i64 {
 }
 
 @derive(Copy)
-pub struct Tick<T: Time + std.Copy + std.Storable> { t: T, seq: u64, id: u64 }
+pub struct Tick<T: Time + std.Copy + std.Storable> { pub t: T, pub seq: u64, pub id: u64 }
 
 // Reversed, because std.BinaryHeap pops its greatest element: earlier time, then lower seq, wins.
 impl<T: Time + std.Copy + std.Storable> std.Ord for Tick<T> {
@@ -34,7 +34,7 @@ impl<T: Time + std.Copy + std.Storable> std.Ord for Tick<T> {
     fn unordered(a: Tick<T>) -> bool { false }
 }
 
-pub struct Timeline<T: Time + std.Copy + std.Storable> { now: T, seq: u64, fel: std.BinaryHeap<Tick<T>> }
+pub struct Timeline<T: Time + std.Copy + std.Storable> { pub now: T, pub seq: u64, pub fel: std.BinaryHeap<Tick<T>> }
 
 pub fn new_timeline<T: Time + std.Copy + std.Storable>() -> Timeline<T> {
     Timeline { now: Time.zero<T>(), seq: 0, fel: std.BinaryHeap.new() }

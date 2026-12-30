@@ -1,0 +1,66 @@
+namespace simpulse
+
+// A process that reads a series: it holds for each value in turn and notes the time.
+@derive(Copy)
+priv enum Reader {
+    At { series: SeriesId, next: u64 },
+    // Reads one value past the end.
+    Overreach { series: SeriesId },
+    Done,
+}
+
+impl Process for Reader {
+    fn step(move r: Reader, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Reader>) -> Reader {
+        match r {
+            .At { series, next } => {
+                sim.observe(pid, sim.now())
+                if next == sim.series_len(series) { return Reader.Done }
+                sim.hold(pid, sim.series_value(series, next))
+                Reader.At { series, next: next + 1 }
+            }
+            .Overreach { series } => {
+                sim.observe(pid, sim.series_value(series, sim.series_len(series)))
+                Reader.Done
+            }
+            .Done => Reader.Done
+        }
+    }
+
+    fn close(move r: Reader, pid: u64, mut sim: Sim) {}
+}
+
+test "a series gives back its values by position" {
+    let m = Model.new<Reader>()
+    let s = m.sim.add_series([2.0, 0.5, 4.0])
+    assert m.sim.series_len(s) == 3
+    assert m.sim.series_value(s, 0) == 2.0
+    assert m.sim.series_value(s, 2) == 4.0
+    let _ = Model.finish(move m)?
+}
+
+test "two series are kept apart" {
+    let m = Model.new<Reader>()
+    let a = m.sim.add_series([1.0])
+    let b = m.sim.add_series([7.0, 8.0])
+    assert m.sim.series_value(a, 0) == 1.0
+    assert m.sim.series_value(b, 1) == 8.0
+    assert m.sim.series_len(a) == 1
+    let _ = Model.finish(move m)?
+}
+
+test "a process reads its inputs from a series" {
+    let m = Model.new<Reader>()
+    let s = m.sim.add_series([2.0, 0.5, 4.0])
+    m.spawn(Reader.At { series: s, next: 0 })
+    m.run()
+    assert notes(Model.finish(move m)?) == "0@0.0 0@2.0 0@2.5 0@6.5 "
+}
+
+test "reading past the end of a series is a model error and gives zero" {
+    let m = Model.new<Reader>()
+    let s = m.sim.add_series([2.0, 0.5])
+    m.spawn(Reader.Overreach { series: s })
+    m.run()
+    assert m.sim.observations[0].value == 0.0
+    assert fault_of(move m) == .Some(ModelError.OutOfSeries { series: 0, index: 2 })
+}

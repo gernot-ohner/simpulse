@@ -8,7 +8,7 @@ pub fn lcg(x: u64) -> u64 { x * 6364136223846793005u64 + 1442695040888963407u64 
 
 // 1. A field of the simulation state, passed as an explicit `mut` parameter.
 @derive(Copy)
-pub struct Streams { arrivals: u64 }
+pub struct Streams { pub arrivals: u64 }
 
 pub fn Streams.next(mut s: Streams) -> u64 {
     s.arrivals = lcg(s.arrivals)
