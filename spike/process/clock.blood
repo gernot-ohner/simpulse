@@ -1,0 +1,86 @@
+namespace process_spike
+
+// OPEN-3: is integer-tick time worth offering beside doubles?
+// A minimal event list that is generic over its time type, to see what offering both costs.
+
+pub trait Time {
+    fn zero() -> Self;
+    fn plus(a: Self, b: Self) -> Self;
+    fn before(a: Self, b: Self) -> bool;
+}
+
+impl Time for f64 {
+    fn zero() -> f64 { 0.0 }
+    fn plus(a: f64, b: f64) -> f64 { a + b }
+    fn before(a: f64, b: f64) -> bool { a < b }
+}
+
+impl Time for i64 {
+    fn zero() -> i64 { 0 }
+    fn plus(a: i64, b: i64) -> i64 { a + b }
+    fn before(a: i64, b: i64) -> bool { a < b }
+}
+
+@derive(Copy)
+pub struct Tick<T: Time + std.Copy + std.Storable> { t: T, seq: u64, id: u64 }
+
+// Reversed, because std.BinaryHeap pops its greatest element: earlier time, then lower seq, wins.
+impl<T: Time + std.Copy + std.Storable> std.Ord for Tick<T> {
+    fn cmp(a: Tick<T>, b: Tick<T>) -> std.Ordering {
+        if Time.before<T>(a.t, b.t) { return .Greater }
+        if Time.before<T>(b.t, a.t) { return .Less }
+        if a.seq < b.seq { .Greater } else if a.seq > b.seq { .Less } else { .Equal }
+    }
+    fn unordered(a: Tick<T>) -> bool { false }
+}
+
+pub struct Timeline<T: Time + std.Copy + std.Storable> { now: T, seq: u64, fel: std.BinaryHeap<Tick<T>> }
+
+pub fn new_timeline<T: Time + std.Copy + std.Storable>() -> Timeline<T> {
+    Timeline { now: Time.zero<T>(), seq: 0, fel: std.BinaryHeap.new() }
+}
+
+pub fn Timeline.after<T: Time + std.Copy + std.Storable>(mut l: Timeline<T>, delay: T, id: u64) {
+    l.fel.push(Tick { t: Time.plus<T>(l.now, delay), seq: l.seq, id })
+    l.seq = l.seq + 1
+}
+
+// `chain` holds: process `id` makes `count` holds of `step` each, one after another.
+// Returns the ids in the order their last hold ended.
+priv fn finish_order<T: Time + std.Copy + std.Storable>(steps: Vec<T>, counts: Vec<u64>) -> Vec<u64> {
+    let l = new_timeline<T>()
+    let left = Vec.new<u64>()
+    for i in 0..steps.len() {
+        left.push(counts[i])
+        l.after(steps[i], i)
+    }
+    let done = Vec.new<u64>()
+    loop {
+        match l.fel.pop() {
+            .Some(ev) => {
+                l.now = ev.t
+                left[ev.id] = left[ev.id] - 1
+                if left[ev.id] == 0 { done.push(ev.id) } else { l.after(steps[ev.id], ev.id) }
+            }
+            .None => { break }
+        }
+    }
+    done
+}
+
+// N self-rescheduling holds on one timeline; the workload for timing the two time types.
+pub fn spin<T: Time + std.Copy + std.Storable>(step: T, n: u64) -> u64 {
+    let l = new_timeline<T>()
+    for id in 0..64u64 { l.after(step, id) }
+    loop (k: u64 = 0) {
+        if k == n { break k }
+        match l.fel.pop() {
+            .Some(ev) => {
+                l.now = ev.t
+                l.after(step, ev.id)
+                continue(k + 1)
+            }
+            .None => { break k }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+namespace services_spike
+
+// OPEN-10: how do the differential tests reach SimPy's output?
+// Two routes: start a program from inside a test, or read a file that a harness wrote
+// beforehand. Both need `std.sys.Host`, which only the native test engine provides; the VM
+// engine refuses these tests ("host effects require native execution").
+
+test "a test can start a child process" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("printf")
+        cmd.args.push("hello")
+        cmd.stdout = std.sys.Stream.Capture
+        let out = std.sys.Process.run(cmd) catch { _ => { assert false; return } }
+        assert out.stdout == "hello"
+    }
+}
+
+// Paths are relative to the directory `blood test` was started in, not to the package.
+test "a test can read a file, relative to where blood test was started" {
+    provide { std.sys.Host } {
+        assert read_or_missing("spike/services/fixtures/reference.txt") == "customers=3 total_wait=4.0\n"
+        assert read_or_missing("fixtures/reference.txt") == "<missing>"
+    }
+}
+
+priv fn read_or_missing(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match text {
+        .Some(t) => t,
+        .None => "<missing>"
+    }
+}

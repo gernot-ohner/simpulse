@@ -1,0 +1,53 @@
+namespace services_spike
+
+// OPEN-7: where should a random stream live, in a service or in the simulation state?
+// The same generator three ways. Each draws `n` numbers and returns their xor.
+
+@overflow(wrap)
+pub fn lcg(x: u64) -> u64 { x * 6364136223846793005u64 + 1442695040888963407u64 }
+
+// 1. A field of the simulation state, passed as an explicit `mut` parameter.
+@derive(Copy)
+pub struct Streams { arrivals: u64 }
+
+pub fn Streams.next(mut s: Streams) -> u64 {
+    s.arrivals = lcg(s.arrivals)
+    s.arrivals
+}
+
+pub fn draw_field(n: u64, seed: u64) -> u64 {
+    let s = Streams { arrivals: seed }
+    loop (i: u64 = 0, acc: u64 = 0) {
+        if i == n { break acc }
+        continue(i + 1, acc ^ s.next())
+    }
+}
+
+// 2. and 3. A service. A layer cannot hold a `mut` borrow, so its state sits behind a
+// shared mutex, as the standard library's own test clock does.
+pub service Rng {
+    fn next() -> u64
+}
+
+priv fn step_shared(state: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
+    std.sync.Shared.with_mutex<u64, u64>(state, |mut x: u64| -> u64 {
+        x = lcg(x)
+        x
+    })
+}
+
+priv fn fresh_state(seed: u64) -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(seed)
+}
+
+pub layer MutexRng(seed: u64): Rng {
+    let state: std.sync.Shared<std.sync.Mutex<u64>> = fresh_state(seed)
+    fn next() -> u64 { step_shared(state) }
+}
+
+pub fn draw_service(n: u64) -> u64 needs { Rng } {
+    loop (i: u64 = 0, acc: u64 = 0) {
+        if i == n { break acc }
+        continue(i + 1, acc ^ Rng.next())
+    }
+}

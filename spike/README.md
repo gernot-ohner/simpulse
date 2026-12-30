@@ -8,7 +8,7 @@ Run all of them from the repository root:
 spike/run.sh
 ```
 
-The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy environment described in the top-level README. It takes about half a minute and ends with `all spike checks passed`.
+The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy environment described in the top-level README. It takes under a minute and ends with `all spike checks passed`.
 
 ## What is here
 
@@ -16,6 +16,7 @@ The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy
 | --- | --- |
 | `tasks/` | A Blood package about the task system: what draft 0.1 of the spec wanted to build on |
 | `process/` | A Blood package with the state-machine design that replaced it |
+| `services/` | A Blood package about where state lives and what a test may touch |
 | `refused/` | Four programs the compiler must reject, each with the diagnostic it must give |
 | `simpy/` | Checks of SimPy 4.1 itself, and the prototype's queue written in SimPy |
 
@@ -42,6 +43,27 @@ Measured on 30 December 2026 with Blood 0.0.28, SimPy 4.1.2 and Python 3.11.5 on
 - `process/queue_tests.blood`: for eight seeds, every one of 2,000 waiting times equals the Lindley recursion, on both test engines.
 - `refused/leaked_unit.blood.txt`: dropping a state that holds a unit is rejected.
 - `refused/stored_capture.blood.txt` and `refused/fallible_callback.blood.txt`: a stored callback cannot capture and cannot declare a failure.
+
+### The process trait can be simpler, and a stopped run can be closed (OPEN-8, OPEN-9)
+
+- `process/stepper.blood`: a trait whose `step` takes the state by value and returns the next state, and whose `close` consumes a process the run leaves unfinished. The kernel keeps each process in an optional slot and does the swap.
+- `process/horizon_tests.blood`: a queue stopped in the middle of its run has every unit back after closing, for eight seeds, and the customers served so far have the waits of the full run. A third test confirms that some stopping time does catch a customer in service.
+- `blood run process_spike.main -- N steps`: five million customers took 241 to 253 ms on the new trait and 232 to 242 ms on the old one.
+
+### Integer ticks cost nothing (OPEN-3)
+
+- `process/clock.blood`: an event list generic over a `Time` trait, implemented for `f64` and `i64`.
+- `process/clock_tests.blood`: ten holds of 0.1 end before one hold of 1.0 in doubles, and tie with it in ticks. SimPy gives the same two answers for floats and integers.
+- `blood run process_spike.main -- N clock`: 20 million holds took about 640 ms in doubles and 576 ms in ticks.
+
+### State belongs in fields, not services (OPEN-7)
+
+- `services/rng.blood`: one generator held in a field of a state struct and in a service. The layer's state has to sit behind a shared mutex.
+- `blood run services_spike.main -- N`: 50 million draws took 46 ms from the field and about 440 ms from the service.
+
+### Tests can reach the host on the native engine only (OPEN-10)
+
+- `services/interop_tests.blood`: a test starts a child process and reads a file. Both pass on the native engine and are refused by the VM engine. File paths are relative to the directory `blood test` was started in.
 
 ### SimPy 4.1 (sections 3.2 and 4.4)
 

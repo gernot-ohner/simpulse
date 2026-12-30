@@ -1,0 +1,7 @@
+namespace services_spike
+
+test "a stream in a service and a stream in a field draw the same numbers" (seed: u64) {
+    let from_field = draw_field(1000u64, seed)
+    let from_service = provide { MutexRng(seed) } { draw_service(1000u64) }
+    assert from_field == from_service
+}

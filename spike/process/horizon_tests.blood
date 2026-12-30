@@ -1,0 +1,28 @@
+namespace process_spike
+
+test "a full run on the Stepper trait matches the Lindley recursion" (seed: u64) {
+    let o = gg1_until(2000u64, seed, 1.0e18)
+    assert o.served == 2000u64 && o.unserved == 0u64
+    assert o.mismatches == 0u64
+    assert o.held_at_stop == 0u64 && o.held_after_close == 0u64
+}
+
+test "a run stopped at a horizon gives every unit back when it is closed" (seed: u64) {
+    // About 11,000 time units of arrivals; stop in the middle.
+    let o = gg1_until(2000u64, seed, 5000.0)
+    assert o.served > 0u64 && o.unserved > 0u64
+    assert o.served + o.unserved == 2000u64
+    // Waits of the customers served so far are a prefix of the full run's.
+    assert o.mismatches == 0u64
+    assert o.held_at_stop <= 1u64
+    assert o.held_after_close == 0u64
+}
+
+test "some horizon catches a customer in service" {
+    // Without this the test above could pass with the server always idle at the stop.
+    let caught = loop (t: f64 = 100.0, hits: u64 = 0) {
+        if t > 4000.0 { break hits }
+        continue(t + 100.0, hits + gg1_until(2000u64, 3u64, t).held_at_stop)
+    }
+    assert caught > 0u64
+}

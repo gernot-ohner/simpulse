@@ -1,19 +1,39 @@
 namespace process_spike
 
-// blood run process_spike.main -- N [chained]
+// blood run process_spike.main -- N [chained|steps]
 //     Runs N customers through the single-server queue and prints the result on one line.
-
+//     (none)   every arrival is on the event list up front
+//     chained  each arrival schedules the next
+//     steps    chained, on the `Stepper` trait of stepper.blood
+//     clock    N holds on the generic timeline of clock.blood, timed for doubles and for ticks
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()
     let n = if a.len() > 0 { std.num.parse_u64(a[0])? } else { 1000000u64 }
-    let chained = a.len() > 1 && a[1] == "chained"
-    let o = gg1(n, 7u64, chained)
-    let ev = o.events
-    let bad = o.mismatches
-    let total = o.total_wait
-    let weighted = o.weighted_wait
-    let setup_ms = o.setup_ns / 1000000u64
-    let run_ms = o.run_ns / 1000000u64
-    let rate = if o.run_ns > 0u64 { ev * 1000u64 / (o.run_ns / 1000000u64 + 1u64) } else { 0u64 }
-    std.sys.Stdio.write_out("customers=$n chained=$chained events=$ev lindley_mismatches=$bad total_wait=$total weighted_wait=$weighted setup_ms=$setup_ms run_ms=$run_ms events_per_sec=$rate\n")?
+    let mode = if a.len() > 1 { a[1].clone() } else { "preloaded" }
+    if mode == "clock" {
+        let t0 = std.perf.now_ns()
+        let a = spin<f64>(1.0, n)
+        let t1 = std.perf.now_ns()
+        let b = spin<i64>(1, n)
+        let t2 = std.perf.now_ns()
+        let same = a == b
+        let f64_ms = (t1 - t0) / 1000000u64
+        let i64_ms = (t2 - t1) / 1000000u64
+        std.sys.Stdio.write_out("holds=$n mode=clock same=$same f64_ms=$f64_ms i64_ms=$i64_ms\n")?
+    } else if mode == "steps" {
+        let o = gg1_until(n, 7u64, 1.0e18)
+        let ev = o.events
+        let bad = o.mismatches
+        let run_ms = o.run_ns / 1000000u64
+        std.sys.Stdio.write_out("customers=$n mode=steps events=$ev lindley_mismatches=$bad run_ms=$run_ms\n")?
+    } else {
+        let o = gg1(n, 7u64, mode == "chained")
+        let ev = o.events
+        let bad = o.mismatches
+        let total = o.total_wait
+        let weighted = o.weighted_wait
+        let setup_ms = o.setup_ns / 1000000u64
+        let run_ms = o.run_ns / 1000000u64
+        std.sys.Stdio.write_out("customers=$n mode=$mode events=$ev lindley_mismatches=$bad total_wait=$total weighted_wait=$weighted setup_ms=$setup_ms run_ms=$run_ms\n")?
+    }
 }

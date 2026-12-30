@@ -1,0 +1,18 @@
+namespace process_spike
+
+// Process 0 holds ten times for a tenth of a time unit; process 1 holds once for a whole unit.
+// On paper both finish at time 1, and process 0, scheduled first, finishes first... or does it?
+
+test "in doubles, ten holds of 0.1 end before one hold of 1.0" {
+    // 0.1 added ten times is 0.9999999999999999, so this is ordered by time, not by the tie-break.
+    assert finish_order<f64>([0.1, 1.0], [10u64, 1u64]) == [0u64, 1u64]
+    // Swapping the creation order does not change it: the two times really differ.
+    assert finish_order<f64>([1.0, 0.1], [1u64, 10u64]) == [1u64, 0u64]
+}
+
+test "in integer ticks, they tie and the earlier-scheduled event wins" {
+    // One time unit = 10 ticks. The long hold was scheduled at time 0, the short one's last
+    // hold at tick 9, so the long hold wins the tie whichever process was created first.
+    assert finish_order<i64>([1, 10], [10u64, 1u64]) == [1u64, 0u64]
+    assert finish_order<i64>([10, 1], [1u64, 10u64]) == [0u64, 1u64]
+}
