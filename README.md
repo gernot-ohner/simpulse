@@ -6,19 +6,20 @@ The name combines SimPy and pulse: an event is a discrete beat.
 
 ## Status
 
-The event-scheduling core (milestone M1) is built; the process layer, resources, random variates and statistics are not. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+The event-scheduling core (milestone M1), the process layer and `Resource` (M2) are built. The other resource types, interrupts, condition events, random variates and statistics are not. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
 
-- M0, a feasibility spike, is complete. It answered every open question in [section 6 of the spec](docs/spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](spike/README.md).
-- M1 is on the branch `m1-event-core`, not merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
-- M2 to M5 have not been started.
+- M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](docs/spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](spike/README.md).
+- M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
+- M2 is built on the branch `m2-process-layer`. It has processes, a first-in-first-out `Resource`, and an example. The waiting times of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and the exact metamorphic relations built so far pass.
+- M3 to M5 have not been started.
 
 ## The kernel
 
 ```
 let c = simpulse.Calendar.new<f64>()
 c.trace.start()
-let a = c.schedule(2.5, .Normal, 7u64, 0u64)?   // delay, priority, target, tag
-c.schedule(1.0, .Normal, 8u64, 0u64)?
+let a = c.schedule(2.5, .Normal, 7, 0)?   // delay, priority, target, tag
+c.schedule(1.0, .Normal, 8, 0)?
 c.cancel(a)
 match c.step() {
     // e.time == 1.0 and e.target == 8
@@ -34,25 +35,78 @@ match c.step() {
 - `c.trace.text()` gives the canonical trace, one line per executed event.
 - `Reference<T>` is a second, deliberately naive implementation with the same functions. The tests require the two to agree on every random script.
 
+## Processes and resources
+
+A process is a value of the model's own type, usually an enum with one variant per waiting point. It implements the `Process` trait: `step` takes the state and returns the next one, and `close` consumes a process when the model is finished. These are two of the states of a customer in [examples/queue/bank.blood](examples/queue/bank.blood):
+
+```
+.Queued { id, arrived, service } => match sim.collect() {
+    .Some(unit) => {
+        sim.observe(id, sim.now() - arrived)
+        sim.hold(pid, service)
+        Actor.Serving { unit }
+    }
+    .None => Actor.Queued { id, arrived, service }
+},
+.Serving { unit } => {
+    sim.release(move unit)
+    Actor.Done
+}
+```
+
+- `Model<P>` owns the simulation state (`Sim`) and the processes. `Model.run` and `Model.run_until` execute wakes, and `Model.finish` closes every process and returns a `Report`.
+- A process asks to be woken with `sim.hold` or `sim.request`. A granted request is always an event: the process is woken and takes its unit with `sim.collect()`.
+- A `Unit` is linear, so a process that drops one does not compile.
+- Nothing on a `Model` or a `Sim` fails except `Model.finish`, which reports the first model error.
+- Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
+- Keep lists out of process states. Blood can copy them on every wake, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead.
+
+[Section 3.5 of the spec](docs/spec.md#35-resources) has the whole process and the reasons for these rules.
+
+## Example
+
+`examples/queue` is a single-server queue: a source, its customers and one server. It is a package of its own that depends on the library by name, and it checks its waiting times against the Lindley recursion.
+
+```
+blood run queue.main -- 100000
+```
+
+It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 127 to 130 ms in a release build on an Apple M1 Pro, and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
+
 ## Contents
 
-- [docs/spec.md](docs/spec.md): the specification, draft 0.3 (30 December 2026). It covers purpose and scope, the oracles used as ground truth, the design, the verification plan, milestones, open questions and risks.
+- [docs/spec.md](docs/spec.md): the specification, draft 0.4 (30 December 2026). It covers purpose and scope, the oracles used as ground truth, the design, the verification plan, milestones, open questions and risks.
 - [package.blood](package.blood): the library package `simpulse`.
-- `time.blood`, `calendar.blood`, `trace.blood` and `reference.blood`: the kernel. Files ending in `_tests.blood` hold its tests; `script_tests.blood`, `laws_check_tests.blood` and `mutant_tests.blood` are the utilities the property tests share.
-- [workspace.blood](workspace.blood): groups the library with the three spike packages and pins the Blood version.
+- `time.blood`, `calendar.blood`, `trace.blood` and `reference.blood`: the kernel.
+- `sim.blood`, `model.blood` and `resource.blood`: the process layer and `Resource`.
+- Files ending in `_tests.blood`: the tests.
+  - `script_tests.blood`, `laws_check_tests.blood` and `mutant_tests.blood` are utilities that the kernel's property tests share.
+  - `oracle_tests.blood` has the two queueing recursions, and `relations_tests.blood` has the oracle check and the metamorphic relations.
+  - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
+- [examples/queue/](examples/queue/): the example above, with its tests.
+- [workspace.blood](workspace.blood): groups the library with the example and the three spike packages, and pins the Blood version.
+- [blood-lint.json](blood-lint.json): switches on the linter's naming rules.
 - [spike/](spike/README.md): the M0 experiments, with a script that reproduces them.
 - [ci/](ci/) and [.github/workflows/ci.yml](.github/workflows/ci.yml): the CI pipeline and the script that installs the pinned Blood toolchain.
 - [AGENTS.md](AGENTS.md): pointers for coding agents, also generated by `blood new`.
 
 ## Development
 
-The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover the library and the spike packages.
+The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover the library, the example and the spike packages.
 
 ```
 blood check
 blood test
 blood lint
 ```
+
+The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. One test that counts buffer copies is tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
+
+```
+blood test simpulse --engine vm --skip-tag slow --skip-tag native-only
+```
+
+Blood ships an agent skill inside its toolchain, in `~/.blood/default/share/skill/`. The code follows the style table of that skill; read it before writing Blood here.
 
 SimPy is the reference implementation for the differential tests. It lives in a virtual environment that git ignores:
 
@@ -63,7 +117,7 @@ python3 -m venv .venv
 
 `spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks.
 
-Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, and runs the library's own tests on both test engines and in a release build. The other runs `spike/run.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
+Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. The other runs `spike/run.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
 
 The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
 
@@ -72,8 +126,8 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 | Milestone | Content |
 | --- | --- |
 | M0 | Feasibility spike on the open questions (done) |
-| M1 | Event-scheduling core, naive reference kernel, trace (built, on `m1-event-core`) |
-| M2 | Process layer and `Resource` |
+| M1 | Event-scheduling core, naive reference kernel, trace (done) |
+| M2 | Process layer and `Resource` (built, on `m2-process-layer`) |
 | M3 | Remaining resource types, interrupts, condition events, SimPy harness |
 | M4 | Generator, variates, statistics |
 | M5 | Experiment runner, model checking of protocols, examples, WebAssembly build |

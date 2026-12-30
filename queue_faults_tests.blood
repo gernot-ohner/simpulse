@@ -74,9 +74,9 @@ test "every check catches a seeded queue fault" {
 @tag("slow")
 test "the oracle catches every fault that shows in a plain run" {
     let missed = ""
-    // The other four need what the oracle's cases do not have: another order of creation,
-    // a spare resource, a split service, a run that stops early.
-    let plain: Vec<QFault> = [QFault.LifoQueue, QFault.ExtraUnit, QFault.LosesUnit, QFault.IgnoresService, QFault.GrantDelay, QFault.LateOpening, QFault.FourthUnitWraps]
+    // The other three need what the oracle's cases do not have: another order of creation,
+    // a spare resource, a run that stops early. The tests below show that it misses them.
+    let plain: Vec<QFault> = [QFault.LifoQueue, QFault.ExtraUnit, QFault.LosesUnit, QFault.IgnoresService, QFault.GrantDelay, QFault.LateOpening, QFault.FourthUnitWraps, QFault.HoldOverhead]
     for fault in plain {
         if passes(0, fault, 1000) { missed.push("$fault; ") }
     }
