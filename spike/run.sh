@@ -14,11 +14,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
 field() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
 
-# Copies the workspace's Blood sources to a scratch directory and prints its path.
+# Copies the spike packages to a scratch directory, as a workspace of their own without the
+# library, and prints its path.
 scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
-    cp workspace.blood package.blood lib.blood "$dst/"
+    sed 's/"\.", //' workspace.blood > "$dst/workspace.blood"
     cp -R spike/tasks spike/process spike/services "$dst/spike/"
     echo "$dst"
 }
