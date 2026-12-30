@@ -24,7 +24,7 @@ test "an empty run has no customers and no events but the source's start" {
 }
 
 // `run` copies its two input lists once, to keep them for the Lindley comparison. Nothing
-// else may copy a buffer: a state that carried a list would be copied on every wake, which
+// else may copy a buffer: a list carried in a state was copied on every wake, which
 // made an earlier version of this example take time quadratic in the number of customers.
 @budget(max_buffer_copies: 2)
 priv fn run_within_copy_budget(n: u64) -> Outcome { run(n, 7, no_clock) }

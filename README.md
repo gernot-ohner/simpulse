@@ -59,7 +59,7 @@ A process is a value of the model's own type, usually an enum with one variant p
 - A `Unit` is linear, so a process that drops one does not compile.
 - Nothing on a `Model` or a `Sim` fails except `Model.finish`, which reports the first model error.
 - Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
-- Keep lists out of process states. Blood can copy them on every wake, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead.
+- Keep lists out of process states. When Blood 0.0.28 takes such a state apart with `match move`, it copies every owned field except the one bound last in the pattern, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead. `spike/copies` has the smallest case.
 
 [Section 3.5 of the spec](docs/spec.md#35-resources) has the whole process and the reasons for these rules.
 

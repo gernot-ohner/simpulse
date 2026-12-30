@@ -1,0 +1,4 @@
+Package {
+    name: "copies_spike"
+    version: "0.1.0"
+}

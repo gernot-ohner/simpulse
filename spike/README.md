@@ -32,6 +32,14 @@ Measured on 30 December 2026 with Blood 0.0.28, SimPy 4.1.2 and Python 3.11.5 on
 - `refused/fork_layer.blood.txt`: a package may not implement `fork`.
 - `tasks/limits_tests.blood`: the VM runs 100 processes making 100 holds each, and 2,000 making 5 each. It refuses 100 making 300 each (a 64 MiB byte cap) and 4,000 making 2 each (a depth limit). Those two tests are marked `@skip`; the script removes the mark in a temporary copy.
 
+### `match move` copies every owned binding but the last (section 3.5)
+
+Found while building M2, not part of M0.
+
+- `copies/copies.blood`: a linear enum with a list and a counter, taken apart and rebuilt 1,000 times. With the pattern `{ count, list }` nothing is copied. With `{ list, count }` the list is copied on every step.
+- `copies/copies_tests.blood`: both run under `@budget(max_buffer_copies: 0)`. The first passes. The second traps with `buffer_copy_budget_exceeded` and is marked `@skip`; the script removes the mark and expects the trap.
+- Measured with `blood profile --alloc` on scratch variants that are not in the repository: the same pattern on an enum with nothing linear in it copies nothing; a `str`, a `Map`, a `Box` and the `Vec` inside a linear struct are copied the same way; a nested pattern copies even the last binding; string copies are not counted by `max_buffer_copies`.
+
 ### Thread-backed processes are possible but small (section 3.3)
 
 `blood run tasks_spike.main -- threads N ROUNDS` runs N processes as `PoolTasks` tasks that block between holds. With a carrier limit of 254, 253 processes ran and 254 never finished. Throughput was between 150,000 and 200,000 holds a second.
