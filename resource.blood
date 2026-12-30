@@ -17,3 +17,6 @@ priv struct Resource {
     in_use: u64,
     queue: std.VecDeque<u64>,
 }
+
+/// The resource this unit belongs to.
+pub fn Unit.resource(u: Unit) -> ResourceId { ResourceId { index: u.resource } }

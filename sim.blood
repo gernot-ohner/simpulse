@@ -208,3 +208,6 @@ pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
     }
     sim.series[s.index][i]
 }
+
+/// The model error that ended the run, if there is one. `Model.finish` fails with it.
+pub fn Sim.failure(sim: Sim) -> Option<ModelError> { sim.error }
