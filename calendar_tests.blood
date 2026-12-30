@@ -138,3 +138,10 @@ test "schedule_now with urgent priority goes before the normal events of the tim
     c.schedule_now(.Urgent, 2, 0)
     assert drain_targets(mut c) == [2, 1]
 }
+
+test "a stop at a time that is not a number is refused" {
+    let c = Calendar.new<f64>()
+    let r: Result<EventId, InPast> = try c.stop_at(0.0 / 0.0)
+    assert r.is_err()
+    assert c.now == 0.0
+}
