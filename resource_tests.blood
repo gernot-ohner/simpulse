@@ -1,10 +1,17 @@
 namespace simpulse
 
+// Observation keys at and above DEPART are departure times; below it, waiting times.
+priv const DEPART: u64 = 1000000
+
 // A job that asks for a unit of a resource, keeps it for `service`, and gives it back.
-// It notes its waiting time under its pid, and its departure time under 100 + pid.
+// It notes its waiting time under its pid, and its departure time under DEPART + pid.
 priv linear enum Job {
-    Arriving { res: ResourceId, service: f64 },
-    Queued { arrived: f64, service: f64 },
+    // Arrives at time `at`. With `split`, the service is held in two parts.
+    Coming { at: f64, res: ResourceId, service: f64, split: bool },
+    Arriving { res: ResourceId, service: f64, split: bool },
+    Queued { arrived: f64, service: f64, split: bool },
+    // Has held the first part of its service; `rest` is the second.
+    Halfway { unit: Unit, rest: f64 },
     Serving { unit: Unit },
     // Asks for a unit and then ignores the grant.
     Forgetful { res: ResourceId },
@@ -16,21 +23,34 @@ priv linear enum Job {
 impl Process for Job {
     fn step(move j: Job, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Job>) -> Job {
         match move j {
-            .Arriving { res, service } => {
-                sim.request(res, pid)
-                Job.Queued { arrived: sim.now(), service }
+            .Coming { at, res, service, split } => {
+                sim.hold(pid, at)
+                Job.Arriving { res, service, split }
             }
-            .Queued { arrived, service } => match sim.collect() {
+            .Arriving { res, service, split } => {
+                sim.request(res, pid)
+                Job.Queued { arrived: sim.now(), service, split }
+            }
+            .Queued { arrived, service, split } => match sim.collect() {
                 .Some(unit) => {
                     sim.observe(pid, sim.now() - arrived)
+                    if split {
+                        let first = service / 2.0
+                        sim.hold(pid, first)
+                        return Job.Halfway { unit, rest: service - first }
+                    }
                     sim.hold(pid, service)
                     Job.Serving { unit }
                 }
-                .None => Job.Queued { arrived, service }
+                .None => Job.Queued { arrived, service, split }
             },
+            .Halfway { unit, rest } => {
+                sim.hold(pid, rest)
+                Job.Serving { unit }
+            }
             .Serving { unit } => {
                 sim.release(move unit)
-                sim.observe(100 + pid, sim.now())
+                sim.observe(DEPART + pid, sim.now())
                 Job.Done
             }
             .Forgetful { res } => {
@@ -55,6 +75,8 @@ impl Process for Job {
     fn close(move j: Job, pid: u64, mut sim: Sim) {
         match move j {
             .Serving { unit } => sim.release(move unit),
+            .Halfway { unit, rest } => sim.release(move unit),
+            .Coming { .. } => {}
             .Arriving { .. } => {}
             .Queued { .. } => {}
             .Forgetful { .. } => {}
@@ -68,7 +90,7 @@ impl Process for Job {
 priv fn waits(r: Report) -> str {
     let out = ""
     for o in r.observations {
-        if o.key >= 100 { continue }
+        if o.key >= DEPART { continue }
         let key = o.key
         let value = o.value
         out.push("$key:$value ")
@@ -81,7 +103,7 @@ priv fn crowd(capacity: u64, n: u64, service: f64) -> Model<Job> {
     let m = Model.new<Job>()
     let res = m.sim.add_resource(capacity)
     for i in 0..n {
-        m.spawn(Job.Arriving { res, service })
+        m.spawn(Job.Arriving { res, service, split: false })
     }
     m
 }

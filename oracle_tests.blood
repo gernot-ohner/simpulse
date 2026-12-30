@@ -1,0 +1,126 @@
+namespace simpulse
+
+// Exact oracles for first-come-first-served queues (spec 4.2). Every time in a case is a
+// multiple of 1/8, so all the sums are exact in doubles and the simulator has to agree with
+// the oracle to the last bit.
+
+// The Lindley recursion: the waiting times in a single-server first-come-first-served queue.
+priv fn lindley(arrivals: Vec<f64>, services: Vec<f64>) -> Vec<f64> {
+    let waits: Vec<f64> = []
+    let wait: f64 = 0.0
+    for i in 0..arrivals.len() {
+        if i > 0 {
+            let slack = wait + services[i - 1] - (arrivals[i] - arrivals[i - 1])
+            wait = if slack > 0.0 { slack } else { 0.0 }
+        }
+        waits.push(wait)
+    }
+    waits
+}
+
+// The Kiefer-Wolfowitz recursion: the waiting times in a first-come-first-served queue with
+// `servers` servers. `load` holds, in ascending order, how long each server is still busy.
+priv fn kiefer_wolfowitz(servers: u64, arrivals: Vec<f64>, services: Vec<f64>) -> Vec<f64> {
+    let waits: Vec<f64> = []
+    let load: Vec<f64> = Vec.filled(servers, 0.0)
+    for i in 0..arrivals.len() {
+        if i > 0 {
+            let gap = arrivals[i] - arrivals[i - 1]
+            for k in 0..servers {
+                load[k] = if load[k] > gap { load[k] - gap } else { 0.0 }
+            }
+        }
+        waits.push(load[0])
+        load[0] = load[0] + services[i]
+        load.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    }
+    waits
+}
+
+test "lindley: three customers one apart with services of three wait 0, 2 and 4" {
+    assert same(lindley([0.0, 1.0, 2.0], [3.0, 3.0, 3.0]), [0.0, 2.0, 4.0])
+}
+
+test "lindley: a gap longer than the backlog empties the queue" {
+    assert same(lindley([0.0, 1.0, 9.0], [3.0, 3.0, 1.0]), [0.0, 2.0, 0.0])
+}
+
+test "kiefer-wolfowitz: with two servers the third customer waits for the first to finish" {
+    assert same(kiefer_wolfowitz(2, [0.0, 0.0, 0.0, 1.0], [3.0, 3.0, 3.0, 3.0]), [0.0, 0.0, 3.0, 2.0])
+}
+
+test "kiefer-wolfowitz with one server is lindley" {
+    verify.property(seed: 5101, trials: 500) { mut t =>
+        let c = draw_case(mut t, 1)
+        same(kiefer_wolfowitz(1, c.arrivals, c.services), lindley(c.arrivals, c.services))
+    }
+}
+
+@tag("slow")
+test "a single-server queue has exactly the waiting times of the Lindley recursion" {
+    verify.property(seed: 5102, trials: 2000) { mut t =>
+        let c = draw_case(mut t, 1)
+        same(simulate(c, .None).waits, lindley(c.arrivals, c.services))
+    }
+}
+
+test "the cases reach queues, ties and idle servers" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "a customer waits")
+    rt.expect(.Sometimes, "two customers arrive together")
+    rt.expect(.Sometimes, "a customer arrives exactly as a server becomes free")
+    rt.expect(.Sometimes, "nobody waits")
+    verify.property(seed: 5105, trials: 500) { mut t =>
+        let c = draw_case(mut t, 4)
+        let s = simulate(c, .None)
+        let waited = false
+        for i in 0..c.arrivals.len() {
+            if s.waits[i] > 0.0 { waited = true }
+            if i > 0 && c.arrivals[i] == c.arrivals[i - 1] { rt.sometimes("two customers arrive together", true) }
+            for k in 0..i {
+                if s.departs[k] == c.arrivals[i] { rt.sometimes("a customer arrives exactly as a server becomes free", true) }
+            }
+        }
+        rt.sometimes("a customer waits", waited)
+        rt.sometimes("nobody waits", !waited)
+        true
+    }
+    rt.assert_all()
+}
+
+// Small case number `code` with `n` customers: each customer has one of three gaps before
+// it (0, 1/2, 1) and one of four services (0, 1/2, 1, 3/2).
+priv fn small_case(capacity: u64, n: u64, code: u64) -> Case {
+    let arrivals: Vec<f64> = []
+    let services: Vec<f64> = []
+    let at: f64 = 0.0
+    let rest = code
+    for i in 0..n {
+        at = at + (rest % 3).to_f64() / 2.0
+        rest = rest / 3
+        services.push((rest % 4).to_f64() / 2.0)
+        rest = rest / 4
+        arrivals.push(at)
+    }
+    Case { capacity, arrivals, services, order: identity(n), spare: .None, split: false }
+}
+
+// Not a sample: all 67,860 cases with up to four customers and up to three servers.
+@tag("slow")
+test "every small case has exactly the waiting times of Kiefer-Wolfowitz" {
+    let wrong: u64 = 0
+    let cases: u64 = 0
+    for capacity in 1..=3 {
+        let count: u64 = 1
+        for n in 1..=4 {
+            count = count * 12
+            for code in 0..count {
+                let c = small_case(capacity, n, code)
+                if !same(simulate(c, .None).waits, kiefer_wolfowitz(capacity, c.arrivals, c.services)) { wrong += 1 }
+                cases += 1
+            }
+        }
+    }
+    assert wrong == 0
+    assert cases == 67860
+}

@@ -1,0 +1,126 @@
+namespace simpulse
+
+// A second queue, written without the event list: it walks the customers in the order of
+// arrival and gives each the server that is free first. With `QFault.None` it has to agree
+// with the simulator on every case; with any other fault it is wrong in one deliberate way,
+// which the checks of relations_tests.blood have to notice (spec 4.8).
+
+@derive(Copy, Eq, Show)
+priv enum QFault {
+    None,
+    // The customer who has waited the shortest is served first.
+    LifoQueue,
+    // The resource hands out one unit more than it has.
+    ExtraUnit,
+    // The third unit handed out never comes back: its release is skipped.
+    LosesUnit,
+    // A unit comes back as soon as it is handed out.
+    IgnoresService,
+    // A customer who had to queue gets the unit 1/8 late.
+    GrantDelay,
+    // Nothing is served before time 1.
+    LateOpening,
+    // Of the customers waiting, the one with the lowest pid is served first.
+    ServesLowestId,
+    // The resource takes its number of units from the resource added last.
+    ConfusesResources,
+    // A run up to a time includes what happens at exactly that time.
+    StopInclusive,
+    // A resource with more than three units behaves as if it had one.
+    FourthUnitWraps,
+    // Every hold in service takes 1/8 longer than asked.
+    HoldOverhead,
+}
+
+@derive(Copy)
+priv struct QMutant { fault: QFault }
+
+// The index in `waiting` of the customer to serve next.
+priv fn choose(f: QFault, waiting: Vec<u64>, pid: Vec<u64>) -> u64 {
+    if f == QFault.LifoQueue { return waiting.len() - 1 }
+    if f != QFault.ServesLowestId { return 0 }
+    let best: u64 = 0
+    for i in 0..waiting.len() {
+        if pid[waiting[i]] < pid[waiting[best]] { best = i }
+    }
+    best
+}
+
+impl Queue for QMutant {
+    fn serve(q: QMutant, case: Case, until: Option<f64>) -> Served {
+        let f = q.fault
+        let n = case.arrivals.len()
+        // pid[c] is the pid of customer c.
+        let pid: Vec<u64> = Vec.filled(n, 0)
+        for p in 0..n {
+            pid[case.order[p]] = p
+        }
+        // The customers in the order of arrival; those arriving together, in the order of pid.
+        let coming: Vec<u64> = []
+        for p in 0..n {
+            let c = case.order[p]
+            let at = coming.len()
+            for i in 0..coming.len() {
+                if case.arrivals[coming[i]] > case.arrivals[c] && i < at { at = i }
+            }
+            coming.insert(at, c) ?? ()
+        }
+        let servers = match f {
+            .ExtraUnit => case.capacity + 1,
+            .FourthUnitWraps => if case.capacity > 3 { 1 } else { case.capacity },
+            .ConfusesResources => case.spare ?? case.capacity,
+            _ => case.capacity
+        }
+        // free[k] is the time at which server k is free again.
+        let free: Vec<f64> = Vec.filled(servers, 0.0)
+        let waits: Vec<f64> = Vec.filled(n, -1.0)
+        let departs: Vec<f64> = Vec.filled(n, -1.0)
+        let waiting: Vec<u64> = []
+        let next: u64 = 0
+        let handed_out: u64 = 0
+        loop {
+            if waiting.is_empty() {
+                if next == n { break }
+                waiting.push(coming[next])
+                next += 1
+            }
+            let k: u64 = 0
+            for j in 0..servers {
+                if free[j] < free[k] { k = j }
+            }
+            if free[k] >= NEVER { break }
+            // The earliest time at which a server is free and somebody is waiting.
+            let first = case.arrivals[waiting[0]]
+            let at = if free[k] > first { free[k] } else { first }
+            if f == QFault.LateOpening && at < 1.0 { at = 1.0 }
+            // Whoever has arrived by then is waiting too.
+            while next < n && case.arrivals[coming[next]] <= at {
+                waiting.push(coming[next])
+                next += 1
+            }
+            let c = waiting.remove(choose(f, waiting, pid)) ?? 0
+            let start = if f == QFault.GrantDelay && at > case.arrivals[c] { at + 0.125 } else { at }
+            let holds = if case.split { 2.0 } else { 1.0 }
+            let service = match f {
+                .IgnoresService => 0.0,
+                .HoldOverhead => case.services[c] + 0.125 * holds,
+                _ => case.services[c]
+            }
+            handed_out += 1
+            free[k] = if f == QFault.LosesUnit && handed_out == 3 { NEVER } else { start + service }
+            waits[c] = start - case.arrivals[c]
+            departs[c] = start + service
+        }
+        if until is .Some(end) {
+            for c in 0..n {
+                if waits[c] < 0.0 { continue }
+                let start = case.arrivals[c] + waits[c]
+                let started = if f == QFault.StopInclusive { start <= end } else { start < end }
+                let departed = if f == QFault.StopInclusive { departs[c] <= end } else { departs[c] < end }
+                if !started { waits[c] = -1.0 }
+                if !departed { departs[c] = -1.0 }
+            }
+        }
+        Served { waits, departs }
+    }
+}

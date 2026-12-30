@@ -40,7 +40,7 @@ jobs:
       - name: Test the library on the native engine
         run: blood test simpulse --engine native
       - name: Test the library on the VM engine
-        run: blood test simpulse --engine vm
+        run: blood test simpulse --engine vm --skip-tag slow
       - name: Test the library in a release build
         run: blood test simpulse --release
 

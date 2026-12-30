@@ -1,0 +1,122 @@
+namespace simpulse
+
+// The queueing cases that the oracle, the relations and the fault harness share. Every time
+// in a case is a multiple of 1/8 (or of 1/16 once halved), so all the sums are exact in
+// doubles and two correct queues have to agree to the last bit.
+
+// A first-come-first-served queue: customer i arrives at arrivals[i] (non-decreasing) and
+// needs services[i] from one of `capacity` servers.
+priv struct Case {
+    capacity: u64,
+    arrivals: Vec<f64>,
+    services: Vec<f64>,
+    // order[p] is the customer created p-th, so the customer with pid p.
+    order: Vec<u64>,
+    // If set: a second resource with this many units and an idle process. Nobody uses them.
+    spare: Option<u64>,
+    // Whether each customer holds its service in two parts.
+    split: bool,
+}
+
+// What a queue made of a case. Both lists are indexed by customer; -1.0 means that the
+// customer had not got that far by the end of the run.
+priv struct Served {
+    waits: Vec<f64>,
+    departs: Vec<f64>,
+}
+
+// Something that can serve a case: the simulator, or a mutant of it.
+priv trait Queue {
+    // Runs the case to the end if `until` is `.None`, else up to that time.
+    fn serve(q: Self, case: Case, until: Option<f64>) -> Served;
+}
+
+// The simulator under test, with the `Job` process of resource_tests.blood.
+@derive(Copy)
+priv struct Simulator {}
+
+impl Queue for Simulator {
+    fn serve(q: Simulator, case: Case, until: Option<f64>) -> Served { simulate(case, until) }
+}
+
+priv fn simulate(case: Case, until: Option<f64>) -> Served {
+    let m = Model.new<Job>()
+    let res = m.sim.add_resource(case.capacity)
+    if case.spare is .Some(units) {
+        let _ = m.sim.add_resource(units)
+    }
+    let n = case.arrivals.len()
+    for p in 0..n {
+        let c = case.order[p]
+        let _ = m.spawn(Job.Coming { at: case.arrivals[c], res, service: case.services[c], split: case.split })
+    }
+    if case.spare.is_some() {
+        let _ = m.spawn(Job.Done)
+    }
+    match until {
+        .Some(time) => { let _ = m.run_until(time) }
+        .None => { let _ = m.run() }
+    }
+    let waits: Vec<f64> = Vec.filled(n, -1.0)
+    let departs: Vec<f64> = Vec.filled(n, -1.0)
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    // A model error leaves every customer unserved, which no check accepts.
+    if done is .Ok(r) {
+        for o in r.observations {
+            if o.key >= DEPART {
+                departs[case.order[o.key - DEPART]] = o.value
+            } else {
+                waits[case.order[o.key]] = o.value
+            }
+        }
+    }
+    Served { waits, departs }
+}
+
+priv fn eighths(n: u64) -> f64 { n.to_f64() / 8.0 }
+
+priv fn identity(n: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..n {
+        order.push(i)
+    }
+    order
+}
+
+// A random order of 0..n.
+priv fn draw_order(mut t: std.Tape, n: u64) -> Vec<u64> {
+    let order = identity(n)
+    for i in 0..n {
+        order.swap(i, i + t.pick(n - i))
+    }
+    order
+}
+
+// A case with 1 to `max_servers` servers and up to 60 customers. Gaps between arrivals are
+// `min_gap` to 8 eighths, services 0 to 2, so queues build up and drain. With a `min_gap`
+// of 0, customers often arrive together.
+priv fn draw_gapped_case(mut t: std.Tape, max_servers: u64, min_gap: u64) -> Case {
+    let capacity = 1 + t.pick(max_servers)
+    let n = 1 + t.pick(60)
+    let arrivals: Vec<f64> = []
+    let services: Vec<f64> = []
+    let at: f64 = 0.0
+    for i in 0..n {
+        at = at + eighths(min_gap + t.pick(9 - min_gap))
+        arrivals.push(at)
+        services.push(eighths(t.pick(17)))
+    }
+    Case { capacity, arrivals, services, order: identity(n), spare: .None, split: false }
+}
+
+priv fn draw_case(mut t: std.Tape, max_servers: u64) -> Case { draw_gapped_case(mut t, max_servers, 0) }
+
+priv fn same(a: Vec<f64>, b: Vec<f64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn same_served(a: Served, b: Served) -> bool { same(a.waits, b.waits) && same(a.departs, b.departs) }
