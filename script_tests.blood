@@ -1,0 +1,153 @@
+namespace simpulse
+
+// Test utilities: random scripts of kernel operations, and a way to run one script
+// against any kernel. The property tests in reference_tests.blood, laws_tests.blood and
+// faults_tests.blood are built on these.
+
+// One operation of a script. Delays are small whole numbers, so that many events share a
+// time and every sum is exact in doubles.
+@derive(Copy, Eq, Show)
+priv enum Op {
+    Schedule { delay: u64, urgent: bool },
+    // Cancels the id returned by the `which`-th scheduling operation so far, if there is one.
+    Cancel { which: u64 },
+    Step,
+    Peek,
+    // Sets a stop `delay` after the current time.
+    Stop { delay: u64 },
+}
+
+// What a kernel answered to one operation, with the clock and the count of pending events
+// read straight after it.
+@derive(Copy, Eq, Show)
+priv enum Answer {
+    Scheduled { seq: u64 },
+    Cancelled { did: bool },
+    Ran { time: f64, urgent: bool, seq: u64, target: u64 },
+    Stopped,
+    Empty,
+    // `seq` is the next event's sequence number, when there is one.
+    Peeked { some: bool, seq: u64 },
+    StopSet { seq: u64 },
+}
+
+@derive(Eq, Show)
+priv struct Line { op: Op, answer: Answer, now: f64, pending: u64 }
+
+priv struct Transcript { lines: Vec<Line>, trace: str }
+
+// The operations a kernel under test offers, in doubles.
+priv trait Subject {
+    fn schedule(mut k: Self, delay: f64, priority: Priority, target: u64, tag: u64) -> Option<EventId>;
+    fn stop_at(mut k: Self, time: f64) -> Option<EventId>;
+    fn cancel(mut k: Self, id: EventId) -> bool;
+    fn step(mut k: Self) -> Step<f64>;
+    fn peek(mut k: Self) -> Option<Event<f64>>;
+    fn len(k: Self) -> u64;
+    fn now(k: Self) -> f64;
+    fn start_trace(mut k: Self);
+    fn trace_text(k: Self) -> str;
+}
+
+impl Subject for Calendar<f64> {
+    fn schedule(mut k: Calendar<f64>, delay: f64, priority: Priority, target: u64, tag: u64) -> Option<EventId> {
+        try k.schedule(delay, priority, target, tag)
+    }
+    fn stop_at(mut k: Calendar<f64>, time: f64) -> Option<EventId> { try k.stop_at(time) }
+    fn cancel(mut k: Calendar<f64>, id: EventId) -> bool { k.cancel(id) }
+    fn step(mut k: Calendar<f64>) -> Step<f64> { k.step() }
+    fn peek(mut k: Calendar<f64>) -> Option<Event<f64>> { k.peek() }
+    fn len(k: Calendar<f64>) -> u64 { k.len() }
+    fn now(k: Calendar<f64>) -> f64 { k.now }
+    fn start_trace(mut k: Calendar<f64>) { k.trace.start() }
+    fn trace_text(k: Calendar<f64>) -> str { k.trace.text() }
+}
+
+impl Subject for Reference<f64> {
+    fn schedule(mut k: Reference<f64>, delay: f64, priority: Priority, target: u64, tag: u64) -> Option<EventId> {
+        try k.schedule(delay, priority, target, tag)
+    }
+    fn stop_at(mut k: Reference<f64>, time: f64) -> Option<EventId> { try k.stop_at(time) }
+    fn cancel(mut k: Reference<f64>, id: EventId) -> bool { k.cancel(id) }
+    fn step(mut k: Reference<f64>) -> Step<f64> { k.step() }
+    fn peek(mut k: Reference<f64>) -> Option<Event<f64>> { k.peek() }
+    fn len(k: Reference<f64>) -> u64 { k.len() }
+    fn now(k: Reference<f64>) -> f64 { k.now }
+    fn start_trace(mut k: Reference<f64>) { k.trace.start() }
+    fn trace_text(k: Reference<f64>) -> str { k.trace.text() }
+}
+
+// Draws a script of up to 40 operations. About half schedule, a quarter step.
+priv fn draw_script(mut t: std.Tape) -> Vec<Op> {
+    let n = t.pick(41u64)
+    let ops = Vec.new<Op>()
+    for i in 0..n {
+        let kind = t.pick(16u64)
+        let op = if kind < 7u64 {
+            Op.Schedule { delay: t.pick(5u64), urgent: t.pick(4u64) == 0u64 }
+        } else if kind < 10u64 {
+            Op.Cancel { which: t.pick(40u64) }
+        } else if kind < 14u64 {
+            Op.Step
+        } else if kind < 15u64 {
+            Op.Peek
+        } else {
+            Op.Stop { delay: t.pick(5u64) }
+        }
+        ops.push(op)
+    }
+    ops
+}
+
+// Runs a script against a kernel. Event number i gets target i, so a target identifies the
+// scheduling operation it came from.
+priv fn run_script<K: Subject>(move k: K, ops: Vec<Op>) -> Transcript {
+    Subject.start_trace<K>(mut k)
+    let lines = Vec.new<Line>()
+    let ids = Vec.new<EventId>()
+    for op in ops {
+        let answer = match op {
+            .Schedule { delay, urgent } => {
+                let priority = if urgent { Priority.Urgent } else { Priority.Normal }
+                match Subject.schedule<K>(mut k, delay.to_f64(), priority, ids.len(), 0u64) {
+                    .Some(id) => {
+                        ids.push(id)
+                        Answer.Scheduled { seq: id.seq }
+                    }
+                    .None => Answer.Empty
+                }
+            }
+            .Cancel { which } => {
+                if ids.len() == 0u64 {
+                    Answer.Cancelled { did: false }
+                } else {
+                    Answer.Cancelled { did: Subject.cancel<K>(mut k, ids[which % ids.len()]) }
+                }
+            }
+            .Step => match Subject.step<K>(mut k) {
+                .Event(e) => Answer.Ran { time: e.time, urgent: e.priority == Priority.Urgent, seq: e.seq, target: e.target },
+                .Stopped => Answer.Stopped,
+                .Empty => Answer.Empty
+            },
+            .Peek => match Subject.peek<K>(mut k) {
+                .Some(e) => Answer.Peeked { some: true, seq: e.seq },
+                .None => Answer.Peeked { some: false, seq: 0u64 }
+            },
+            .Stop { delay } => {
+                match Subject.stop_at<K>(mut k, Subject.now<K>(k) + delay.to_f64()) {
+                    .Some(id) => {
+                        ids.push(id)
+                        Answer.StopSet { seq: id.seq }
+                    }
+                    .None => Answer.Empty
+                }
+            }
+        }
+        lines.push(Line { op, answer, now: Subject.now<K>(k), pending: Subject.len<K>(k) })
+    }
+    Transcript { lines, trace: Subject.trace_text<K>(k) }
+}
+
+priv fn same_transcript(a: Transcript, b: Transcript) -> bool {
+    a.lines == b.lines && a.trace == b.trace
+}

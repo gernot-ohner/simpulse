@@ -1,0 +1,138 @@
+namespace simpulse
+
+// Test utility: a kernel in doubles with one deliberate fault switched on. It is written
+// like the reference kernel, a plain list scanned on every step, so that each fault is a
+// change of one line.
+
+@derive(Copy, Eq, Show)
+priv enum Fault {
+    None,
+    // A tie between events of the same time and priority goes to the one scheduled last.
+    LifoTies,
+    // Urgent events get no precedence.
+    IgnoresPriority,
+    // Cancel reports success and leaves the event pending.
+    CancelKeepsEvent,
+    // Cancel removes the event and one more.
+    CancelDropsAnother,
+    // Step does not move the clock.
+    ClockNotMoved,
+    // A delay counts from time zero, not from the current time.
+    DelayFromZero,
+    // A stop takes its place among the normal events of its time.
+    StopIsNormal,
+    // Peek removes the event it shows.
+    PeekRemoves,
+    // The trace leaves out urgent events.
+    TraceSkipsUrgent,
+}
+
+@derive(Copy)
+priv struct MutantEntry { event: Event<f64>, stop: bool }
+
+priv struct Mutant {
+    fault: Fault,
+    now: f64,
+    trace: Trace<f64>,
+    next_seq: u64,
+    list: Vec<MutantEntry>,
+}
+
+priv fn mutant_with(fault: Fault) -> Mutant {
+    Mutant { fault, now: 0.0, trace: Trace.new(), next_seq: 0u64, list: Vec.new() }
+}
+
+priv fn Mutant.add(mut m: Mutant, time: f64, priority: Priority, target: u64, stop: bool) -> EventId {
+    let seq = m.next_seq
+    m.next_seq = seq + 1u64
+    m.list.push(MutantEntry { event: Event { time, priority, seq, target, tag: 0u64 }, stop })
+    EventId { seq, slot: 0u64, stop }
+}
+
+priv fn Mutant.goes_first(m: Mutant, a: Event<f64>, b: Event<f64>) -> bool {
+    if a.time != b.time { return a.time < b.time }
+    if m.fault != Fault.IgnoresPriority && a.priority != b.priority { return a.priority == Priority.Urgent }
+    if m.fault == Fault.LifoTies { a.seq > b.seq } else { a.seq < b.seq }
+}
+
+priv fn Mutant.first(m: Mutant) -> Option<u64> {
+    if m.list.len() == 0u64 { return .None }
+    let best = 0u64
+    for i in 1..m.list.len() {
+        if m.goes_first(m.list[i].event, m.list[best].event) { best = i }
+    }
+    .Some(best)
+}
+
+priv fn Mutant.remove(mut m: Mutant, i: u64) -> Option<MutantEntry> {
+    try m.list.swap_remove(i)
+}
+
+impl Subject for Mutant {
+    fn schedule(mut k: Mutant, delay: f64, priority: Priority, target: u64, tag: u64) -> Option<EventId> {
+        if !(delay >= 0.0) { return .None }
+        let from = if k.fault == Fault.DelayFromZero { 0.0 } else { k.now }
+        .Some(k.add(from + delay, priority, target, false))
+    }
+
+    fn stop_at(mut k: Mutant, time: f64) -> Option<EventId> {
+        if time < k.now { return .None }
+        let priority = if k.fault == Fault.StopIsNormal { Priority.Normal } else { Priority.Urgent }
+        .Some(k.add(time, priority, 0u64, true))
+    }
+
+    fn cancel(mut k: Mutant, id: EventId) -> bool {
+        for i in 0..k.list.len() {
+            if k.list[i].event.seq == id.seq {
+                if k.fault == Fault.CancelKeepsEvent { return true }
+                let _ = k.remove(i)
+                if k.fault == Fault.CancelDropsAnother && k.list.len() > 0u64 { let _ = k.remove(0u64) }
+                return true
+            }
+        }
+        false
+    }
+
+    fn step(mut k: Mutant) -> Step<f64> {
+        let i = match k.first() {
+            .Some(i) => i,
+            .None => { return .Empty }
+        }
+        match k.remove(i) {
+            .Some(e) => {
+                if k.fault != Fault.ClockNotMoved { k.now = e.event.time }
+                if e.stop { return .Stopped }
+                let ev = e.event
+                if !(k.fault == Fault.TraceSkipsUrgent && ev.priority == Priority.Urgent) {
+                    k.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+                }
+                .Event(ev)
+            }
+            .None => .Empty
+        }
+    }
+
+    fn peek(mut k: Mutant) -> Option<Event<f64>> {
+        let i = match k.first() {
+            .Some(i) => i,
+            .None => { return .None }
+        }
+        let stop = k.list[i].stop
+        let event = k.list[i].event
+        if stop { return .None }
+        if k.fault == Fault.PeekRemoves { let _ = k.remove(i) }
+        .Some(event)
+    }
+
+    fn len(k: Mutant) -> u64 {
+        let n = 0u64
+        for e in k.list {
+            if !e.stop { n = n + 1u64 }
+        }
+        n
+    }
+
+    fn now(k: Mutant) -> f64 { k.now }
+    fn start_trace(mut k: Mutant) { k.trace.start() }
+    fn trace_text(k: Mutant) -> str { k.trace.text() }
+}

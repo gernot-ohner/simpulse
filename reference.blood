@@ -1,0 +1,110 @@
+namespace simpulse
+
+// The naive reference kernel. It does the same job as `Calendar` in the most obvious way,
+// sharing none of its machinery: pending entries sit in a plain list, `step` scans the whole
+// list for the entry to execute, and `cancel` removes the entry at once. It is slow and
+// easy to check by reading, and the tests require the two to agree on every script.
+
+@derive(Copy)
+priv struct Pending<T: Time + std.Copy + std.Storable> {
+    event: Event<T>,
+    stop: bool,
+}
+
+/// A second implementation of the event list, for checking `Calendar` against.
+pub struct Reference<T: Time + std.Copy + std.Storable> {
+    now: T,
+    trace: Trace<T>,
+    priv next_seq: u64,
+    priv list: Vec<Pending<T>>,
+}
+
+pub fn Reference.new<T: Time + std.Copy + std.Storable>() -> Reference<T> {
+    Reference { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0u64, list: Vec.new() }
+}
+
+pub fn Reference.schedule<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
+    match Time.after<T>(r.now, delay) {
+        .Some(time) => r.add(Event { time, priority, seq: r.next_seq, target, tag }, false),
+        .None => { fail BadDelay {} }
+    }
+}
+
+pub fn Reference.stop_at<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, time: T) -> EventId fails { InPast } {
+    if Time.before<T>(time, r.now) { fail InPast {} }
+    r.add(Event { time, priority: Priority.Urgent, seq: r.next_seq, target: 0u64, tag: 0u64 }, true)
+}
+
+priv fn Reference.add<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, event: Event<T>, stop: bool) -> EventId {
+    r.next_seq = r.next_seq + 1u64
+    r.list.push(Pending { event, stop })
+    EventId { seq: event.seq, slot: 0u64, stop }
+}
+
+pub fn Reference.cancel<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, id: EventId) -> bool {
+    for i in 0..r.list.len() {
+        if r.list[i].event.seq == id.seq {
+            let _ = r.remove(i)
+            return true
+        }
+    }
+    false
+}
+
+// Whether `a` executes before `b`: earlier time first, then urgent before normal, then the
+// one scheduled first.
+priv fn goes_first<T: Time + std.Copy + std.Storable>(a: Event<T>, b: Event<T>) -> bool {
+    if Time.before<T>(a.time, b.time) { return true }
+    if Time.before<T>(b.time, a.time) { return false }
+    let a_urgent = a.priority == Priority.Urgent
+    let b_urgent = b.priority == Priority.Urgent
+    if a_urgent != b_urgent { return a_urgent }
+    a.seq < b.seq
+}
+
+// The index of the entry that executes next, if any.
+priv fn Reference.first<T: Time + std.Copy + std.Storable>(r: Reference<T>) -> Option<u64> {
+    if r.list.len() == 0u64 { return .None }
+    let best = 0u64
+    for i in 1..r.list.len() {
+        if goes_first<T>(r.list[i].event, r.list[best].event) { best = i }
+    }
+    .Some(best)
+}
+
+// Removes entry `i`. The last entry takes its place; the order of the list means nothing.
+priv fn Reference.remove<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, i: u64) -> Option<Pending<T>> {
+    try r.list.swap_remove(i)
+}
+
+pub fn Reference.step<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) -> Step<T> {
+    let i = match r.first() {
+        .Some(i) => i,
+        .None => { return .Empty }
+    }
+    match r.remove(i) {
+        .Some(p) => {
+            r.now = p.event.time
+            if p.stop { return .Stopped }
+            let ev = p.event
+            r.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+            .Event(ev)
+        }
+        .None => .Empty
+    }
+}
+
+pub fn Reference.peek<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) -> Option<Event<T>> {
+    match r.first() {
+        .Some(i) => if r.list[i].stop { .None } else { .Some(r.list[i].event) },
+        .None => .None
+    }
+}
+
+pub fn Reference.len<T: Time + std.Copy + std.Storable>(r: Reference<T>) -> u64 {
+    let n = 0u64
+    for p in r.list {
+        if !p.stop { n = n + 1u64 }
+    }
+    n
+}

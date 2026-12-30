@@ -1,0 +1,140 @@
+namespace simpulse
+
+// Test utility: reads the transcript of a script and names the first law of section 4.1 it
+// breaks, or returns "" if it breaks none. It keeps its own account of what is pending and
+// never asks a kernel.
+
+// One thing a script scheduled: an event or a stop.
+@derive(Copy)
+priv struct Item {
+    time: f64,
+    urgent: bool,
+    seq: u64,
+    stop: bool,
+    // 0 pending, 1 executed or reached, 2 cancelled
+    state: u8,
+}
+
+// Whether `a` must come before `b`: time, then urgent before normal, then sequence.
+priv fn item_first(a: Item, b: Item) -> bool {
+    if a.time != b.time { return a.time < b.time }
+    if a.urgent != b.urgent { return a.urgent }
+    a.seq < b.seq
+}
+
+// The index of the pending item that must come next, if any.
+priv fn next_item(items: Vec<Item>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..items.len() {
+        if items[i].state != 0u8 { continue }
+        best = match best {
+            .Some(b) => if item_first(items[i], items[b]) { .Some(i) } else { .Some(b) },
+            .None => .Some(i)
+        }
+    }
+    best
+}
+
+priv fn pending_events(items: Vec<Item>) -> u64 {
+    let n = 0u64
+    for it in items {
+        if it.state == 0u8 && !it.stop { n = n + 1u64 }
+    }
+    n
+}
+
+priv fn broken_law(tr: Transcript) -> str {
+    let items = Vec.new<Item>()
+    let clock = 0.0
+    let expected_trace = ""
+    for line in tr.lines {
+        if line.now < clock { return "the clock never decreases" }
+        match line.answer {
+            .Scheduled { seq } => {
+                match line.op {
+                    .Schedule { delay, urgent } => items.push(Item { time: clock + delay.to_f64(), urgent, seq, stop: false, state: 0u8 }),
+                    _ => { return "an answer fits its operation" }
+                }
+                if items.len() > 1u64 && seq <= items[items.len() - 2u64].seq { return "sequence numbers increase" }
+                if line.now != clock { return "scheduling does not move the clock" }
+            }
+            .StopSet { seq } => {
+                match line.op {
+                    .Stop { delay } => items.push(Item { time: clock + delay.to_f64(), urgent: true, seq, stop: true, state: 0u8 }),
+                    _ => { return "an answer fits its operation" }
+                }
+                if line.now != clock { return "setting a stop does not move the clock" }
+            }
+            .Cancelled { did } => {
+                match line.op {
+                    .Cancel { which } => {
+                        if items.len() == 0u64 {
+                            if did { return "cancel reports whether the event was pending" }
+                        } else {
+                            let i = which % items.len()
+                            if did != (items[i].state == 0u8) { return "cancel reports whether the event was pending" }
+                            if did { items[i].state = 2u8 }
+                        }
+                    }
+                    _ => { return "an answer fits its operation" }
+                }
+                if line.now != clock { return "cancelling does not move the clock" }
+            }
+            .Ran { time, urgent, seq, target } => {
+                let i = match next_item(items) {
+                    .Some(i) => i,
+                    .None => { return "only a pending event executes" }
+                }
+                let want = items[i]
+                if want.stop { return "a stop comes before the events it precedes" }
+                if seq != want.seq {
+                    // Say which law the wrong choice breaks.
+                    if target >= items.len() { return "only a pending event executes" }
+                    if items[target].state == 2u8 { return "a cancelled event never executes" }
+                    if items[target].state == 1u8 { return "an event executes once" }
+                    return "the event executed is the first of those pending"
+                }
+                if target != i { return "an event keeps its target" }
+                if time != want.time || urgent != want.urgent { return "an event executes at its scheduled time and priority" }
+                if line.now != time { return "the clock reads the time of the event just executed" }
+                items[i].state = 1u8
+                let p = if urgent { "U" } else { "N" }
+                let canon = Time.canon<f64>(time)
+                expected_trace.push("$canon $p $seq 0 $target - 0\n")
+            }
+            .Stopped => {
+                let i = match next_item(items) {
+                    .Some(i) => i,
+                    .None => { return "only a pending stop stops a run" }
+                }
+                if !items[i].stop { return "an event that precedes a stop executes before it" }
+                if line.now != items[i].time { return "the clock reads the time of the stop just reached" }
+                items[i].state = 1u8
+            }
+            .Empty => {
+                match line.op {
+                    .Step => { if next_item(items) != .None { return "step executes something whenever anything is pending" } }
+                    _ => {}
+                }
+                if line.now != clock { return "an empty step does not move the clock" }
+            }
+            .Peeked { some, seq } => {
+                match next_item(items) {
+                    .Some(i) => {
+                        if items[i].stop {
+                            if some { return "peek does not look past a stop" }
+                        } else {
+                            if !some || seq != items[i].seq { return "peek shows the event that step would execute" }
+                        }
+                    }
+                    .None => { if some { return "peek shows nothing when nothing is pending" } }
+                }
+                if line.now != clock { return "peeking does not move the clock" }
+            }
+        }
+        if line.pending != pending_events(items) { return "len counts the pending events" }
+        clock = line.now
+    }
+    if tr.trace != expected_trace { return "the trace has one line for each executed event, in order" }
+    ""
+}

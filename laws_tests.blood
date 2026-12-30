@@ -1,0 +1,114 @@
+namespace simpulse
+
+// Section 4.1 of the spec: the invariants that concern the kernel, checked on random
+// scripts. `broken_law` (in laws_check_tests.blood) reads a transcript and names the first
+// law it breaks, without consulting any kernel.
+
+test "the calendar obeys every law on every script" {
+    verify.property(seed: 4101u64, trials: 2000u64) { mut t =>
+        let ops = draw_script(mut t)
+        broken_law(run_script<Calendar<f64>>(Calendar.new<f64>(), ops)) == ""
+    }
+}
+
+test "the reference kernel obeys every law on every script" {
+    verify.property(seed: 4102u64, trials: 2000u64) { mut t =>
+        let ops = draw_script(mut t)
+        broken_law(run_script<Reference<f64>>(Reference.new<f64>(), ops)) == ""
+    }
+}
+
+test "the same script gives the same trace every time" {
+    verify.property(seed: 4103u64, trials: 500u64) { mut t =>
+        let ops = draw_script(mut t)
+        let first = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
+        let second = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
+        first.trace == second.trace
+    }
+}
+
+// Executed events are not sorted by (time, priority, sequence) over a whole run: the order
+// holds among the events pending together. This is the smallest case that shows it.
+test "an urgent event scheduled for now runs after a normal event that already ran now" {
+    let c = Calendar.new<f64>()
+    c.trace.start()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.step()
+    c.schedule(0.0, .Urgent, 2u64, 0u64)?
+    c.step()
+    assert c.trace.text() == "3ff0000000000000 N 0 0 1 - 0\n3ff0000000000000 U 1 0 2 - 0\n"
+}
+
+// The scripts must reach the cases the laws are about, or the properties above pass for
+// no reason.
+test "the scripts reach ties, cancellations, stops and empty steps" {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Sometimes, "two events run at the same time")
+    rt.expect(.Sometimes, "an urgent event runs")
+    rt.expect(.Sometimes, "a pending event is cancelled")
+    rt.expect(.Sometimes, "a cancel finds nothing to cancel")
+    rt.expect(.Sometimes, "a stop is reached")
+    rt.expect(.Sometimes, "a step finds nothing")
+    rt.expect(.Sometimes, "at least ten events run in one script")
+    verify.property(seed: 4104u64, trials: 500u64) { mut t =>
+        let lines = run_script<Calendar<f64>>(Calendar.new<f64>(), draw_script(mut t)).lines
+        let ran = 0u64
+        let last_time = -1.0
+        for line in lines {
+            match line.answer {
+                .Ran { time, urgent, seq, target } => {
+                    rt.sometimes("two events run at the same time", time == last_time)
+                    rt.sometimes("an urgent event runs", urgent)
+                    last_time = time
+                    ran = ran + 1u64
+                }
+                .Cancelled { did } => {
+                    rt.sometimes("a pending event is cancelled", did)
+                    rt.sometimes("a cancel finds nothing to cancel", !did)
+                }
+                .Stopped => rt.sometimes("a stop is reached", true),
+                .Empty => rt.sometimes("a step finds nothing", line.op == Op.Step),
+                _ => {}
+            }
+        }
+        rt.sometimes("at least ten events run in one script", ran >= 10u64)
+        true
+    }
+    rt.assert_all()
+}
+
+// Whole-number delays are exact in doubles, so the two time types must run the same events
+// in the same order.
+test "whole-number doubles and integer ticks execute the same events in the same order" {
+    verify.property(seed: 4105u64, trials: 1000u64) { mut t =>
+        let in_doubles = Calendar.new<f64>()
+        let in_ticks = Calendar.new<i64>()
+        let n = t.pick(30u64)
+        for i in 0..n {
+            let delay = t.pick(6u64)
+            let priority = if t.pick(4u64) == 0u64 { Priority.Urgent } else { Priority.Normal }
+            let a: Option<EventId> = try in_doubles.schedule(delay.to_f64(), priority, i, 0u64)
+            let b: Option<EventId> = try in_ticks.schedule(delay.to_i64(), priority, i, 0u64)
+            if a == .None || b == .None { return false }
+            // Now and then execute an event, so that later delays count from a later time.
+            if t.pick(3u64) == 0u64 && !same_step(in_doubles.step(), in_ticks.step()) { return false }
+        }
+        loop {
+            let x = in_doubles.step()
+            let y = in_ticks.step()
+            if !same_step(x, y) { break false }
+            if x == Step.Empty { break true }
+        }
+    }
+}
+
+priv fn same_step(x: Step<f64>, y: Step<i64>) -> bool {
+    match x {
+        .Event(a) => match y {
+            .Event(b) => a.seq == b.seq && a.target == b.target && a.time == b.time.to_f64(),
+            _ => false
+        },
+        .Stopped => y == Step.Stopped,
+        .Empty => y == Step.Empty
+    }
+}

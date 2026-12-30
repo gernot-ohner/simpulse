@@ -1,0 +1,43 @@
+namespace simpulse
+
+// Section 4.8 of the spec: a suite that cannot detect bugs proves nothing. `Mutant` (in
+// mutant_tests.blood) is a kernel with one deliberate fault switched on. Every fault must
+// be caught twice: by comparing with the reference kernel, and by the laws alone.
+
+priv fn all_faults() -> Vec<Fault> {
+    [Fault.LifoTies, Fault.IgnoresPriority, Fault.CancelKeepsEvent, Fault.CancelDropsAnother, Fault.ClockNotMoved, Fault.DelayFromZero, Fault.StopIsNormal, Fault.PeekRemoves, Fault.TraceSkipsUrgent]
+}
+
+test "a mutant with no fault matches the reference kernel and obeys every law" {
+    verify.property(seed: 4801u64, trials: 1000u64) { mut t =>
+        let ops = draw_script(mut t)
+        let got = run_script<Mutant>(mutant_with(Fault.None), ops)
+        let want = run_script<Reference<f64>>(Reference.new<f64>(), ops)
+        same_transcript(got, want) && broken_law(got) == ""
+    }
+}
+
+test "every seeded fault is caught by comparing with the reference kernel" {
+    let verdicts = Vec.new<verify.BreakVerdict>()
+    for fault in all_faults() {
+        let proof = verify.check(seed: 4802u64, trials: 1000u64) { mut t =>
+            let ops = draw_script(mut t)
+            let got = run_script<Mutant>(mutant_with(fault), ops)
+            let want = run_script<Reference<f64>>(Reference.new<f64>(), ops)
+            same_transcript(got, want)
+        }
+        verdicts.push(verify.breaks("$fault", proof, .{}))
+    }
+    verify.assert_all_break(verdicts)
+}
+
+test "every seeded fault is caught by the laws alone" {
+    let verdicts = Vec.new<verify.BreakVerdict>()
+    for fault in all_faults() {
+        let proof = verify.check(seed: 4803u64, trials: 1000u64) { mut t =>
+            broken_law(run_script<Mutant>(mutant_with(fault), draw_script(mut t))) == ""
+        }
+        verdicts.push(verify.breaks("$fault", proof, .{}))
+    }
+    verify.assert_all_break(verdicts)
+}
