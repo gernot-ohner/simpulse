@@ -17,8 +17,8 @@ pub struct Outcome {
 // Runs n customers through a single-server FIFO queue.
 // `chained` false: every arrival is put on the event list up front (a list of n entries).
 // `chained` true: each arrival schedules the next, as a source process would (a short list).
-pub fn gg1(n: u64, seed: u64, chained: bool) -> Outcome {
-    let t0 = std.perf.now_ns()
+pub fn gg1(n: u64, seed: u64, chained: bool, clock: fn() -> u64) -> Outcome {
+    let t0 = clock()
     let s = Sim.new()
     let r = Resource.new(1)
     let procs = Vec.new_linear<Customer>()
@@ -48,9 +48,9 @@ pub fn gg1(n: u64, seed: u64, chained: bool) -> Outcome {
             s.seq = s.seq + 1
         }
     }
-    let t1 = std.perf.now_ns()
+    let t1 = clock()
     let events = run<Customer>(mut procs, mut s, mut r)
-    let t2 = std.perf.now_ns()
+    let t2 = clock()
     let bad = 0u64
     let total = 0.0
     let weighted = 0.0
@@ -64,3 +64,9 @@ pub fn gg1(n: u64, seed: u64, chained: bool) -> Outcome {
     }
     Outcome { events, mismatches: bad, total_wait: total, weighted_wait: weighted, setup_ns: t1 - t0, run_ns: t2 - t1 }
 }
+
+// The clock for callers that do not time the run. Tests use it so that they need nothing
+// from the host and run on the VM engine as well as the native one.
+priv fn no_clock() -> u64 { 0u64 }
+
+pub fn host_clock() -> u64 { std.perf.now_ns() }

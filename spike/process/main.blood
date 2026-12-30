@@ -21,13 +21,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
         let i64_ms = (t2 - t1) / 1000000u64
         std.sys.Stdio.write_out("holds=$n mode=clock same=$same f64_ms=$f64_ms i64_ms=$i64_ms\n")?
     } else if mode == "steps" {
-        let o = gg1_until(n, 7u64, 1.0e18)
+        let o = gg1_until(n, 7u64, 1.0e18, host_clock)
         let ev = o.events
         let bad = o.mismatches
         let run_ms = o.run_ns / 1000000u64
         std.sys.Stdio.write_out("customers=$n mode=steps events=$ev lindley_mismatches=$bad run_ms=$run_ms\n")?
     } else {
-        let o = gg1(n, 7u64, mode == "chained")
+        let o = gg1(n, 7u64, mode == "chained", host_clock)
         let ev = o.events
         let bad = o.mismatches
         let total = o.total_wait
