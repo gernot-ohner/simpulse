@@ -1,0 +1,9 @@
+namespace tasks_spike
+
+// Passes only on the VM engine. The native engine refuses to run it, and a compiled
+// binary gets it wrong (`blood run tasks_spike.main -- native`).
+test "three sleepers wake in virtual-time order" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        assert run_three() == "2@1 3@2 1@3 "
+    }
+}

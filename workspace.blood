@@ -1,0 +1,4 @@
+Workspace {
+    members: [".", "spike/tasks", "spike/process"]
+    toolchain: "0.0.28"
+}

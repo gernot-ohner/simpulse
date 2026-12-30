@@ -1,0 +1,75 @@
+namespace process_spike
+
+// ---- future event list: total order on (time, priority, sequence) ----------
+@derive(Copy)
+pub struct Ev { t: f64, prio: u8, seq: u64, pid: u64 }
+
+impl std.Eq for Ev { fn eq(a: Ev, b: Ev) -> bool { a.seq == b.seq } }
+// std.BinaryHeap pops the greatest element, so "greater" here means "earlier".
+impl std.Ord for Ev {
+    fn cmp(a: Ev, b: Ev) -> std.Ordering {
+        if a.t != b.t { return std.Ord.cmp(b.t, a.t) }
+        if a.prio != b.prio { return std.Ord.cmp(b.prio, a.prio) }
+        std.Ord.cmp(b.seq, a.seq)
+    }
+    fn unordered(a: Ev) -> bool { false }
+}
+
+pub struct Sim { now: f64, seq: u64, fel: std.BinaryHeap<Ev> }
+
+pub fn Sim.new() -> Sim { Sim { now: 0.0, seq: 0, fel: std.BinaryHeap.new<Ev>() } }
+
+pub fn Sim.wake(mut s: Sim, delay: f64, prio: u8, pid: u64) {
+    s.fel.push(Ev { t: s.now + delay, prio, seq: s.seq, pid })
+    s.seq = s.seq + 1
+}
+
+// ---- a resource whose units are linear tokens ------------------------------
+pub linear struct Unit { res: u64 }
+
+pub struct Resource { capacity: u64, in_use: u64, waiting: std.VecDeque<u64> }
+
+pub fn Resource.new(capacity: u64) -> Resource {
+    Resource { capacity, in_use: 0, waiting: std.VecDeque.new<u64>() }
+}
+
+// Hands out a unit now, or queues `pid` (FIFO) to be woken when one is passed to it.
+pub fn Resource.seize(mut r: Resource, pid: u64) -> Option<Unit> {
+    if r.in_use < r.capacity {
+        r.in_use = r.in_use + 1
+        .Some(Unit { res: 0 })
+    } else {
+        r.waiting.push_back(pid)
+        .None
+    }
+}
+
+// Takes the unit back. With a waiter, the unit passes straight on and the waiter is woken.
+pub fn Resource.release(mut r: Resource, move u: Unit, mut s: Sim) {
+    let Unit { .. } = move u
+    match r.waiting.pop_front() {
+        .Some(pid) => s.wake(0.0, 1, pid),
+        .None => { r.in_use = r.in_use - 1 }
+    }
+}
+
+// A woken waiter collects the unit that was passed to it.
+pub fn Resource.collect(r: Resource) -> Unit { Unit { res: 0 } }
+
+// ---- processes as state machines -------------------------------------------
+pub trait Process {
+    fn resume(mut p: Self, pid: u64, mut s: Sim, mut r: Resource);
+}
+
+pub fn run<P: Process + ?Discard>(mut procs: Vec<P>, mut s: Sim, mut r: Resource) -> u64 {
+    loop (n: u64 = 0) {
+        match s.fel.pop() {
+            .Some(ev) => {
+                s.now = ev.t
+                P.resume(mut procs[ev.pid], ev.pid, mut s, mut r)
+                continue(n + 1)
+            }
+            .None => { break n }
+        }
+    }
+}

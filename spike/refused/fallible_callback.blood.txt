@@ -1,0 +1,8 @@
+// into: spike/process
+// expect: syntax_error
+namespace process_spike
+
+@derive(Copy) pub struct Oops { code: u64 }
+
+// The type of a stored function has no place for a failure.
+pub struct FallibleTimer { at: f64, action: fn(u64) -> u64 fails Oops }

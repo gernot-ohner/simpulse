@@ -1,0 +1,12 @@
+namespace process_spike
+
+test "G/G/1 waits equal the Lindley recursion exactly" (seed: u64) {
+    let a = gg1(2000u64, seed, false)
+    assert a.mismatches == 0u64
+    assert a.total_wait > 0.0
+    assert a.events >= 4000u64 && a.events <= 6000u64
+    // Scheduling arrivals one at a time changes tie order but no waiting time.
+    let b = gg1(2000u64, seed, true)
+    assert b.mismatches == 0u64
+    assert b.total_wait == a.total_wait && b.weighted_wait == a.weighted_wait
+}

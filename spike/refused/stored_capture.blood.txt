@@ -1,0 +1,12 @@
+// into: spike/process
+// expect: unsupported closure
+namespace process_spike
+
+// An event-list entry that stores a callback. A plain function is accepted...
+pub struct Timer { at: f64, action: fn(u64) -> u64 }
+pub fn double(x: u64) -> u64 { x * 2u64 }
+pub fn fire(t: Timer, x: u64) -> u64 { (t.action)(x) }
+pub fn stored_fn() -> u64 { fire(Timer { at: 1.0, action: double }, 21u64) }
+
+// ...and a closure that captures `k` is not.
+pub fn stored_capture(k: u64) -> u64 { fire(Timer { at: 1.0, action: { x => x + k } }, 21u64) }

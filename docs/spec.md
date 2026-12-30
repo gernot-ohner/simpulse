@@ -65,13 +65,15 @@ This replaces the design of draft 0.1, in which a process was a Blood task and t
 - `std.tasks.Tasks.Deterministic` gives virtual time only under `blood test --engine vm`. In a compiled binary its forks run inline, the simulated clock stays at zero and `sleep` waits on the wall clock. `blood run` has no VM engine.
 - The VM is a test tool with fixed budgets. A workload of 100 processes making 100 holds each ran. One of 100 processes making 300 holds each exhausted a 64 MiB cap, and one of 4,000 processes hit a depth limit.
 
-A prototype of the state-machine design compiled and ran on 0.0.28. A single-server FIFO queue of 2,000 customers matched the Lindley recursion exactly for eight seeds, on both the native and the VM test engine. A release build executed 14.2 million events for 5 million customers in 3.0 seconds on an 8-core laptop, with every waiting time still equal to the recursion.
+A prototype of the state-machine design compiled and ran on 0.0.28. A single-server FIFO queue of 2,000 customers matched the Lindley recursion exactly for eight seeds, on both the native and the VM test engine. A release build ran one million customers, 2.85 million events, in 38 ms on an Apple M1 Pro when each arrival schedules the next, as a source process does. With all million arrivals placed on the event list beforehand the same run took 521 ms, because every heap operation then works on a list of a million entries. Every waiting time equalled the recursion in both cases.
 
-The same queue was then run in SimPy 4.1.2 on identical inputs. For one million customers every waiting time agreed between SimPy, the prototype and the recursion. SimPy took about 5.9 seconds and the prototype about 0.5. This is one model with one resource, and it compares waiting times, not traces; it is a first data point for section 4.4 and no more.
+The same queue was then run in SimPy 4.1.2 on identical inputs. For one million customers every waiting time agreed between SimPy, the prototype and the recursion. SimPy's event loop took 6.2 seconds, about 160 times as long as the prototype's 38 ms. That ratio will shrink: the prototype has no cancellation, trace, condition events or statistics. It is also one model with one resource, compared on waiting times and not on traces, so it is a first data point for section 4.4 and no more.
+
+The experiments are in the repository under `spike/`, and `spike/run.sh` reproduces them.
 
 The cost is readability. A SimPy process reads from top to bottom, while the same process as a state machine is a `match` on its state. Two things could bring straight-line process code back, and both are deferred:
 
-- A thread-backed adapter, in which a process is a `std.tasks.PoolTasks` task that blocks between holds and sits behind the same `Process` trait. Measured on the same laptop, it allows at most 253 processes at once and executes between 150,000 and 200,000 holds a second. Each task reserves an 8 MiB stack, and blocked tasks do not resume on WebAssembly (both documented), so the adapter would not be available there.
+- A thread-backed adapter, in which a process is a `std.tasks.PoolTasks` task that blocks between holds and sits behind the same `Process` trait. Measured on the same machine, it allows at most 253 processes at once and executes between 150,000 and 200,000 holds a second. Each task reserves an 8 MiB stack, and blocked tasks do not resume on WebAssembly (both documented), so the adapter would not be available there.
 - Native fibers in a future Blood release.
 
 ### 3.4 Services
@@ -235,7 +237,7 @@ The `verify` package has `breaks` and `assert_all_break` for checks of this kind
 
 ### 4.9 Compiler churn
 
-The Blood version is pinned by the `toolchain` field of `package.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
+The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
 
 ## 5. Milestones
 
@@ -248,7 +250,7 @@ The Blood version is pinned by the `toolchain` field of `package.blood`. The ful
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
-Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers, and the SimPy checks of sections 3.2 and 3.3, were throwaway code and are not in the repository, so M0's exit criterion is not met. It is met when they are added as compiled examples and the questions still open in section 6 are answered.
+Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers, and the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/`. M0's exit criterion is met when the questions still open in section 6 are answered as well. Nothing of the library itself, milestones M1 to M5, has been built.
 
 ## 6. Open questions
 

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Reproduces every claim the spec takes from the M0 feasibility spike.
+# Run from anywhere:  spike/run.sh
+# BLOOD and PYTHON choose the tools (defaults: blood, .venv/bin/python).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+BLOOD=${BLOOD:-blood}
+PYTHON=${PYTHON:-.venv/bin/python}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*"; }
+field() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
+
+# Copies the workspace's Blood sources to a scratch directory and prints its path.
+scratch_copy() {
+    local dst="$TMP/$1"
+    mkdir -p "$dst/spike"
+    cp workspace.blood package.blood lib.blood "$dst/"
+    cp -R spike/tasks spike/process "$dst/spike/"
+    echo "$dst"
+}
+
+step "workspace: check and tests"
+"$BLOOD" check
+"$BLOOD" test
+
+step "programs the compiler must refuse"
+for case in spike/refused/*.blood.txt; do
+    into=$(sed -n 's|^// into: ||p' "$case")
+    expect=$(sed -n 's|^// expect: ||p' "$case")
+    name=$(basename "$case" .blood.txt)
+    dst=$(scratch_copy "refused_$name")
+    cp "$case" "$dst/$into/refused_case.blood"
+    if out=$(cd "$dst" && "$BLOOD" check 2>&1); then fail "$name was accepted"; fi
+    grep -qF -- "$expect" <<<"$out" || fail "$name was refused, but not with: $expect"
+    echo "refused as expected: $name ($expect)"
+done
+
+step "VM engine limits"
+dst=$(scratch_copy vm_limits)
+sed -i.bak '/^@skip/d' "$dst/spike/tasks/limits_tests.blood"
+out=$(cd "$dst" && "$BLOOD" test -k "vm limit" --engine vm 2>&1 || true)
+grep -q "VM byte cap spent" <<<"$out" || fail "100 processes x 300 holds did not hit the VM byte cap"
+grep -q "host_depth_limit" <<<"$out" || fail "4000 processes did not hit the VM depth limit"
+echo "VM refused both workloads: byte cap and host depth limit"
+
+step "deterministic runner in a compiled binary (sleeps about 6 s)"
+"$BLOOD" build tasks_spike.main --release -o "$TMP/tasks_spike" 2>&1 | tail -1
+out=$("$TMP/tasks_spike" native)
+echo "$out"
+grep -qx "order=1@0 2@0 3@0 " <<<"$out" || fail "expected fork order with the clock at zero"
+wall=$(sed -n 's/^wall_millis=//p' <<<"$out")
+[ "$wall" -ge 5900 ] || fail "expected the sleeps to take wall-clock time, got $wall ms"
+
+step "thread-backed processes on PoolTasks"
+limit=$("$TMP/tasks_spike" threads 2 1 | sed -n 's/.*carrier_limit=\([0-9]*\).*/\1/p')
+"$TMP/tasks_spike" threads $((limit - 1)) 50 | tail -1
+code=0
+( perl -e 'alarm shift; exec @ARGV' 10 "$TMP/tasks_spike" threads "$limit" 50 >/dev/null 2>&1 ) 2>/dev/null || code=$?
+[ "$code" -eq 142 ] || fail "expected $limit processes to hang (exit 142 from the 10 s alarm), got exit $code"
+echo "procs=$limit hung and was stopped after 10 s, as expected (carrier_limit=$limit)"
+
+step "SimPy 4.1: event priorities"
+[ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see the README"
+"$PYTHON" -I spike/simpy/priority.py
+
+step "the same queue in SimPy and in the state-machine prototype"
+"$BLOOD" build process_spike.main --release -o "$TMP/process_spike" 2>&1 | tail -1
+n=200000
+ours=$("$TMP/process_spike" "$n" chained)
+theirs=$("$PYTHON" -I spike/simpy/gg1.py "$n")
+echo "blood: $ours"
+echo "simpy: $theirs"
+[ "$(field "$ours" lindley_mismatches)" = 0 ] || fail "prototype disagrees with the Lindley recursion"
+[ "$(field "$theirs" lindley_mismatches)" = 0 ] || fail "SimPy disagrees with the Lindley recursion"
+for key in total_wait weighted_wait; do
+    [ "$(field "$ours" "$key")" = "$(field "$theirs" "$key")" ] || fail "$key differs"
+done
+
+printf '\nall spike checks passed\n'

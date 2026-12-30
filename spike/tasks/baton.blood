@@ -1,0 +1,33 @@
+namespace tasks_spike
+
+// Thread-backed processes on std.tasks.PoolTasks. The kernel wakes one process at a time
+// through that process's own channel; the process answers on `back` and parks again.
+// One round trip is one simulated hold.
+pub fn baton(n: u64, rounds: u64) -> u64 needs { std.tasks.Tasks } {
+    let back = std.sync.Channel.new<u64>(0u64)
+    let wakes = Vec.new<std.sync.Channel<u64>>()
+    for i in 0..n { wakes.push(std.sync.Channel.new<u64>(0u64)) }
+    let total = 0u64
+    scope {
+        let ts = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..n {
+            ts.push(fork {
+                loop {
+                    let got = try { wakes[i].recv()? } catch { std.sync.ChannelClosed { .. } => { break } }
+                    let _ = back.send(got)
+                }
+            })
+        }
+        for r in 0..rounds {
+            for i in 0..n {
+                let _ = wakes[i].send(1u64)
+                total = total + (back.recv() ?? 0u64)
+            }
+        }
+        for i in 0..n { std.sync.Channel.close(wakes[i]) }
+        for t in move ts { std.tasks.Task.join_ok(move t) }
+    }
+    for w in move wakes { std.sync.Channel.release(move w) }
+    std.sync.Channel.release(move back)
+    total
+}

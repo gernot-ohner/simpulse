@@ -1,0 +1,13 @@
+// into: spike/process
+// expect: linear_not_consumed
+namespace process_spike
+
+// A customer that reneges while in service and forgets to give its unit back.
+pub fn renege_and_leak(move c: Customer) -> f64 {
+    match move c {
+        .Serving { wait, unit } => wait,
+        .Done { wait } => wait,
+        .Arriving { .. } => 0.0,
+        .Queued { .. } => 0.0,
+    }
+}
