@@ -374,6 +374,8 @@ Open, found while building M2:
 
 - OPEN-11, on how processes get integer-tick time: the process layer runs on doubles because Blood has no generic traits (section 3.1). The candidates are a second trait for ticks, or waiting until Blood has generic traits.
 - OPEN-12, on how processes share typed model data: a value of the model's own type that every process can read would have to be named in the `Process` trait, which again needs generic traits. Numeric series cover inputs for now (section 3.5).
+- OPEN-13, on who names the process in `sim.hold(pid, ..)` and `sim.request(r, pid)`: the model passes the pid by hand, although the kernel knows which process is running. A wrong pid that does not exist is a model error; a wrong pid that does exist silently wakes another process. The candidates are to drop the parameter and have the kernel fill it in, or to keep it for processes that act on behalf of others. Raised by the review of M2.
+- OPEN-14, on what a failed model returns: `Model.finish` fails with the error and the report is lost with it, trace and observations included, and the error does not carry the time at which it happened. A model can read `m.sim.trace` and `m.sim.observations` before finishing, but has to know to. The candidates are an error that carries the report, or a report that carries the error. Raised by the review of M2.
 
 The conditions under which `match move` copies the buffers of a process state are known (section 3.5). Whether Blood's developers regard the copy as a defect is not: it has not been reported to them. New questions found while building are added here with the next free number.
 
