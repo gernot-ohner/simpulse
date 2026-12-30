@@ -4,7 +4,7 @@ namespace simpulse
 // identical answers and identical traces for any sequence of operations.
 
 test "the reference kernel orders three simultaneous events like the calendar" {
-    let ops: Vec<Op> = [Op.Schedule { delay: 2u64, urgent: false }, Op.Schedule { delay: 2u64, urgent: true }, Op.Schedule { delay: 1u64, urgent: false }, Op.Step, Op.Step, Op.Step, Op.Step]
+    let ops: Vec<Op> = [Op.Schedule { delay: 2, urgent: false }, Op.Schedule { delay: 2, urgent: true }, Op.Schedule { delay: 1, urgent: false }, Op.Step, Op.Step, Op.Step, Op.Step]
     let fast = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
     let slow = run_script<Reference<f64>>(Reference.new<f64>(), ops)
     assert fast.trace == "3ff0000000000000 N 2 0 2 - 0\n4000000000000000 U 1 0 1 - 0\n4000000000000000 N 0 0 0 - 0\n"
@@ -13,7 +13,7 @@ test "the reference kernel orders three simultaneous events like the calendar" {
 }
 
 test "the calendar and the reference kernel agree on every script" {
-    verify.property(seed: 20261230u64, trials: 2000u64) { mut t =>
+    verify.property(seed: 20261230, trials: 2000) { mut t =>
         let ops = draw_script(mut t)
         let fast = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
         let slow = run_script<Reference<f64>>(Reference.new<f64>(), ops)

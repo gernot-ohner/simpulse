@@ -9,7 +9,7 @@ priv fn all_faults() -> Vec<Fault> {
 }
 
 test "a mutant with no fault matches the reference kernel and obeys every law" {
-    verify.property(seed: 4801u64, trials: 1000u64) { mut t =>
+    verify.property(seed: 4801, trials: 1000) { mut t =>
         let ops = draw_script(mut t)
         let got = run_script<Mutant>(mutant_with(Fault.None), ops)
         let want = run_script<Reference<f64>>(Reference.new<f64>(), ops)
@@ -18,9 +18,9 @@ test "a mutant with no fault matches the reference kernel and obeys every law" {
 }
 
 test "every seeded fault is caught by comparing with the reference kernel" {
-    let verdicts = Vec.new<verify.BreakVerdict>()
+    let verdicts: Vec<verify.BreakVerdict> = []
     for fault in all_faults() {
-        let proof = verify.check(seed: 4802u64, trials: 1000u64) { mut t =>
+        let proof = verify.check(seed: 4802, trials: 1000) { mut t =>
             let ops = draw_script(mut t)
             let got = run_script<Mutant>(mutant_with(fault), ops)
             let want = run_script<Reference<f64>>(Reference.new<f64>(), ops)
@@ -32,9 +32,9 @@ test "every seeded fault is caught by comparing with the reference kernel" {
 }
 
 test "every seeded fault is caught by the laws alone" {
-    let verdicts = Vec.new<verify.BreakVerdict>()
+    let verdicts: Vec<verify.BreakVerdict> = []
     for fault in all_faults() {
-        let proof = verify.check(seed: 4803u64, trials: 1000u64) { mut t =>
+        let proof = verify.check(seed: 4803, trials: 1000) { mut t =>
             broken_law(run_script<Mutant>(mutant_with(fault), draw_script(mut t))) == ""
         }
         verdicts.push(verify.breaks("$fault", proof, .{}))

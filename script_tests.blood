@@ -79,20 +79,20 @@ impl Subject for Reference<f64> {
 
 // Draws a script of up to 40 operations. About half schedule, a quarter step.
 priv fn draw_script(mut t: std.Tape) -> Vec<Op> {
-    let n = t.pick(41u64)
-    let ops = Vec.new<Op>()
+    let n = t.pick(41)
+    let ops: Vec<Op> = []
     for i in 0..n {
-        let kind = t.pick(16u64)
-        let op = if kind < 7u64 {
-            Op.Schedule { delay: t.pick(5u64), urgent: t.pick(4u64) == 0u64 }
-        } else if kind < 10u64 {
-            Op.Cancel { which: t.pick(40u64) }
-        } else if kind < 14u64 {
+        let kind = t.pick(16)
+        let op = if kind < 7 {
+            Op.Schedule { delay: t.pick(5), urgent: t.pick(4) == 0 }
+        } else if kind < 10 {
+            Op.Cancel { which: t.pick(40) }
+        } else if kind < 14 {
             Op.Step
-        } else if kind < 15u64 {
+        } else if kind < 15 {
             Op.Peek
         } else {
-            Op.Stop { delay: t.pick(5u64) }
+            Op.Stop { delay: t.pick(5) }
         }
         ops.push(op)
     }
@@ -103,13 +103,13 @@ priv fn draw_script(mut t: std.Tape) -> Vec<Op> {
 // scheduling operation it came from.
 priv fn run_script<K: Subject>(move k: K, ops: Vec<Op>) -> Transcript {
     Subject.start_trace<K>(mut k)
-    let lines = Vec.new<Line>()
-    let ids = Vec.new<EventId>()
+    let lines: Vec<Line> = []
+    let ids: Vec<EventId> = []
     for op in ops {
         let answer = match op {
             .Schedule { delay, urgent } => {
                 let priority = if urgent { Priority.Urgent } else { Priority.Normal }
-                match Subject.schedule<K>(mut k, delay.to_f64(), priority, ids.len(), 0u64) {
+                match Subject.schedule<K>(mut k, delay.to_f64(), priority, ids.len(), 0) {
                     .Some(id) => {
                         ids.push(id)
                         Answer.Scheduled { seq: id.seq }
@@ -118,7 +118,7 @@ priv fn run_script<K: Subject>(move k: K, ops: Vec<Op>) -> Transcript {
                 }
             }
             .Cancel { which } => {
-                if ids.len() == 0u64 {
+                if ids.len() == 0 {
                     Answer.Cancelled { did: false }
                 } else {
                     Answer.Cancelled { did: Subject.cancel<K>(mut k, ids[which % ids.len()]) }
@@ -131,7 +131,7 @@ priv fn run_script<K: Subject>(move k: K, ops: Vec<Op>) -> Transcript {
             },
             .Peek => match Subject.peek<K>(mut k) {
                 .Some(e) => Answer.Peeked { some: true, seq: e.seq },
-                .None => Answer.Peeked { some: false, seq: 0u64 }
+                .None => Answer.Peeked { some: false, seq: 0 }
             },
             .Stop { delay } => {
                 match Subject.stop_at<K>(mut k, Subject.now<K>(k) + delay.to_f64()) {

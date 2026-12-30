@@ -28,9 +28,9 @@ impl Time for f64 {
     /// The sixteen hex digits of the IEEE 754 bits, so that equal text means equal doubles.
     fn canon(a: f64) -> str {
         let bits = std.f64.to_bits(a)
-        let bytes = Vec.new<u8>()
-        for i in 0..8u64 {
-            bytes.push(((bits >> (56u64 - 8u64 * i)) & 255u64).to_u8())
+        let bytes: Vec<u8> = []
+        for i in 0..8 {
+            bytes.push(((bits >> (56 - 8 * i)) & 255).to_u8())
         }
         std.enc.hex_str(bytes)
     }
