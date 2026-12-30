@@ -1,0 +1,170 @@
+namespace simpulse
+
+// A job that asks for a unit of a resource, keeps it for `service`, and gives it back.
+// It notes its waiting time under its pid, and its departure time under 100 + pid.
+priv linear enum Job {
+    Arriving { res: ResourceId, service: f64 },
+    Queued { arrived: f64, service: f64 },
+    Serving { unit: Unit },
+    // Asks for a unit and then ignores the grant.
+    Forgetful { res: ResourceId },
+    // Tries to collect a unit nobody granted, and notes 1.0 if it got one, 0.0 if not.
+    Grabby,
+    Done,
+}
+
+impl Process for Job {
+    fn step(move j: Job, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Job>) -> Job {
+        match move j {
+            .Arriving { res, service } => {
+                sim.request(res, pid)
+                Job.Queued { arrived: sim.now(), service }
+            }
+            .Queued { arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(pid, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Job.Serving { unit }
+                }
+                .None => Job.Queued { arrived, service }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                sim.observe(100 + pid, sim.now())
+                Job.Done
+            }
+            .Forgetful { res } => {
+                if wake == Wake.Start { sim.request(res, pid) }
+                Job.Forgetful { res }
+            }
+            .Grabby => match sim.collect() {
+                .Some(unit) => {
+                    sim.release(move unit)
+                    sim.observe(pid, 1.0)
+                    Job.Done
+                }
+                .None => {
+                    sim.observe(pid, 0.0)
+                    Job.Done
+                }
+            },
+            .Done => Job.Done
+        }
+    }
+
+    fn close(move j: Job, pid: u64, mut sim: Sim) {
+        match move j {
+            .Serving { unit } => sim.release(move unit),
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Forgetful { .. } => {}
+            .Grabby => {}
+            .Done => {}
+        }
+    }
+}
+
+// The observations with keys below 100 (waiting times) as "key:value" words.
+priv fn waits(r: Report) -> str {
+    let out = ""
+    for o in r.observations {
+        if o.key >= 100 { continue }
+        let key = o.key
+        let value = o.value
+        out.push("$key:$value ")
+    }
+    out
+}
+
+// A model of `n` jobs arriving together at a resource of `capacity` units.
+priv fn crowd(capacity: u64, n: u64, service: f64) -> Model<Job> {
+    let m = Model.new<Job>()
+    let res = m.sim.add_resource(capacity)
+    for i in 0..n {
+        m.spawn(Job.Arriving { res, service })
+    }
+    m
+}
+
+test "a request for a free unit is granted without waiting" {
+    let m = crowd(1, 1, 3.0)
+    m.run()
+    assert waits(Model.finish(move m)?) == "0:0.0 "
+}
+
+test "a second request waits until the holder gives the unit back" {
+    let m = crowd(1, 2, 3.0)
+    m.run()
+    assert waits(Model.finish(move m)?) == "0:0.0 1:3.0 "
+}
+
+test "requests are granted in the order they were made" {
+    let m = crowd(1, 4, 2.0)
+    m.run()
+    assert waits(Model.finish(move m)?) == "0:0.0 1:2.0 2:4.0 3:6.0 "
+}
+
+test "a resource with two units serves two jobs at once" {
+    let m = crowd(2, 5, 3.0)
+    m.run()
+    assert waits(Model.finish(move m)?) == "0:0.0 1:0.0 2:3.0 3:3.0 4:6.0 "
+}
+
+test "in_use and queue_len say how many units are out and how many jobs wait" {
+    let m = crowd(2, 5, 3.0)
+    let res = ResourceId { index: 0 }
+    m.run_until(1.0)
+    assert m.sim.in_use(res) == 2
+    assert m.sim.queue_len(res) == 3
+    m.run()
+    assert m.sim.in_use(res) == 0
+    assert m.sim.queue_len(res) == 0
+    let _ = Model.finish(move m)?
+}
+
+test "a resource without units is a model error" {
+    let m = Model.new<Job>()
+    m.sim.add_resource(0)
+    assert fault_of(move m) == .Some(ModelError.BadCapacity {})
+}
+
+test "a grant is a normal event at the time of the request" {
+    let m = crowd(1, 2, 3.0)
+    m.sim.trace.start()
+    m.run_until(1.0)
+    // Both jobs start (kind 1, urgent) before the first grant (kind 3, normal, resource 0).
+    // The grant has sequence number 3 because the stop of run_until took 2.
+    assert Model.finish(move m)?.trace == "0000000000000000 U 0 1 0 - 0\n0000000000000000 U 1 1 1 - 0\n0000000000000000 N 3 3 0 0 0\n"
+}
+
+test "a grant that the process does not collect is a model error, and the unit goes back" {
+    let m = Model.new<Job>()
+    let res = m.sim.add_resource(1)
+    m.spawn(Job.Forgetful { res })
+    m.run()
+    assert m.sim.in_use(res) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 0, resource: 0 })
+}
+
+test "collect gives nothing to a process that was not granted a unit" {
+    let m = Model.new<Job>()
+    m.spawn(Job.Grabby)
+    m.run()
+    assert waits(Model.finish(move m)?) == "0:0.0 "
+}
+
+test "finish takes back the units of jobs still in service" {
+    let m = crowd(2, 3, 5.0)
+    m.run_until(1.0)
+    let r = Model.finish(move m)?
+    assert r.units_reclaimed == 2
+    assert r.unfinished == 3
+}
+
+test "a run that drains has no units to take back" {
+    let m = crowd(2, 3, 5.0)
+    m.run()
+    let r = Model.finish(move m)?
+    assert r.units_reclaimed == 0
+    assert r.unfinished == 0
+}

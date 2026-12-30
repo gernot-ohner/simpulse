@@ -21,13 +21,15 @@ pub struct Report {
     events: u64,
     /// The number of processes that still had a wake coming.
     unfinished: u64,
+    /// The number of units that `finish` took back from processes still holding them.
+    units_reclaimed: u64,
     observations: Vec<Observation>,
     /// The canonical text of the trace; empty unless the trace was started.
     trace: str,
 }
 
-/// A simulation: its state and its processes.
-pub struct Model<P> {
+/// A simulation: its state and its processes. It ends with `Model.finish`.
+pub linear struct Model<P> {
     sim: Sim,
     priv procs: Vec<Option<P>>,
 }
@@ -42,10 +44,11 @@ pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
     admit(mut m.sim)
 }
 
-/// Executes wakes until none is pending or a stop is reached. Returns how many it executed.
-pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 fails { ModelError } {
+/// Executes wakes until none is pending, a stop is reached, or the model makes an error.
+/// Returns how many it executed.
+pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
     loop (n: u64 = 0) {
-        if m.sim.error is .Some(e) { fail e }
+        if m.sim.error.is_some() { break n }
         match m.sim.cal.step() {
             .Event(e) => {
                 m.wake(e)
@@ -58,10 +61,15 @@ pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 f
 }
 
 /// Executes the wakes before `time` and leaves the clock at `time`. Normal wakes at exactly
-/// `time` stay pending, as in SimPy's `run(until=time)`.
-pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, time: f64) -> u64 fails { ModelError, InPast } {
-    let stop = m.sim.cal.stop_at(time)?
-    let n = m.run()?
+/// `time` stay pending, as in SimPy's `run(until=time)`. A `time` earlier than the clock is
+/// a model error.
+pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, time: f64) -> u64 {
+    let stop: Option<EventId> = try m.sim.cal.stop_at(time)
+    let .Some(stop) = stop else {
+        fault(mut m.sim, .RunIntoPast)
+        return 0
+    }
+    let n = m.run()
     m.sim.cal.cancel(stop)
     n
 }
@@ -69,10 +77,20 @@ pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ti
 // Delivers one event to the process it names.
 priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) {
     let pid = e.target
-    let wake = if e.tag == KIND_START { Wake.Start } else { Wake.Held }
+    let kind = e.tag % 4
+    let resource = e.tag / 4
     m.sim.executed += 1
-    m.sim.waiting[pid] = false
-    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind: e.tag, process: pid, resource: .None, detail: 0 })
+    m.sim.waiting[pid] -= 1
+    let wake = if kind == KIND_START {
+        Wake.Start
+    } else if kind == KIND_HELD {
+        Wake.Held
+    } else {
+        Wake.Granted { resource: ResourceId { index: resource } }
+    }
+    let granted: Option<u64> = if kind == KIND_GRANTED { .Some(resource) } else { .None }
+    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource: granted, detail: 0 })
+    if kind == KIND_GRANTED { put_in_transit(mut m.sim, Unit { resource }) }
     let .Some(p) = std.Option.take(mut m.procs[pid]) else { return }
     let born = Vec.new_linear<P>()
     let next = Process.step<P>(move p, wake, pid, mut m.sim, mut born)
@@ -82,15 +100,28 @@ priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     for child in move born {
         m.procs.push_linear(.Some(child))
     }
+    // A unit still in transit was granted and not collected.
+    if std.Option.take(mut m.sim.in_transit) is .Some(u) {
+        m.sim.release(move u)
+        fault(mut m.sim, .UncollectedGrant { pid, resource })
+    }
 }
 
-/// Ends the simulation: closes every process and reports.
-pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report {
+// Makes `u` the unit that `collect` hands over. Nothing is in transit between wakes, so the
+// old value is always `.None`; it is consumed here because a unit cannot be dropped.
+priv fn put_in_transit(mut sim: Sim, move u: Unit) {
+    if std.mem.replace(mut sim.in_transit, .Some(u)) is .Some(old) { sim.release(move old) }
+}
+
+/// Ends the simulation: closes every process and reports. Fails with the model's first
+/// error, if it made one.
+pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
     let Model { sim, procs } = move m
     let unfinished: u64 = 0
     for w in sim.waiting {
-        if w { unfinished += 1 }
+        if w > 0 { unfinished += 1 }
     }
+    sim.closing = true
     let pid: u64 = 0
     for slot in move procs {
         match move slot {
@@ -99,5 +130,12 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    Report { now: sim.cal.now, events: sim.executed, unfinished, observations: sim.observations, trace: sim.trace.text() }
+    let Sim { trace, observations, cal, spawned, waiting, error, executed, resources, in_transit, closing, reclaimed } = move sim
+    // Nothing is in transit between wakes; the match is here because a unit cannot be dropped.
+    match move in_transit {
+        .Some(u) => { let Unit { resource: _ } = move u }
+        .None => {}
+    }
+    if error is .Some(e) { fail e }
+    Report { now: cal.now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }
