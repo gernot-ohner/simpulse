@@ -1,0 +1,70 @@
+name: CI
+
+# Runs on every push to any branch, so a milestone branch is checked without a pull request.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Check, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood/toolchains
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'ci/blood-toolchain.sha256') }}
+      - name: Install Blood
+        run: |
+          ci/install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Typecheck
+        run: blood check
+      - name: Lint
+        run: blood lint
+      # The default run sends each test to an engine that can execute it.
+      - name: Test the workspace
+        run: blood test
+      # The library's own tests must run on both engines; a test that one engine
+      # refuses makes these steps fail.
+      - name: Test the library on the native engine
+        run: blood test simpulse --engine native
+      - name: Test the library on the VM engine
+        run: blood test simpulse --engine vm
+      - name: Test the library in a release build
+        run: blood test simpulse --release
+
+  spike:
+    name: Reproduce the feasibility spike
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood/toolchains
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'ci/blood-toolchain.sha256') }}
+      - name: Install Blood
+        run: |
+          ci/install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install SimPy
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -r ci/requirements.txt
+      - name: Run every spike experiment
+        run: spike/run.sh

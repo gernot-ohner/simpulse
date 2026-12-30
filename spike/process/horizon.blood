@@ -13,7 +13,7 @@ pub struct HorizonOutcome {
 
 // The queue of queue.blood on the `Stepper` trait, stopped at `horizon`, then closed.
 // Arrivals are chained: each one schedules the next.
-pub fn gg1_until(n: u64, seed: u64, horizon: f64) -> HorizonOutcome {
+pub fn gg1_until(n: u64, seed: u64, horizon: f64, clock: fn() -> u64) -> HorizonOutcome {
     let s = Sim.new()
     let r = Resource.new(1)
     let procs = Vec.new_linear<Option<Client>>()
@@ -41,9 +41,9 @@ pub fn gg1_until(n: u64, seed: u64, horizon: f64) -> HorizonOutcome {
         s.fel.push(Ev { t: gaps[0], prio: 1, seq: s.seq, pid: 0 })
         s.seq = s.seq + 1
     }
-    let t0 = std.perf.now_ns()
+    let t0 = clock()
     let events = run_steps<Client>(mut procs, mut s, mut r, horizon)
-    let run_ns = std.perf.now_ns() - t0
+    let run_ns = clock() - t0
     let held_at_stop = r.in_use
     let served = 0u64
     let unserved = 0u64
