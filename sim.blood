@@ -1,0 +1,90 @@
+namespace simpulse
+
+/// Why a process is woken.
+@derive(Copy, Eq, Show)
+pub enum Wake {
+    /// It was spawned.
+    Start,
+    /// A hold it asked for is over.
+    Held,
+}
+
+/// A mistake in a model, found while it ran. The run that finds one ends with it.
+@derive(Copy, Eq, Show)
+pub enum ModelError {
+    /// Process `pid` asked to hold for a negative or non-finite time.
+    BadDelay { pid: u64 },
+}
+
+/// A number a model noted with `Sim.observe`, and when.
+@derive(Copy, Eq, Show)
+pub struct Observation {
+    time: f64,
+    key: u64,
+    value: f64,
+}
+
+// What an event of the process layer means, stored in the event's tag.
+priv const KIND_START: u64 = 1
+priv const KIND_HELD: u64 = 2
+
+/// The simulation state a process works with: the clock, the event list and the trace.
+/// A process receives it as a `mut` parameter each time it is woken.
+pub struct Sim {
+    /// Records each wake once it has been started with `trace.start()`.
+    trace: Trace<f64>,
+    /// What the model has noted with `observe`, in order.
+    observations: Vec<Observation>,
+    priv cal: Calendar<f64>,
+    priv spawned: u64,
+    // waiting[pid] says whether process `pid` has a wake coming.
+    priv waiting: Vec<bool>,
+    priv error: Option<ModelError>,
+    priv executed: u64,
+}
+
+priv fn new_sim() -> Sim {
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0 }
+}
+
+/// The current simulated time.
+pub fn Sim.now(sim: Sim) -> f64 { sim.cal.now }
+
+/// Wakes process `pid` with `Wake.Held` after `delay`. A negative or non-finite delay is a
+/// model error: nothing is scheduled and the run ends with `ModelError.BadDelay`.
+pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) {
+    let scheduled: Option<EventId> = try sim.cal.schedule(delay, .Normal, pid, KIND_HELD)
+    if scheduled is .None {
+        fault(mut sim, .BadDelay { pid })
+        return
+    }
+    sim.waiting[pid] = true
+}
+
+/// Creates a process from inside a running one. The new process goes into `born`, the list
+/// the running process was given, and starts at the current time, before the normal events
+/// of that time. Returns its pid.
+pub fn Sim.spawn<P: ?Discard>(mut sim: Sim, mut born: Vec<P>, move p: P) -> u64 {
+    born.push_linear(move p)
+    admit(mut sim)
+}
+
+/// Notes `value` under `key` at the current time.
+pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
+    sim.observations.push(Observation { time: sim.cal.now, key, value })
+}
+
+// Gives the next pid to a new process and schedules its start.
+priv fn admit(mut sim: Sim) -> u64 {
+    let pid = sim.spawned
+    sim.spawned += 1
+    sim.waiting.push(true)
+    // A zero delay is always valid, so this cannot fail.
+    let _: Option<EventId> = try sim.cal.schedule(0.0, .Urgent, pid, KIND_START)
+    pid
+}
+
+// Records a model error. The first one is kept.
+priv fn fault(mut sim: Sim, e: ModelError) {
+    if sim.error is .None { sim.error = .Some(e) }
+}

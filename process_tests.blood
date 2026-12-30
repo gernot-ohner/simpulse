@@ -1,0 +1,145 @@
+namespace simpulse
+
+// A process for these tests. It notes the time whenever it is woken (observation key =
+// its pid), then does what its state says.
+priv enum Probe {
+    // Notes its start and finishes.
+    Once,
+    // Holds for `delay`, `left` times, noting the time after each hold.
+    Holding { delay: f64, left: u64 },
+    // On its first wake, holds for `delay`; on the next, spawns `Probe.Once`.
+    Parent { delay: f64, started: bool },
+    Done,
+}
+
+impl Process for Probe {
+    fn step(move p: Probe, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Probe>) -> Probe {
+        sim.observe(pid, sim.now())
+        match p {
+            .Once => Probe.Done,
+            .Holding { delay, left } => {
+                if left == 0 { return Probe.Done }
+                sim.hold(pid, delay)
+                Probe.Holding { delay, left: left - 1 }
+            }
+            .Parent { delay, started } => {
+                if started {
+                    sim.spawn(mut born, Probe.Once)
+                    return Probe.Done
+                }
+                sim.hold(pid, delay)
+                Probe.Parent { delay, started: true }
+            }
+            .Done => Probe.Done
+        }
+    }
+
+    fn close(move p: Probe, pid: u64, mut sim: Sim) {}
+}
+
+// The observations of a finished model as "key@time" words.
+priv fn notes(r: Report) -> str {
+    let out = ""
+    for o in r.observations {
+        let key = o.key
+        let at = o.value
+        out.push("$key@$at ")
+    }
+    out
+}
+
+test "a spawned process is started at the time it was spawned" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Once)
+    m.run()?
+    assert notes(Model.finish(move m)) == "0@0.0 "
+}
+
+test "spawn returns the pids 0, 1, 2 in turn" {
+    let m = Model.new<Probe>()
+    assert m.spawn(Probe.Once) == 0
+    assert m.spawn(Probe.Once) == 1
+    assert m.spawn(Probe.Once) == 2
+    let _ = Model.finish(move m)
+}
+
+test "processes spawned at the same time start in the order they were spawned" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Once)
+    m.spawn(Probe.Once)
+    m.spawn(Probe.Once)
+    m.run()?
+    assert notes(Model.finish(move m)) == "0@0.0 1@0.0 2@0.0 "
+}
+
+test "a hold wakes the process after the delay" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 3.0, left: 1 })
+    m.run()?
+    assert notes(Model.finish(move m)) == "0@0.0 0@3.0 "
+}
+
+test "a process can hold again and again" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 2.0, left: 3 })
+    m.run()?
+    assert notes(Model.finish(move m)) == "0@0.0 0@2.0 0@4.0 0@6.0 "
+}
+
+test "two processes interleave by time" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 3.0, left: 2 })
+    m.spawn(Probe.Holding { delay: 2.0, left: 2 })
+    m.run()?
+    assert notes(Model.finish(move m)) == "0@0.0 1@0.0 1@2.0 0@3.0 1@4.0 0@6.0 "
+}
+
+test "a process spawned during a run starts before the normal events of that time" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Parent { delay: 5.0, started: false })
+    m.spawn(Probe.Holding { delay: 5.0, left: 1 })
+    m.run()?
+    // At time 5 the parent wakes first and spawns pid 2, which starts before pid 1 wakes.
+    assert notes(Model.finish(move m)) == "0@0.0 1@0.0 0@5.0 2@5.0 1@5.0 "
+}
+
+test "run says how many events it executed" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 1.0, left: 2 })
+    assert m.run()? == 3
+    let _ = Model.finish(move m)
+}
+
+test "run_until stops the clock at the time and leaves later wakes pending" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 4.0, left: 3 })
+    m.run_until(10.0)?
+    assert m.sim.now() == 10.0
+    let r = Model.finish(move m)
+    assert notes(r) == "0@0.0 0@4.0 0@8.0 "
+    assert r.unfinished == 1
+}
+
+test "a run that drains leaves no process unfinished" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 4.0, left: 3 })
+    m.run()?
+    assert Model.finish(move m).unfinished == 0
+}
+
+test "a negative hold is a model error that ends the run" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: -1.0, left: 1 })
+    let r: Result<u64, ModelError> = try m.run()
+    assert r == .Err(ModelError.BadDelay { pid: 0 })
+    let _ = Model.finish(move m)
+}
+
+test "the trace has a line for every wake, with its kind and process" {
+    let m = Model.new<Probe>()
+    m.sim.trace.start()
+    m.spawn(Probe.Holding { delay: 1.0, left: 1 })
+    m.run()?
+    // kind 1 is a start, kind 2 the end of a hold
+    assert Model.finish(move m).trace == "0000000000000000 U 0 1 0 - 0\n3ff0000000000000 N 1 2 0 - 0\n"
+}
