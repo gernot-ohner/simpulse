@@ -1,0 +1,103 @@
+namespace simpulse
+
+/// A process: a value of a model's own type, usually an enum with one variant per waiting
+/// point. The kernel takes it out of its slot each time it is woken, passes it to `step`,
+/// and stores the state that `step` returns.
+pub trait Process {
+    /// Reacts to `wake` and returns the next state. To be woken again the process has to
+    /// ask for it in this step, for example with `sim.hold`. `born` receives the processes
+    /// it creates with `sim.spawn`.
+    fn step(move p: Self, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Self>) -> Self;
+    /// Consumes a process when the model is finished, whether or not the process had
+    /// finished its work.
+    fn close(move p: Self, pid: u64, mut sim: Sim);
+}
+
+/// What a finished model leaves behind.
+pub struct Report {
+    /// The time at which the model was finished.
+    now: f64,
+    /// The number of wakes executed.
+    events: u64,
+    /// The number of processes that still had a wake coming.
+    unfinished: u64,
+    observations: Vec<Observation>,
+    /// The canonical text of the trace; empty unless the trace was started.
+    trace: str,
+}
+
+/// A simulation: its state and its processes.
+pub struct Model<P> {
+    sim: Sim,
+    priv procs: Vec<Option<P>>,
+}
+
+pub fn Model.new<P: ?Discard>() -> Model<P> {
+    Model { sim: new_sim(), procs: Vec.new_linear() }
+}
+
+/// Adds a process, which starts at the current time. Returns its pid.
+pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
+    m.procs.push_linear(.Some(p))
+    admit(mut m.sim)
+}
+
+/// Executes wakes until none is pending or a stop is reached. Returns how many it executed.
+pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 fails { ModelError } {
+    loop (n: u64 = 0) {
+        if m.sim.error is .Some(e) { fail e }
+        match m.sim.cal.step() {
+            .Event(e) => {
+                m.wake(e)
+                continue(n + 1)
+            }
+            .Stopped => { break n }
+            .Empty => { break n }
+        }
+    }
+}
+
+/// Executes the wakes before `time` and leaves the clock at `time`. Normal wakes at exactly
+/// `time` stay pending, as in SimPy's `run(until=time)`.
+pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, time: f64) -> u64 fails { ModelError, InPast } {
+    let stop = m.sim.cal.stop_at(time)?
+    let n = m.run()?
+    m.sim.cal.cancel(stop)
+    n
+}
+
+// Delivers one event to the process it names.
+priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) {
+    let pid = e.target
+    let wake = if e.tag == KIND_START { Wake.Start } else { Wake.Held }
+    m.sim.executed += 1
+    m.sim.waiting[pid] = false
+    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind: e.tag, process: pid, resource: .None, detail: 0 })
+    let .Some(p) = std.Option.take(mut m.procs[pid]) else { return }
+    let born = Vec.new_linear<P>()
+    let next = Process.step<P>(move p, wake, pid, mut m.sim, mut born)
+    if std.mem.replace(mut m.procs[pid], .Some(next)) is .Some(stale) {
+        Process.close<P>(move stale, pid, mut m.sim)
+    }
+    for child in move born {
+        m.procs.push_linear(.Some(child))
+    }
+}
+
+/// Ends the simulation: closes every process and reports.
+pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report {
+    let Model { sim, procs } = move m
+    let unfinished: u64 = 0
+    for w in sim.waiting {
+        if w { unfinished += 1 }
+    }
+    let pid: u64 = 0
+    for slot in move procs {
+        match move slot {
+            .Some(p) => Process.close<P>(move p, pid, mut sim),
+            .None => {}
+        }
+        pid += 1
+    }
+    Report { now: sim.cal.now, events: sim.executed, unfinished, observations: sim.observations, trace: sim.trace.text() }
+}
