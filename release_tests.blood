@@ -1,0 +1,123 @@
+namespace simpulse
+
+// A process that takes `first`, keeps it for `service`, gives it back, and then asks for
+// `second`, which it keeps for ten time units. The time it gets `second` is its observation.
+// With `pause` it waits zero time between the two; with a negative service it gives `first`
+// back in the step that grants it. Right after giving `first` back at the end of a service,
+// it notes how many of its units are out (key 100) and how many processes wait for it (101).
+priv linear enum Walker {
+    Coming { first: ResourceId, second: ResourceId, service: f64, pause: bool },
+    AtFirst { first: ResourceId, second: ResourceId, service: f64, pause: bool },
+    Using { first: ResourceId, second: ResourceId, pause: bool, unit: Unit },
+    Pausing { second: ResourceId },
+    AtSecond,
+    Last { unit: Unit },
+    Done,
+}
+
+priv fn onward(pid: u64, second: ResourceId, pause: bool, mut sim: Sim) -> Walker {
+    if pause {
+        sim.hold(pid, 0.0)
+        return Walker.Pausing { second }
+    }
+    sim.request(second, pid)
+    Walker.AtSecond
+}
+
+impl Process for Walker {
+    fn step(move w: Walker, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Walker>) -> Walker {
+        match move w {
+            .Coming { first, second, service, pause } => {
+                sim.request(first, pid)
+                Walker.AtFirst { first, second, service, pause }
+            }
+            .AtFirst { first, second, service, pause } => match sim.collect() {
+                .Some(unit) => {
+                    if service < 0.0 {
+                        sim.release(move unit)
+                        return onward(pid, second, pause, mut sim)
+                    }
+                    sim.hold(pid, service)
+                    Walker.Using { first, second, pause, unit }
+                }
+                .None => Walker.AtFirst { first, second, service, pause }
+            },
+            .Using { first, second, pause, unit } => {
+                sim.release(move unit)
+                sim.observe(100, sim.in_use(first).to_f64())
+                sim.observe(101, sim.queue_len(first).to_f64())
+                onward(pid, second, pause, mut sim)
+            }
+            .Pausing { second } => {
+                sim.request(second, pid)
+                Walker.AtSecond
+            }
+            .AtSecond => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(pid, sim.now())
+                    sim.hold(pid, 10.0)
+                    Walker.Last { unit }
+                }
+                .None => Walker.AtSecond
+            },
+            .Last { unit } => {
+                sim.release(move unit)
+                Walker.Done
+            }
+            .Done => Walker.Done
+        }
+    }
+
+    fn close(move w: Walker, pid: u64, mut sim: Sim) {
+        match move w {
+            .Using { unit, .. } => sim.release(move unit),
+            .Last { unit } => sim.release(move unit),
+            .Coming { .. } => {}
+            .AtFirst { .. } => {}
+            .Pausing { .. } => {}
+            .AtSecond => {}
+            .Done => {}
+        }
+    }
+}
+
+// SimPy 4.1.2 on the same model gives [('lead', 5), ('follower', 15)]: a release is an event,
+// and the next in line is granted when that event is processed, after whatever the releasing
+// process scheduled in the same step. Process 0 pauses for zero time after its release and
+// still reaches the second resource before process 1, which was waiting for the first.
+test "the next in line is granted after what the releaser did in the same step" {
+    let m = Model.new<Walker>()
+    let first = m.sim.add_resource(1)
+    let second = m.sim.add_resource(1)
+    m.spawn(Walker.Coming { first, second, service: 5.0, pause: true })
+    m.spawn(Walker.Coming { first, second, service: -1.0, pause: false })
+    m.run()
+    assert notes(Model.finish(move m)?) == "100@0.0 101@1.0 0@5.0 1@15.0 "
+}
+
+test "a release frees the unit at once and leaves the waiter in line until its event runs" {
+    let m = Model.new<Walker>()
+    let first = m.sim.add_resource(1)
+    let second = m.sim.add_resource(1)
+    m.spawn(Walker.Coming { first, second, service: 5.0, pause: false })
+    m.spawn(Walker.Coming { first, second, service: -1.0, pause: false })
+    m.run()
+    let r = Model.finish(move m)?
+    // Seen by the releasing process in the step of its release: no unit out, one waiting.
+    assert r.observations[0].value == 0.0
+    assert r.observations[1].value == 1.0
+    assert r.unfinished == 0
+    assert r.units_reclaimed == 0
+}
+
+test "releases are not counted as events of the model" {
+    let m = Model.new<Walker>()
+    let first = m.sim.add_resource(1)
+    let second = m.sim.add_resource(1)
+    m.spawn(Walker.Coming { first, second, service: 5.0, pause: true })
+    m.spawn(Walker.Coming { first, second, service: -1.0, pause: false })
+    // 2 starts, 2 grants of the first, 1 end of service, 1 pause, 2 grants of the second,
+    // 2 ends of its use. The four releases wake nobody.
+    assert m.run() == 10
+    assert Model.finish(move m)?.events == 10
+}

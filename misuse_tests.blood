@@ -1,0 +1,92 @@
+namespace simpulse
+
+// Mistakes a model can make with process ids, spawning and horizons. Each must end the run
+// with a model error, never with a trap or a silently wrong result.
+
+@derive(Copy)
+priv enum Clumsy {
+    // Puts a child into `born` by hand and then spawns another the proper way.
+    Pusher,
+    // Holds on behalf of a process that does not exist.
+    HoldsForNobody,
+    // Requests on behalf of a process that does not exist.
+    AsksForNobody { r: ResourceId },
+    Child,
+    Done,
+}
+
+impl Process for Clumsy {
+    fn step(move c: Clumsy, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Clumsy>) -> Clumsy {
+        match c {
+            .Pusher => {
+                born.push(Clumsy.Child)
+                let _ = sim.spawn(mut born, Clumsy.Child)
+                Clumsy.Done
+            }
+            .HoldsForNobody => {
+                sim.hold(pid + 7, 1.0)
+                Clumsy.Done
+            }
+            .AsksForNobody { r } => {
+                sim.request(r, pid + 7)
+                Clumsy.Done
+            }
+            .Child => {
+                sim.observe(pid, sim.now())
+                Clumsy.Done
+            }
+            .Done => Clumsy.Done
+        }
+    }
+
+    fn close(move c: Clumsy, pid: u64, mut sim: Sim) {}
+}
+
+test "a process put into the born list by hand is a model error" {
+    let m = Model.new<Clumsy>()
+    m.spawn(Clumsy.Pusher)
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.BadSpawn { pid: 0 })
+}
+
+test "a process spawned outside a step into a list of the caller's own is a model error" {
+    let m = Model.new<Clumsy>()
+    let mine: Vec<Clumsy> = []
+    let _ = m.sim.spawn(mut mine, Clumsy.Child)
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 0 })
+}
+
+test "a hold for a process that does not exist is a model error" {
+    let m = Model.new<Clumsy>()
+    m.spawn(Clumsy.HoldsForNobody)
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 7 })
+}
+
+test "a request for a process that does not exist is a model error" {
+    let m = Model.new<Clumsy>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Clumsy.AsksForNobody { r })
+    m.run()
+    assert m.sim.queue_len(r) == 0
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 7 })
+}
+
+test "a horizon that is not a number is a model error and leaves the clock alone" {
+    let m = Model.new<Clumsy>()
+    m.spawn(Clumsy.Child)
+    assert m.run_until(0.0 / 0.0) == 0
+    assert m.sim.now() == 0.0
+    assert fault_of(move m) == .Some(ModelError.RunIntoPast)
+}
+
+// SimPy refuses `run(until=now)`. Here it is allowed and runs what is urgent at this instant:
+// the starts of processes spawned now.
+test "a horizon at the current time runs the urgent events of this instant" {
+    let m = Model.new<Clumsy>()
+    m.spawn(Clumsy.Child)
+    assert m.run_until(0.0) == 1
+    assert m.sim.now() == 0.0
+    assert notes(Model.finish(move m)?) == "0@0.0 "
+}

@@ -9,6 +9,8 @@ pub trait Time {
     fn after(now: Self, delay: Self) -> Option<Self>;
     /// Whether `a` is strictly earlier than `b`.
     fn before(a: Self, b: Self) -> bool;
+    /// Whether `a` is a point in time at all. Only a double that is not a number is not.
+    fn is_time(a: Self) -> bool;
     /// The canonical text of a time, as the trace writes it.
     fn canon(a: Self) -> str;
 }
@@ -24,6 +26,8 @@ impl Time for f64 {
     }
 
     fn before(a: f64, b: f64) -> bool { a < b }
+
+    fn is_time(a: f64) -> bool { a == a }
 
     /// The sixteen hex digits of the IEEE 754 bits, so that equal text means equal doubles.
     fn canon(a: f64) -> str {
@@ -45,6 +49,8 @@ impl Time for i64 {
     }
 
     fn before(a: i64, b: i64) -> bool { a < b }
+
+    fn is_time(a: i64) -> bool { true }
 
     fn canon(a: i64) -> str { "$a" }
 }

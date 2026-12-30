@@ -22,10 +22,15 @@ pub enum ModelError {
     UncollectedGrant { pid: u64, resource: u64 },
     /// `Sim.add_resource` was asked for a resource with no units.
     BadCapacity,
-    /// `Model.run_until` was given a time earlier than the clock.
+    /// `Model.run_until` was given a time earlier than the clock, or one that is not a number.
     RunIntoPast,
     /// `Sim.series_value` was asked for a position past the end of a series.
     OutOfSeries { series: u64, index: u64 },
+    /// A hold, a request or a wake named process `pid`, and the model has no such process.
+    UnknownProcess { pid: u64 },
+    /// The step of process `pid` left its `born` list with other processes than the ones it
+    /// spawned with `Sim.spawn`.
+    BadSpawn { pid: u64 },
 }
 
 /// Names a series of numbers that the simulation state holds for a model.
@@ -41,6 +46,8 @@ pub struct Observation {
 }
 
 // What an event of the process layer means, stored in the event's tag.
+// A unit of a resource came back: tag KIND_FREED + 4 * index. Not a wake of a process.
+priv const KIND_FREED: u64 = 0
 priv const KIND_START: u64 = 1
 priv const KIND_HELD: u64 = 2
 // A grant's tag also carries the resource: KIND_GRANTED + 4 * index.
@@ -78,7 +85,16 @@ pub fn Sim.now(sim: Sim) -> f64 { sim.cal.now }
 
 /// Wakes process `pid` with `Wake.Held` after `delay`. A negative or non-finite delay is a
 /// model error: nothing is scheduled and the run ends with `ModelError.BadDelay`.
+///
+/// A hold cannot be withdrawn, and `Wake.Held` does not say which hold ended. A process that
+/// has two wakes coming, such as a request and a hold as a time limit on it, receives both
+/// and has to tell them apart by its own state. Until M3 brings cancellation and conditions,
+/// keep to one outstanding hold or request per process.
 pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) {
+    if pid >= sim.spawned {
+        fault(mut sim, .UnknownProcess { pid })
+        return
+    }
     sim.cal.schedule(delay, .Normal, pid, KIND_HELD) catch {
         BadDelay { .. } => {
             fault(mut sim, .BadDelay { pid })
@@ -127,9 +143,13 @@ pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
 /// when its turn comes, and collects the unit then. The grant is a normal event at the
 /// time a unit becomes free, so it never arrives within the step that asked for it.
 pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) {
+    if pid >= sim.spawned {
+        fault(mut sim, .UnknownProcess { pid })
+        return
+    }
     sim.resources[r.index].queue.push_back(pid)
     sim.waiting[pid] += 1
-    grant_waiting(mut sim, r.index)
+    grant_next(mut sim, r.index)
 }
 
 /// Hands over the unit that the current wake granted. `.None` if this wake granted none or
@@ -146,7 +166,9 @@ pub fn Sim.release(mut sim: Sim, move u: Unit) {
         sim.reclaimed += 1
         return
     }
-    grant_waiting(mut sim, resource)
+    // As in SimPy, a release is an event of its own: the next in line is granted when it
+    // is processed, after whatever the releasing process schedules in this step.
+    let _ = sim.cal.schedule_now(.Normal, 0, KIND_FREED + 4 * resource)
 }
 
 /// The number of units of `r` that are out.
@@ -157,13 +179,13 @@ pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].qu
 
 // Grants units of resource `index` to the processes at the head of its queue, for as long
 // as it has both.
-priv fn grant_waiting(mut sim: Sim, index: u64) {
-    loop {
-        if sim.resources[index].in_use >= sim.resources[index].capacity { break }
-        let .Some(pid) = sim.resources[index].queue.pop_front() else { break }
-        sim.resources[index].in_use += 1
-        let _ = sim.cal.schedule_now(.Normal, pid, KIND_GRANTED + 4 * index)
-    }
+// Grants a free unit of resource `index` to the first in line, if there is both. One
+// request or one release grants at most one unit, as in SimPy.
+priv fn grant_next(mut sim: Sim, index: u64) {
+    if sim.resources[index].in_use >= sim.resources[index].capacity { return }
+    let .Some(pid) = sim.resources[index].queue.pop_front() else { return }
+    sim.resources[index].in_use += 1
+    let _ = sim.cal.schedule_now(.Normal, pid, KIND_GRANTED + 4 * index)
 }
 
 /// Gives the simulation state a series of numbers to hold: arrival times, service times, a

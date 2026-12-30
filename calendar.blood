@@ -121,7 +121,7 @@ pub fn Calendar.schedule_now<T: Time + std.Copy + std.Storable>(mut c: Calendar<
 /// urgent events it keeps its place in the order of scheduling. This is how SimPy ends
 /// `run(until=time)`.
 pub fn Calendar.stop_at<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T) -> EventId fails { InPast } {
-    if Time.before<T>(time, c.now) { fail InPast {} }
+    if !Time.is_time<T>(time) || Time.before<T>(time, c.now) { fail InPast {} }
     c.insert(time, .Urgent, 0, 0, true)
 }
 
