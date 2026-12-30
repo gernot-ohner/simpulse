@@ -1,0 +1,126 @@
+/// A single-server queue written with simpulse: a source creates customers; each waits for
+/// the server, is served, and leaves. It is the model of spike/simpy/gg1.py, on the same
+/// inputs, so the two can be compared customer by customer.
+namespace queue
+
+/// The processes of the model. One enum covers the source and the customers; each variant
+/// is a point at which a process waits.
+pub linear enum Actor {
+    /// Waiting for the arrival of customer `next`. The inputs are series held by the
+    /// simulation state; a state names them and carries only small values, because it is
+    /// taken apart on every wake.
+    Source { next: u64, gaps: simpulse.SeriesId, services: simpulse.SeriesId, server: simpulse.ResourceId },
+    Arriving { id: u64, service: f64, server: simpulse.ResourceId },
+    Queued { id: u64, arrived: f64, service: f64 },
+    /// Being served. The unit is linear, so this state cannot be left without releasing it.
+    Serving { unit: simpulse.Unit },
+    Done,
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { next, gaps, services, server } => {
+                let i = next
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Actor.Arriving { id: i, service: sim.series_value(services, i), server })
+                    i += 1
+                }
+                if i == sim.series_len(gaps) { return Actor.Done }
+                sim.hold(pid, sim.series_value(gaps, i))
+                Actor.Source { next: i, gaps, services, server }
+            }
+            .Arriving { id, service, server } => {
+                sim.request(server, pid)
+                Actor.Queued { id, arrived: sim.now(), service }
+            }
+            .Queued { id, arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(id, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Actor.Serving { unit }
+                }
+                .None => Actor.Queued { id, arrived, service }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                Actor.Done
+            }
+            .Done => Actor.Done
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Serving { unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Outcome {
+    pub customers: u64,
+    /// Wakes executed by the kernel.
+    pub events: u64,
+    /// Customers whose wait differs from the Lindley recursion on the same inputs.
+    pub mismatches: u64,
+    pub total_wait: f64,
+    /// The sum of wait * (position + 1): it changes if a wait lands on the wrong customer.
+    pub weighted_wait: f64,
+    pub run_ns: u64,
+}
+
+// Whole-number inputs from a small generator, so every sum is exact in a double. Random
+// streams are a later milestone of the library.
+@overflow(wrap)
+priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+/// Runs `n` customers through the queue. `clock` gives the time in nanoseconds; it is a
+/// parameter so that tests can run without the host clock.
+pub fn run(n: u64, seed: u64, clock: fn() -> u64) -> Outcome {
+    let gaps: Vec<f64> = []
+    let services: Vec<f64> = []
+    let state = seed
+    for i in 0..n {
+        state = lcg(state)
+        gaps.push(((state >> 33) % 10).to_f64() + 1.0)
+        state = lcg(state)
+        services.push(((state >> 33) % 9).to_f64() + 1.0)
+    }
+    let m = simpulse.Model.new<Actor>()
+    let server = m.sim.add_resource(1)
+    let gap_series = m.sim.add_series(gaps.clone())
+    let service_series = m.sim.add_series(services.clone())
+    m.spawn(Actor.Source { next: 0, gaps: gap_series, services: service_series, server })
+    let t0 = clock()
+    m.run()
+    let run_ns = clock() - t0
+    let waits: Vec<f64> = Vec.filled(n, -1.0)
+    let events: u64 = 0
+    // A model error would leave every wait at -1, which the comparison below counts.
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    if done is .Ok(report) {
+        events = report.events
+        for o in report.observations {
+            waits[o.key] = o.value
+        }
+    }
+    let lindley: f64 = 0.0
+    let mismatches: u64 = 0
+    let total_wait: f64 = 0.0
+    let weighted_wait: f64 = 0.0
+    for i in 0..n {
+        if i > 0 {
+            let slack = lindley + services[i - 1] - gaps[i]
+            lindley = if slack > 0.0 { slack } else { 0.0 }
+        }
+        if waits[i] != lindley { mismatches += 1 }
+        total_wait = total_wait + waits[i]
+        weighted_wait = weighted_wait + waits[i] * (i + 1).to_f64()
+    }
+    Outcome { customers: n, events, mismatches, total_wait, weighted_wait, run_ns }
+}

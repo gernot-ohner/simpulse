@@ -1,0 +1,35 @@
+namespace queue
+
+priv fn no_clock() -> u64 { 0 }
+
+test "a thousand customers wait exactly as the Lindley recursion says" {
+    let o = run(1000, 7, no_clock)
+    assert o.customers == 1000
+    assert o.mismatches == 0
+    assert o.total_wait > 0.0
+}
+
+test "the same seed gives the same run" {
+    let a = run(500, 3, no_clock)
+    let b = run(500, 3, no_clock)
+    assert a.total_wait == b.total_wait
+    assert a.weighted_wait == b.weighted_wait
+    assert a.events == b.events
+}
+
+test "an empty run has no customers and no events but the source's start" {
+    let o = run(0, 7, no_clock)
+    assert o.customers == 0
+    assert o.events == 1
+}
+
+// `run` copies its two input lists once, to keep them for the Lindley comparison. Nothing
+// else may copy a buffer: a state that carried a list would be copied on every wake, which
+// made an earlier version of this example take time quadratic in the number of customers.
+@budget(max_buffer_copies: 2)
+priv fn run_within_copy_budget(n: u64) -> Outcome { run(n, 7, no_clock) }
+
+test "a run copies its two input lists and no other buffer" {
+    let o = run_within_copy_budget(2000)
+    assert o.mismatches == 0
+}

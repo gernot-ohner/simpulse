@@ -3,16 +3,16 @@ namespace simpulse
 /// One line of the trace: an executed event, or something a higher layer did at that event.
 @derive(Copy, Eq, Show)
 pub struct Record<T: Time + std.Copy + std.Storable> {
-    time: T,
-    priority: Priority,
-    seq: u64,
+    pub time: T,
+    pub priority: Priority,
+    pub seq: u64,
     /// What happened. The kernel writes the event's tag here.
-    kind: u64,
+    pub kind: u64,
     /// The process concerned. The kernel writes the event's target here.
-    process: u64,
+    pub process: u64,
     /// The resource concerned, if any.
-    resource: Option<u64>,
-    detail: u64,
+    pub resource: Option<u64>,
+    pub detail: u64,
 }
 
 /// The trace sink: a list of records that is off until `start` is called, so that a run

@@ -16,20 +16,20 @@ priv fn Priority.rank(p: Priority) -> u8 {
 /// An executed event: plain data that a driver loop dispatches on.
 @derive(Copy, Eq, Show)
 pub struct Event<T: Time + std.Copy + std.Storable> {
-    time: T,
-    priority: Priority,
+    pub time: T,
+    pub priority: Priority,
     /// Its position in the order of scheduling, counted from zero.
-    seq: u64,
+    pub seq: u64,
     /// The thing to wake.
-    target: u64,
+    pub target: u64,
     /// Why it is woken.
-    tag: u64,
+    pub tag: u64,
 }
 
 /// Names a scheduled event, for `cancel`.
 @derive(Copy, Eq, Show)
 pub struct EventId {
-    seq: u64,
+    pub seq: u64,
     priv slot: u64,
     priv stop: bool,
 }
@@ -84,9 +84,9 @@ impl<T: Time + std.Copy + std.Storable> std.Ord for Entry<T> {
 /// the top. Whether an entry is still pending is recorded outside the heap, in `slots`.
 pub struct Calendar<T: Time + std.Copy + std.Storable> {
     /// The current simulated time.
-    now: T,
+    pub now: T,
     /// Records each executed event once it has been started with `trace.start()`.
-    trace: Trace<T>,
+    pub trace: Trace<T>,
     priv next_seq: u64,
     priv heap: std.BinaryHeap<Entry<T>>,
     // slots[i] is seq + 1 of the pending event that owns slot i, or 0 if the slot is free.

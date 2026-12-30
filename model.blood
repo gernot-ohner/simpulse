@@ -16,21 +16,21 @@ pub trait Process {
 /// What a finished model leaves behind.
 pub struct Report {
     /// The time at which the model was finished.
-    now: f64,
+    pub now: f64,
     /// The number of wakes executed.
-    events: u64,
+    pub events: u64,
     /// The number of processes that still had a wake coming.
-    unfinished: u64,
+    pub unfinished: u64,
     /// The number of units that `finish` took back from processes still holding them.
-    units_reclaimed: u64,
-    observations: Vec<Observation>,
+    pub units_reclaimed: u64,
+    pub observations: Vec<Observation>,
     /// The canonical text of the trace; empty unless the trace was started.
-    trace: str,
+    pub trace: str,
 }
 
 /// A simulation: its state and its processes. It ends with `Model.finish`.
 pub linear struct Model<P> {
-    sim: Sim,
+    pub sim: Sim,
     priv procs: Vec<Option<P>>,
 }
 
@@ -131,7 +131,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, waiting, error, executed, resources, in_transit, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, waiting, error, executed, resources, series, in_transit, closing, reclaimed } = move sim
     // Nothing is in transit between wakes; the match is here because a unit cannot be dropped.
     match move in_transit {
         .Some(u) => { let Unit { resource: _ } = move u }

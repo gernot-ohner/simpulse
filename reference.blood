@@ -13,8 +13,8 @@ priv struct Pending<T: Time + std.Copy + std.Storable> {
 
 /// A second implementation of the event list, for checking `Calendar` against.
 pub struct Reference<T: Time + std.Copy + std.Storable> {
-    now: T,
-    trace: Trace<T>,
+    pub now: T,
+    pub trace: Trace<T>,
     priv next_seq: u64,
     priv list: Vec<Pending<T>>,
 }

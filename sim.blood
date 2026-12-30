@@ -24,14 +24,20 @@ pub enum ModelError {
     BadCapacity,
     /// `Model.run_until` was given a time earlier than the clock.
     RunIntoPast,
+    /// `Sim.series_value` was asked for a position past the end of a series.
+    OutOfSeries { series: u64, index: u64 },
 }
+
+/// Names a series of numbers that the simulation state holds for a model.
+@derive(Copy, Eq, Show)
+pub struct SeriesId { pub index: u64 }
 
 /// A number a model noted with `Sim.observe`, and when.
 @derive(Copy, Eq, Show)
 pub struct Observation {
-    time: f64,
-    key: u64,
-    value: f64,
+    pub time: f64,
+    pub key: u64,
+    pub value: f64,
 }
 
 // What an event of the process layer means, stored in the event's tag.
@@ -44,9 +50,9 @@ priv const KIND_GRANTED: u64 = 3
 /// the trace. A process receives it as a `mut` parameter each time it is woken.
 pub linear struct Sim {
     /// Records each wake once it has been started with `trace.start()`.
-    trace: Trace<f64>,
+    pub trace: Trace<f64>,
     /// What the model has noted with `observe`, in order.
-    observations: Vec<Observation>,
+    pub observations: Vec<Observation>,
     priv cal: Calendar<f64>,
     priv spawned: u64,
     // waiting[pid] is the number of wakes process `pid` has coming: holds, grants, and
@@ -55,6 +61,7 @@ pub linear struct Sim {
     priv error: Option<ModelError>,
     priv executed: u64,
     priv resources: Vec<Resource>,
+    priv series: Vec<Vec<f64>>,
     // The unit of the grant being delivered, until the process collects it.
     priv in_transit: Option<Unit>,
     // Set by `Model.finish`: units released from then on wake nobody and are counted.
@@ -63,7 +70,7 @@ pub linear struct Sim {
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0, resources: [], in_transit: .None, closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0, resources: [], series: [], in_transit: .None, closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.
@@ -157,4 +164,24 @@ priv fn grant_waiting(mut sim: Sim, index: u64) {
         sim.resources[index].in_use += 1
         let _ = sim.cal.schedule_now(.Normal, pid, KIND_GRANTED + 4 * index)
     }
+}
+
+/// Gives the simulation state a series of numbers to hold: arrival times, service times, a
+/// routing table. Lists belong here and not in the state of a process, because a process's
+/// state is taken apart on every wake, and Blood copies a list each time that happens.
+pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
+    sim.series.push(values)
+    SeriesId { index: sim.series.len() - 1 }
+}
+
+/// The number of values in series `s`.
+pub fn Sim.series_len(sim: Sim, s: SeriesId) -> u64 { sim.series[s.index].len() }
+
+/// Value number `i` of series `s`. A position past the end is a model error and gives 0.
+pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
+    if i >= sim.series[s.index].len() {
+        fault(mut sim, .OutOfSeries { series: s.index, index: i })
+        return 0.0
+    }
+    sim.series[s.index][i]
 }
