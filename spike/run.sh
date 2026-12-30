@@ -19,7 +19,7 @@ field() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
 scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
-    sed 's/"\.", //' workspace.blood > "$dst/workspace.blood"
+    sed -e 's/"\.", //' -e 's/"examples\/queue", //' workspace.blood > "$dst/workspace.blood"
     cp -R spike/tasks spike/process spike/services "$dst/spike/"
     echo "$dst"
 }

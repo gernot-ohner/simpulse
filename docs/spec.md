@@ -1,12 +1,14 @@
 # Discrete-event simulation library for Blood: specification
 
-Draft 0.3, 30 December 2026. Package name: `simpulse`.
+Draft 0.4, 30 December 2026. Package name: `simpulse`.
 
-Blood is at 0.0.28 and pre-alpha. Statements about Blood marked "verified" were checked on 30 December 2026 by compiling and running small experiments against the 0.0.28 compiler; statements marked "documented" were read in Blood's own guide and not exercised. Every other Blood identifier in this document that is not quoted from Blood's own material is a proposal. The feasibility spike (milestone M0) settled the questions that earlier drafts marked OPEN; section 6 lists the answers.
+Blood is at 0.0.28 and pre-alpha. Statements about Blood marked "verified" were checked on 30 December 2026 by compiling and running code against the 0.0.28 compiler, in small experiments or in the library itself; statements marked "documented" were read in Blood's own guide and not exercised. Identifiers of the library belong to code in the repository where the text says so, and are proposals everywhere else. The feasibility spike (milestone M0) settled the questions that earlier drafts marked OPEN; section 6 lists the answers, and two new questions that came up while building M2.
 
 Draft 0.2 differs from draft 0.1 in one large way. Draft 0.1 assumed that a process could be a Blood task running in virtual time. The spike showed that this works only inside Blood's test VM (OPEN-1 in section 6), so a process is now an explicit state machine (section 3.3).
 
 Draft 0.3 records the answers to the last five open questions. Time is generic with doubles and integer ticks (3.1), random streams and the trace sink are fields of the simulation state (3.4), the process trait gained `close` and a simpler `step` (3.5), and the differential tests read committed SimPy traces (4.4).
+
+Draft 0.4 describes the process layer and `Resource` as built in milestone M2. The process layer runs on doubles only (3.1). A resource grant is always an event, model errors come out when the model is finished, and lists of inputs live in the simulation state (3.5). The library's speed is measured beside the prototype's (3.3), the queue oracles, relations and seeded faults are built (4.2, 4.3, 4.8), and OPEN-11 and OPEN-12 are new (6).
 
 ## 1. Purpose
 
@@ -37,9 +39,11 @@ The exact oracles carry most of the weight. Statistical agreement with M/M/1 is 
 
 ### 3.1 Time
 
-The kernel is generic over its time type. Two are provided: an IEEE double, as in SimPy, so that traces can be compared bit for bit, and a signed 64-bit count of ticks. Delays must be finite and non-negative; anything else is a model error reported at the call site. Test generators draw durations as integers stored in doubles, which keeps every sum exact below 2^53 and removes floating-point noise from the exact oracles.
+The kernel is generic over its time type. Two are provided: an IEEE double, as in SimPy, so that traces can be compared bit for bit, and a signed 64-bit count of ticks. Delays must be finite and non-negative. Anything else is an error, which the event list reports at the call site and the process layer reports when the model is finished (section 3.5). Test generators draw durations as integers or as multiples of 1/8, stored in doubles, which keeps every sum in the tests exact and removes floating-point noise from the exact oracles.
 
 The two types can order the same model differently. Ten holds of 0.1 end at 0.9999999999999999 in doubles, before a single hold of 1.0; in ticks the two end at the same instant and the tie-break decides. SimPy accepts integers as well as floats and gives the same two answers (verified). A generic event list ran as fast with ticks as with doubles, so offering both costs a trait with three functions and no speed (verified). This settles OPEN-3.
+
+The choice exists at the level of the event list, `Calendar<T>`. The process layer of section 3.3 runs on doubles only. Its `Process` trait would have to be generic to name the time type of the simulation state it works with, and Blood has no generic traits: `trait Process<T>` is refused with `unsupported construct: generic_trait` (verified). How processes get integer ticks is OPEN-11.
 
 ### 3.2 Event order
 
@@ -59,7 +63,7 @@ The lower layer is an event-scheduling core: a binary-heap future event list wit
 
 An entry in the event list is plain data: time, priority, sequence, the identifier of the thing to wake, and a tag saying why. It holds no closure. Blood stores only functions that capture nothing, and the type of a stored function cannot declare failures (verified, OPEN-5), so the kernel hands each event to a driver loop that dispatches on the identifier and tag.
 
-The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel takes it out of its slot, passes it to the trait's `step` function with the reason it was woken, and stores the state that `step` returns. In that step the process says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
+The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel takes it out of its slot, passes it to the trait's `step` function with the reason it was woken, and stores the state that `step` returns. In that step the process says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. M2 has the delay and the resource; events, conditions and interrupts belong to M3. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
 
 This replaces the design of draft 0.1, in which a process was a Blood task and the library supplied virtual time to the standard `sleep`, `race`, `all` and `with_timeout`. The spike ruled that out (verified, OPEN-1):
 
@@ -70,6 +74,8 @@ This replaces the design of draft 0.1, in which a process was a Blood task and t
 A prototype of the state-machine design compiled and ran on 0.0.28. A single-server FIFO queue of 2,000 customers matched the Lindley recursion exactly for eight seeds, on both the native and the VM test engine. A release build ran one million customers, 2.85 million events, in 38 ms on an Apple M1 Pro when each arrival schedules the next, as a source process does. With all million arrivals placed on the event list beforehand the same run took 521 ms, because every heap operation then works on a list of a million entries. Every waiting time equalled the recursion in both cases.
 
 The same queue was then run in SimPy 4.1.2 on identical inputs. For one million customers every waiting time agreed between SimPy, the prototype and the recursion. SimPy's event loop took 6.2 seconds, about 160 times as long as the prototype's 38 ms. That ratio will shrink: the prototype has no cancellation, trace, condition events or statistics. It is also one model with one resource, compared on waiting times and not on traces, so it is a first data point for section 4.4 and no more.
+
+The library's own process layer was measured on 30 December 2026 with the same model on the same inputs (`examples/queue`: a source process, the customers and one server), in a release build on the same machine. One million customers make 4,000,001 wakes, and the event loop took 127 to 130 ms over three runs. Five million customers took 708 ms. SimPy 4.1.2, run again for this comparison, took 5,547 ms for one million customers, about 43 times as long. Both programs gave the same total wait (12889729.0) and the same position-weighted wait (6470824160102.0), and neither had a waiting time that differed from the Lindley recursion (all verified). The prototype was faster because it did less: its kernel had no grants as events, no trace hooks and no observations. This is still one model on one machine.
 
 The experiments are in the repository under `spike/`, and `spike/run.sh` reproduces them.
 
@@ -82,7 +88,7 @@ The cost is readability. A SimPy process reads from top to bottom, while the sam
 
 Model code declares what it needs and never reaches for globals.
 
-The simulation state itself (the clock, the event list and the resources) is passed to model code as an explicit `mut` parameter, as in the prototype. Draft 0.1 proposed a simulation service instead. The one stateful layer inspected in Blood's standard library, its test clock, keeps its state behind a shared mutex. If that is the only way for a layer to hold mutable state, a simulation service would put a lock on every scheduling call.
+The simulation state itself (the clock, the event list, the resources and the input series of section 3.5) is passed to model code as an explicit `mut` parameter, as in the prototype. Draft 0.1 proposed a simulation service instead. The one stateful layer inspected in Blood's standard library, its test clock, keeps its state behind a shared mutex. If that is the only way for a layer to hold mutable state, a simulation service would put a lock on every scheduling call.
 
 That is the only way: a layer may not hold a `mut` borrow (documented), and a layer written for the spike had to keep its state behind a shared mutex to compile. A random stream held that way took about 9 ns a draw against 1 ns for the same generator in a field of the simulation state (verified). The named random streams and the trace sink are therefore fields of the simulation state. This settles OPEN-7.
 
@@ -98,51 +104,87 @@ Services remain the right tool for what is called rarely and where a model shoul
 | `Container` | A continuous or discrete level with put and get of amounts |
 | `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
 
-Seizing a unit yields a linear token that must be released exactly once. The token is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`).
+`Resource` is built (M2). The other constructs belong to M3.
 
-A request that cannot be met at once queues the process and yields no token; the process collects its token when the resource wakes it. Every state that holds a unit names the token, so the code that handles an interrupt in that state has to say what happens to it. OPEN-2 asked what happens to a token held by the losing branch of a `race`. The design no longer uses `race`, and the rule above covers the cases that question was about.
+**Units.** A unit of a resource is a linear value of type `Unit` that must be released exactly once. It is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`). Blood lets only the package and namespace that declare a linear type construct it or take it apart (documented), so a model can neither forge a unit nor drop one. It can keep the unit in a state or hand it to `Sim.release`, and nothing else.
 
-A run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state is linear, so the run ends by consuming every process: the process trait has a second function, `close`, which a model writes for its process type and which the kernel calls on each process still alive. `close` receives the resources, and a state that holds a unit has to hand it back there, because the compiler accepts nothing else. In the prototype, a queue stopped in the middle of its run had every unit back after closing, for eight seeds, and the customers already served had the waiting times of the full run (verified). This settles OPEN-8. A run reports how many processes it closed and how many units they held.
+Every state that holds a unit names it, so the code that handles an interrupt in that state has to say what happens to it. OPEN-2 asked what happens to a token held by the losing branch of a `race`. The design no longer uses `race`, and the rule above covers the cases that question was about.
 
-An illustrative process, a customer of a single-server queue. It is adapted from the prototype that compiled and ran; the `simpulse` names are proposals:
+**Grants.** A grant is always an event. `Sim.request` never hands over a unit itself, not even when one is free. When a unit is free the kernel schedules a normal-priority event at the current time; when none is, the process queues, and the event is scheduled at the time a unit is released to it. The process is woken with `Wake.Granted` and takes the unit with `sim.collect()`. Draft 0.3 implied that a request which can be met at once yields its unit at once. The rule now matches SimPy 4.1.2, where granting a request calls `succeed()`, which schedules the request's event at the current time with normal priority (verified in its source).
+
+**Creating processes.** A process creates another with `sim.spawn(mut born, child)`. `born` is a list that the kernel passes to `step`, and the kernel adds the children to the model after the step. A new process starts at the current time, before the normal events of that time (section 3.2). Its start and every grant are scheduled with `Calendar.schedule_now`, which cannot fail because it takes no delay.
+
+**Model errors.** A `Model` owns its processes, which can hold units, so it is linear too. A `?` between `Model.new` and `Model.finish` would leak the model on the failing path, and the compiler refuses it (verified: `linear_not_consumed`). For this reason no function on a `Sim` or a `Model` can fail except `Model.finish`. The first error a model makes is kept, ends the run, and comes out of `finish`, which is declared `fails { ModelError }`:
+
+- `BadDelay { pid }`: a process asked to hold for a negative or non-finite time.
+- `UncollectedGrant { pid, resource }`: a process was granted a unit and did not collect it. The unit goes back to the resource.
+- `BadCapacity`: a resource was created with no units.
+- `RunIntoPast`: `run_until` was given a time earlier than the clock.
+- `OutOfSeries { series, index }`: a process read past the end of an input series.
+
+**Ending a run.** A run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state may be linear, so the run ends by consuming every process: the process trait has a second function, `close`, which a model writes for its process type and which `Model.finish` calls on every process, whether or not it had finished its work. `close` receives the simulation state, and a state that holds a unit has to hand it back there, because the compiler accepts nothing else. In the prototype, a queue stopped in the middle of its run had every unit back after closing, for eight seeds, and the customers already served had the waiting times of the full run (verified). This settles OPEN-8. `finish` returns a `Report` with the final time (`now`), the number of wakes executed (`events`), the number of processes that still had a wake coming, waiting in a queue included (`unfinished`), the number of units taken back from processes (`units_reclaimed`), the values noted with `sim.observe` (`observations`) and the canonical text of the trace (`trace`).
+
+**Input series.** The simulation state can hold lists of numbers for a model, such as arrival times or service times: `Sim.add_series` stores one, and `Sim.series_len` and `Sim.series_value` read it. They exist because of a cost in Blood. `match move` on a process state can copy the buffers that the state owns, whether it holds a `Vec`, a `Box` or a linear struct with a `Vec` inside. The first version of the example kept its two input lists in the state of the source process. A profile of it with `blood profile --alloc` attributed 60,002 list copies to the `match move` line for 30,000 customers, so every arrival copied both lists and the run was quadratic: 100,000 customers took 3.9 s and 1,000,000 took 432 s. With the lists in series, 1,000,000 take 128 ms (all verified). Blood's own agent skill lists "`match` copies enum payloads" among its pitfalls (documented). The exact conditions for the copy are not pinned down: a scratch probe of a similar shape copied nothing.
+
+The rule for models is that a process state carries copyable values, identifiers and units, and nothing that owns a buffer. A test in `examples/queue/bank_tests.blood` guards the example with `@budget(max_buffer_copies: 2)`, the two being copies that the example makes on purpose before the run. With the budget set to 0 the test trapped with `buffer_copy_budget_exceeded` (verified), so the budget is enforced and the test can fail. Series hold numbers only; typed data shared by all processes is OPEN-12.
+
+The processes of the example, a single-server queue. This is the code of `examples/queue/bank.blood`, which is compiled and tested in the repository:
 
 ```
-pub linear enum Customer {
-    Arriving { service: f64 },
-    Queued { arrived: f64, service: f64 },
-    Serving { wait: f64, unit: simpulse.Unit },
-    Done { wait: f64 },
+/// The processes of the model. One enum covers the source and the customers; each variant
+/// is a point at which a process waits.
+pub linear enum Actor {
+    /// Waiting for the arrival of customer `next`. The inputs are series held by the
+    /// simulation state; a state names them and carries only small values, because it is
+    /// taken apart on every wake.
+    Source { next: u64, gaps: simpulse.SeriesId, services: simpulse.SeriesId, server: simpulse.ResourceId },
+    Arriving { id: u64, service: f64, server: simpulse.ResourceId },
+    Queued { id: u64, arrived: f64, service: f64 },
+    /// Being served. The unit is linear, so this state cannot be left without releasing it.
+    Serving { unit: simpulse.Unit },
+    Done,
 }
 
-impl simpulse.Process for Customer {
-    fn step(move c: Customer, pid: u64, mut sim: simpulse.Sim, mut server: simpulse.Resource) -> Customer {
-        match move c {
-            .Arriving { service } => match server.seize(pid) {
-                .Some(unit) => {
-                    sim.hold(pid, service)
-                    Customer.Serving { wait: 0.0, unit }
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { next, gaps, services, server } => {
+                let i = next
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Actor.Arriving { id: i, service: sim.series_value(services, i), server })
+                    i += 1
                 }
-                .None => Customer.Queued { arrived: sim.now, service }
+                if i == sim.series_len(gaps) { return Actor.Done }
+                sim.hold(pid, sim.series_value(gaps, i))
+                Actor.Source { next: i, gaps, services, server }
+            }
+            .Arriving { id, service, server } => {
+                sim.request(server, pid)
+                Actor.Queued { id, arrived: sim.now(), service }
+            }
+            .Queued { id, arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(id, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Actor.Serving { unit }
+                }
+                .None => Actor.Queued { id, arrived, service }
             },
-            .Queued { arrived, service } => {
-                let unit = server.collect()
-                sim.hold(pid, service)
-                Customer.Serving { wait: sim.now - arrived, unit }
+            .Serving { unit } => {
+                sim.release(move unit)
+                Actor.Done
             }
-            .Serving { wait, unit } => {
-                server.release(move unit, mut sim)
-                Customer.Done { wait }
-            }
-            .Done { wait } => Customer.Done { wait }
+            .Done => Actor.Done
         }
     }
 
-    fn close(move c: Customer, mut server: simpulse.Resource) {
-        match move c {
-            .Serving { wait, unit } => server.reclaim(move unit),
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Serving { unit } => sim.release(move unit),
+            .Source { .. } => {}
             .Arriving { .. } => {}
             .Queued { .. } => {}
-            .Done { .. } => {}
+            .Done => {}
         }
     }
 }
@@ -186,30 +228,49 @@ Blood's test runner generates random inputs from a seed and shrinks failures to 
 - A cancelled event never executes, and cancelling it changes nothing else.
 - The production event list and the naive reference kernel produce identical traces for any sequence of schedule, cancel and step operations.
 
+Two of these invariants are tested directly on the resource in M2 (verified): 1,000 random queues are stopped at a random time and inspected, then run to the end and inspected again. Units in use never exceed capacity, nobody waits while a unit is free, and at the end every unit is back. Planting a grant at capacity plus one in the real resource, or a release that wakes nobody, makes that test fail. The invariants on time-weighted integrals wait for the statistics of M4.
+
+The heavy queue tests of sections 4.2, 4.3 and 4.8 do not run on the VM engine. Its step budget is too small for them (verified: 14 tests ended with `step_budget_exceeded`). They are tagged `slow` and CI skips that tag on the VM, where a shorter test applies every check of section 4.3 to 15 cases each. CI also skips one `native-only` test there, which counts buffer copies: the VM makes some that compiled code does not. The native and release runs include everything.
+
 ### 4.2 Exact oracles from queueing recursions
 
-For generated arrival and service sequences, the simulated waiting time of every customer in a single-server FIFO model must equal the Lindley recursion, and in a c-server FCFS model must equal the Kiefer-Wolfowitz recursion. With integer-valued durations the comparison is equality, not tolerance.
+For generated arrival and service sequences, the simulated waiting time of every customer in a single-server FIFO model must equal the Lindley recursion, and in a c-server FCFS model must equal the Kiefer-Wolfowitz recursion. With durations that add up exactly in doubles the comparison is equality, not tolerance.
+
+Both recursions are built, in `oracle_tests.blood`. Every time in a generated case is a multiple of 1/8. The tests are:
+
+- Checks of the recursions themselves: small cases computed by hand, and agreement of Kiefer-Wolfowitz with one server and Lindley on 500 random cases.
+- A property test that a single-server queue has exactly the waiting times of the Lindley recursion, on 2,000 random cases of up to 60 customers.
+- The same for Kiefer-Wolfowitz with one to four servers, on 2,000 cases. This is the first of the checks in section 4.3.
+- An exhaustive test over all 67,860 cases with up to four customers and up to three servers, where gaps between arrivals are 0, 1/2 or 1 and services are 0, 1/2, 1 or 3/2.
+- A test that the random cases do reach queues, simultaneous arrivals, arrivals at the moment a server becomes free, and runs in which nobody waits.
 
 ### 4.3 Metamorphic relations
 
 Metamorphic testing fits simulation well, because for most models the correct output is unknown while the relation between two runs is known.
 
-| Transformation of the model or input | Required relation between the two traces | Kind |
-| --- | --- | --- |
-| Multiply every duration by a power of two | Every timestamp is multiplied by the same factor; order and counts unchanged | Exact |
-| Add a constant to every external arrival time | Every timestamp shifts by that constant | Exact |
-| Replace a hold of a + b by a hold of a followed by a hold of b | Observable events are unchanged | Exact |
-| Permute entity identifiers | Traces are equal up to the same permutation | Exact |
-| Add a resource nobody requests, or a source with no arrivals | Trace unchanged | Exact |
-| Extend the run horizon from T to a later T' | The first trace is a prefix of the second | Exact |
-| Change the seed of one stream | Variates drawn from every other stream are bitwise unchanged | Exact |
-| Change the number of worker threads or the order of replications | Results bitwise unchanged | Exact |
-| In a G/G/c FCFS queue with service times attached to customers, add a server | No customer's waiting time increases | Exact, inequality |
-| In the same queue, lengthen one service time | No customer's departure time decreases | Exact, inequality |
-| Replace two Poisson sources of rates a and b by one of rate a + b | Output measures agree in distribution | Statistical |
-| Set all variability to zero with utilization below one | All waiting times are zero | Exact |
+| Transformation of the model or input | Required relation between the two traces | Kind | Built |
+| --- | --- | --- | --- |
+| Multiply every duration by a power of two | Every timestamp is multiplied by the same factor; order and counts unchanged | Exact | M2 |
+| Add a constant to every external arrival time | Every timestamp shifts by that constant | Exact | M2 |
+| Replace a hold of a + b by a hold of a followed by a hold of b | Observable events are unchanged | Exact | M2 |
+| Permute entity identifiers | Traces are equal up to the same permutation | Exact | M2 |
+| Add a resource nobody requests, or a source with no arrivals | Trace unchanged | Exact | M2 |
+| Extend the run horizon from T to a later T' | The first trace is a prefix of the second | Exact | M2 |
+| Change the seed of one stream | Variates drawn from every other stream are bitwise unchanged | Exact | Needs M4 |
+| Change the number of worker threads or the order of replications | Results bitwise unchanged | Exact | Needs M5 |
+| In a G/G/c FCFS queue with service times attached to customers, add a server | No customer's waiting time increases | Exact, inequality | M2 |
+| In the same queue, lengthen one service time | No customer's departure time decreases | Exact, inequality | M2 |
+| Replace two Poisson sources of rates a and b by one of rate a + b | Output measures agree in distribution | Statistical | Needs M4 |
+| Set all variability to zero with utilization below one | All waiting times are zero | Exact | M2 |
 
 The two monotonicity relations hold for FCFS queues without priorities, preemption or routing. They must not be asserted for general networks, where adding capacity can lengthen completion times (the scheduling anomalies known from Graham's work).
+
+The nine relations marked M2 are built for queues in `relations_tests.blood`. Together with the Kiefer-Wolfowitz oracle and the identity departure = arrival + wait + service they make eleven checks. Each check is a function of a queue and a random tape, so the same check can be applied to the simulator and to a faulty queue (section 4.8). The checks compare the waiting time and departure time of every customer, not whole traces. Some rows of the table are narrower in the tests than in the general statement:
+
+- Permuting identifiers means creating the customers in another order. It is checked only on cases in which no two customers arrive together, because the order of creation is what breaks such ties.
+- The unused parts are a resource nobody requests and a process that does nothing.
+- The horizon relation compares a run up to a time T with the full run: the first must be exactly the part of the second before T.
+- The last row is a steady flow of evenly spaced customers with equal services that the servers can keep up with.
 
 ### 4.4 Differential testing against SimPy
 
@@ -241,6 +302,26 @@ A suite that cannot detect bugs proves nothing, so a fixed set of deliberate fau
 
 The `verify` package has `breaks` and `assert_all_break` for checks of this kind, and M1 uses them (verified). The kernel's faults are switches on a test-only kernel, one line each: a last-in-first-out tie, priority ignored, a cancel that keeps the event, a cancel that drops a second event, a clock that step does not move, a delay counted from time zero, a stop ordered as a normal event, a peek that removes, and a trace that leaves out urgent events. Each is caught twice, once by comparing with the reference kernel and once by the invariants of 4.1 alone. A kernel with no fault switched on passes both, and adding it to the list of faults makes the tests fail, which is the check that the checks can fail.
 
+M2 does the same for queues. `queue_mutant_tests.blood` has a second queue, written without an event list: it walks the customers in order of arrival and gives each the server that is free first. With no fault switched on it agrees with the simulator on 2,000 varied cases, which include other creation orders, spare resources, split services and horizons. It has eleven faults:
+
+- The queue is served last-in-first-out.
+- The resource hands out one unit too many.
+- The third unit handed out is never released.
+- A unit is returned as soon as it is handed out.
+- A customer who had to queue gets the unit 1/8 late.
+- Nothing is served before time 1.
+- Of the customers waiting, the one with the lowest pid is served first.
+- The resource takes its capacity from the resource added last.
+- A run up to a horizon includes what happens at exactly that time.
+- A resource with more than three units behaves as if it had one.
+- Every hold in service takes 1/8 too long.
+
+The tests in `queue_faults_tests.blood` require that every fault is caught by a check of section 4.3 and that every check catches a fault. They also show why the relations are needed beside the oracle. The oracle alone catches eight of the eleven: the first six, the tenth and the eleventh. The other three are invisible to it, and each is caught by a relation: serving the lowest pid first by permuting, confusing two resources by the spare resource, and the inclusive horizon by the horizon relation.
+
+The harness itself was shown able to fail (verified). A last-in-first-out queue planted in the real resource failed 7 tests, and a grant at capacity plus one planted there failed 9. A mutant without a fault, added to the list of faults, failed with "QFault.None survived".
+
+Of the list at the head of this section, the tie, the grant at capacity plus one and the skipped release are covered. The skipped release exists only in the second queue, as the third unit that is never released, because in code that uses the library it does not compile: units are linear. The other three faults concern statistics, random streams and warm-up truncation, which belong to M4 and M5.
+
 ### 4.9 Compiler churn
 
 The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
@@ -256,7 +337,14 @@ The Blood version is pinned by the `toolchain` field of `workspace.blood`. The f
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
-Status on 30 December 2026: M0 is complete. Every open question in section 6 has a written answer, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces. M1 is built on the branch `m1-event-core` and meets its exit criterion: the kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded faults of 4.8 are caught. The branch is not merged. Milestones M2 to M5 have not been started.
+Status on 30 December 2026:
+
+- M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
+- M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
+- M2 is built on the branch `m2-process-layer` and meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. The branch also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package.
+- M3 to M5 have not been started.
+
+The library and the example have 139 tests between them.
 
 ## 6. Open questions
 
@@ -266,15 +354,20 @@ Answered by the spike on 30 December 2026, against Blood 0.0.28:
 - OPEN-2, on whether linear tokens are released when a `race` cancels the branch holding them: the question no longer arises, since the design has no `race`. A unit held in process state cannot be dropped, because the compiler rejects the transition (section 3.5).
 - OPEN-4, on what a suspended fiber costs: compiled code has no fibers. A thread-backed process reserves an 8 MiB stack, and at most 253 can exist at once on the test machine. A state-machine process costs its own state; five million existed at once in the prototype.
 - OPEN-5, on whether second-class closures constrain callbacks in the event-scheduling layer: yes. Only functions that capture nothing can be stored, and their type cannot declare failures, so the event list stores data and a driver loop dispatches (section 3.3).
-- OPEN-6, on whether a simulation library already exists: none in Blood's first-party catalog, which is all that `blood pkg search` covers. Blood has no central registry, so third-party packages cannot be searched this way. The first-party `verify` package has functions named `simulate`, but they run randomized test campaigns, not discrete-event models.
+- OPEN-6, on whether a simulation library already exists: none in Blood's first-party catalog, which is all that `blood pkg search` covers. Blood has no central registry, so third-party packages cannot be searched this way. The first-party `verify` package has functions named `simulate`, but they run randomized test campaigns, not discrete-event models. The standard library has `std.sim`, whose `std.sim.Env` controls a simulated clock, network and disk with faults drawn from a tape. It serves deterministic simulation testing of I/O code, not discrete-event models (documented).
 
 - OPEN-3, on whether integer-tick time is worth offering beside doubles: yes, by making the kernel generic over its time type. The two types order some models differently, SimPy shows the same difference between its floats and integers, and the generic event list was no slower (section 3.1).
 - OPEN-7, on whether random streams and the trace sink are services or fields of the simulation state: fields. A layer has to keep its state behind a shared mutex, which made a draw about nine times as slow (section 3.4).
-- OPEN-8, on how a run that stops at a horizon consumes processes still holding units: the process trait has a `close` function that the kernel calls on every process still alive, and the compiler makes it hand back any unit (section 3.5).
+- OPEN-8, on how a run that stops at a horizon consumes processes still holding units: the process trait has a `close` function that the kernel calls on every process when the model is finished, and the compiler makes it hand back any unit (section 3.5).
 - OPEN-9, on how much of the state-machine plumbing can be removed: all of it. `step` takes the state by value and returns the next one, the kernel does the swap, and the speed is unchanged (section 3.5).
 - OPEN-10, on how the differential tests reach SimPy: they read traces that the Python harness wrote beforehand and that are committed, on the native test engine (section 4.4).
 
-No question is open. New ones found while building are added here with the next free number.
+Open, found while building M2:
+
+- OPEN-11, on how processes get integer-tick time: the process layer runs on doubles because Blood has no generic traits (section 3.1). The candidates are a second trait for ticks, or waiting until Blood has generic traits.
+- OPEN-12, on how processes share typed model data: a value of the model's own type that every process can read would have to be named in the `Process` trait, which again needs generic traits. Numeric series cover inputs for now (section 3.5).
+
+The conditions under which `match move` copies the buffers of a process state (section 3.5) are also still being investigated. New questions found while building are added here with the next free number.
 
 ## 7. Risks
 

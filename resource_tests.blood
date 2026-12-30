@@ -190,3 +190,68 @@ test "a run that drains has no units to take back" {
     assert r.units_reclaimed == 0
     assert r.unfinished == 0
 }
+
+// A queue of 300 jobs at two servers, run and finished under a budget of no buffer copies:
+// the kernel may grow its lists, but must never copy one. (A copy per wake is what makes a
+// run quadratic; see `Sim.add_series`.)
+@budget(max_buffer_copies: 0)
+priv fn crowd_within_copy_budget() -> u64 {
+    let m = crowd(2, 300, 1.0)
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+// The VM engine counts buffer copies that compiled code does not make, so this runs natively.
+@tag("native-only")
+test "the kernel copies no buffer while it runs a queue" {
+    // 300 starts, 300 grants, 300 ends of service
+    assert crowd_within_copy_budget() == 900
+}
+
+// The resource invariants of spec 4.1, checked directly: a random queue is stopped at a
+// random time and its resource inspected, then run to the end and inspected again.
+@tag("slow")
+test "units in use never exceed capacity, nobody waits beside a free unit, and every unit comes back" {
+    verify.property(seed: 5401, trials: 1000) { mut t =>
+        let c = draw_case(mut t, 4)
+        let m = Model.new<Job>()
+        let res = m.sim.add_resource(c.capacity)
+        for i in 0..c.arrivals.len() {
+            let _ = m.spawn(Job.Coming { at: c.arrivals[i], res, service: c.services[i], split: false })
+        }
+        m.run_until(eighths(t.pick(520)))
+        let ok = m.sim.in_use(res) <= c.capacity
+        // Work is conserved: a queue means every unit is out.
+        if m.sim.queue_len(res) > 0 && m.sim.in_use(res) < c.capacity { ok = false }
+        m.run()
+        // Drained: all units are back and nobody waits.
+        if m.sim.in_use(res) != 0 || m.sim.queue_len(res) != 0 { ok = false }
+        let done: Result<Report, ModelError> = try Model.finish(move m)
+        match done {
+            .Ok(r) => ok && r.units_reclaimed == 0 && r.unfinished == 0,
+            .Err(_) => false
+        }
+    }
+}
+
+@tag("slow")
+test "finish takes back no more units than were out when the run stopped" {
+    verify.property(seed: 5402, trials: 1000) { mut t =>
+        let c = draw_case(mut t, 4)
+        let m = Model.new<Job>()
+        let res = m.sim.add_resource(c.capacity)
+        for i in 0..c.arrivals.len() {
+            let _ = m.spawn(Job.Coming { at: c.arrivals[i], res, service: c.services[i], split: false })
+        }
+        m.run_until(eighths(t.pick(520)))
+        let out = m.sim.in_use(res)
+        let done: Result<Report, ModelError> = try Model.finish(move m)
+        match done {
+            // A unit that was granted and not yet delivered is out but held by nobody.
+            .Ok(r) => r.units_reclaimed <= out,
+            .Err(_) => false
+        }
+    }
+}
