@@ -1,0 +1,7 @@
+# macOS
+.DS_Store
+
+# Python (SimPy differential-test harness)
+__pycache__/
+*.pyc
+.venv/
