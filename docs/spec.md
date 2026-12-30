@@ -175,7 +175,7 @@ Every executed event can be written to a trace sink as (time, priority, sequence
 Blood's test runner generates random inputs from a seed and shrinks failures to minimal cases (documented), so each of the following is stated once and exercised over generated models (random numbers of sources, resources, capacities, routings, and integer-valued durations). The library uses no tasks or fibers in its kernel, so these tests run on both of Blood's test engines, native and VM.
 
 - The clock never decreases, and no event executes before its scheduled time.
-- Executed events are sorted by (time, priority, sequence).
+- Each executed event is the first, by (time, priority, sequence), of the events pending when it executes. The executed events of a whole run are sorted by time but not by the full key: an urgent event scheduled for the current time runs after a normal event that has already run at that time.
 - Units in use never exceed capacity, and container levels stay within bounds.
 - Every seize is matched by exactly one release by the end of a run that drains.
 - Arrivals equal departures plus entities in the system, at every event.
@@ -239,7 +239,7 @@ Blood's `verify` package explores every reachable state of a finite model. It is
 
 A suite that cannot detect bugs proves nothing, so a fixed set of deliberate faults is maintained, and each must be caught: a tie broken by last-in-first-out order, a release skipped on cancellation, a grant issued at capacity plus one, a time-weighted integral using the wrong interval endpoint, a stream that shares state with another, and an off-by-one in the warm-up cut.
 
-The `verify` package has `breaks` and `assert_all_break` for checks of this kind. Their signatures have been read but they have not been used yet.
+The `verify` package has `breaks` and `assert_all_break` for checks of this kind, and M1 uses them (verified). The kernel's faults are switches on a test-only kernel, one line each: a last-in-first-out tie, priority ignored, a cancel that keeps the event, a cancel that drops a second event, a clock that step does not move, a delay counted from time zero, a stop ordered as a normal event, a peek that removes, and a trace that leaves out urgent events. Each is caught twice, once by comparing with the reference kernel and once by the invariants of 4.1 alone. A kernel with no fault switched on passes both, and adding it to the list of faults makes the tests fail, which is the check that the checks can fail.
 
 ### 4.9 Compiler churn
 
@@ -256,7 +256,7 @@ The Blood version is pinned by the `toolchain` field of `workspace.blood`. The f
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
-Status on 30 December 2026: M0 is complete. Every open question in section 6 has a written answer, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces. M1 is in progress on the branch `m1-event-core`. Milestones M2 to M5 have not been started.
+Status on 30 December 2026: M0 is complete. Every open question in section 6 has a written answer, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces. M1 is built on the branch `m1-event-core` and meets its exit criterion: the kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded faults of 4.8 are caught. The branch is not merged. Milestones M2 to M5 have not been started.
 
 ## 6. Open questions
 
