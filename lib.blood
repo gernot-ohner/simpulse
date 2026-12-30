@@ -1,9 +1,5 @@
+/// simpulse: a discrete-event simulation library.
+///
+/// The kernel is an event-scheduling core (`Calendar`), generic over its time type (`Time`).
+/// `Reference` is a deliberately naive second implementation that the tests compare it with.
 namespace simpulse
-
-pub fn greet() -> str {
-    "hello from simpulse\n"
-}
-
-test "greets" {
-    assert greet() == "hello from simpulse\n"
-}

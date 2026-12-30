@@ -1,0 +1,123 @@
+namespace simpulse
+
+// Executes every pending event and returns their targets in execution order.
+priv fn drain_targets(mut c: Calendar<f64>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    loop {
+        match c.step() {
+            .Event(e) => out.push(e.target),
+            .Stopped => {},
+            .Empty => { break }
+        }
+    }
+    out
+}
+
+test "a new calendar is empty and at time zero" {
+    let c = Calendar.new<f64>()
+    assert c.now == 0.0
+    assert c.len() == 0u64
+    assert c.step() == Step.Empty
+}
+
+test "events execute in time order, whatever order they were scheduled in" {
+    let c = Calendar.new<f64>()
+    c.schedule(5.0, .Normal, 50u64, 0u64)?
+    c.schedule(2.0, .Normal, 20u64, 0u64)?
+    c.schedule(9.0, .Normal, 90u64, 0u64)?
+    c.schedule(1.0, .Normal, 10u64, 0u64)?
+    assert drain_targets(mut c) == [10u64, 20u64, 50u64, 90u64]
+}
+
+test "step returns the event with its time, priority, target and tag" {
+    let c = Calendar.new<f64>()
+    let id = c.schedule(2.5, .Urgent, 7u64, 3u64)?
+    assert c.step() == Step.Event(Event { time: 2.5, priority: Priority.Urgent, seq: id.seq, target: 7u64, tag: 3u64 })
+}
+
+test "the clock moves to the time of each executed event" {
+    let c = Calendar.new<f64>()
+    c.schedule(2.0, .Normal, 1u64, 0u64)?
+    c.schedule(5.0, .Normal, 2u64, 0u64)?
+    c.step()
+    assert c.now == 2.0
+    c.step()
+    assert c.now == 5.0
+}
+
+test "a delay counts from the current time" {
+    let c = Calendar.new<f64>()
+    c.schedule(2.0, .Normal, 1u64, 0u64)?
+    c.step()
+    c.schedule(3.0, .Normal, 2u64, 0u64)?
+    c.step()
+    assert c.now == 5.0
+}
+
+test "at the same time, an urgent event goes before a normal one" {
+    let c = Calendar.new<f64>()
+    c.schedule(4.0, .Normal, 1u64, 0u64)?
+    c.schedule(4.0, .Urgent, 2u64, 0u64)?
+    assert drain_targets(mut c) == [2u64, 1u64]
+}
+
+test "an earlier normal event goes before a later urgent one" {
+    let c = Calendar.new<f64>()
+    c.schedule(5.0, .Urgent, 1u64, 0u64)?
+    c.schedule(4.0, .Normal, 2u64, 0u64)?
+    assert drain_targets(mut c) == [2u64, 1u64]
+}
+
+test "at the same time and priority, the event scheduled first goes first" {
+    let c = Calendar.new<f64>()
+    c.schedule(4.0, .Normal, 1u64, 0u64)?
+    c.schedule(4.0, .Normal, 2u64, 0u64)?
+    c.schedule(4.0, .Normal, 3u64, 0u64)?
+    assert drain_targets(mut c) == [1u64, 2u64, 3u64]
+}
+
+test "sequence numbers increase with each scheduled event" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(4.0, .Normal, 1u64, 0u64)?
+    let b = c.schedule(1.0, .Normal, 2u64, 0u64)?
+    assert a.seq < b.seq
+}
+
+test "a negative delay is refused and schedules nothing" {
+    let c = Calendar.new<f64>()
+    let r: Option<EventId> = try c.schedule(-1.0, .Normal, 1u64, 0u64)
+    assert r == .None
+    assert c.len() == 0u64
+}
+
+test "len counts the events still pending" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    assert c.len() == 2u64
+    c.step()
+    assert c.len() == 1u64
+}
+
+test "peek shows the next event without executing it" {
+    let c = Calendar.new<f64>()
+    c.schedule(3.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    match c.peek() {
+        .Some(e) => { assert e.target == 2u64 && e.time == 2.0 }
+        .None => { assert false }
+    }
+    assert c.now == 0.0
+    assert c.len() == 2u64
+}
+
+test "the calendar works in integer ticks" {
+    let c = Calendar.new<i64>()
+    c.schedule(30, .Normal, 1u64, 0u64)?
+    c.schedule(10, .Normal, 2u64, 0u64)?
+    match c.step() {
+        .Event(e) => { assert e.target == 2u64 && e.time == 10 }
+        _ => { assert false }
+    }
+    assert c.now == 10
+}

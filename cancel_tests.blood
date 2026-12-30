@@ -1,0 +1,93 @@
+namespace simpulse
+
+priv fn remaining_targets(mut c: Calendar<f64>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    loop {
+        match c.step() {
+            .Event(e) => out.push(e.target),
+            .Stopped => {},
+            .Empty => { break }
+        }
+    }
+    out
+}
+
+test "a cancelled event does not execute" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    let b = c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.schedule(3.0, .Normal, 3u64, 0u64)?
+    c.cancel(b)
+    assert remaining_targets(mut c) == [1u64, 3u64]
+}
+
+test "cancel reports whether it cancelled anything" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    assert c.cancel(a)
+    assert !c.cancel(a)
+}
+
+test "cancelling an event that has executed does nothing" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.step()
+    assert !c.cancel(a)
+    assert c.len() == 1u64
+    assert remaining_targets(mut c) == [2u64]
+}
+
+test "an old id does not cancel a newer event" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.step()
+    c.schedule(1.0, .Normal, 2u64, 0u64)?
+    assert !c.cancel(a)
+    assert remaining_targets(mut c) == [2u64]
+}
+
+test "the id of a cancelled event does not cancel a newer event" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.cancel(a)
+    c.schedule(1.0, .Normal, 2u64, 0u64)?
+    assert !c.cancel(a)
+    assert remaining_targets(mut c) == [2u64]
+}
+
+test "len does not count cancelled events" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.cancel(a)
+    assert c.len() == 1u64
+}
+
+test "peek skips cancelled events" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.cancel(a)
+    match c.peek() {
+        .Some(e) => { assert e.target == 2u64 }
+        .None => { assert false }
+    }
+}
+
+test "cancelling the only event leaves nothing to execute and the clock where it was" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(7.0, .Normal, 1u64, 0u64)?
+    c.cancel(a)
+    assert c.step() == Step.Empty
+    assert c.now == 0.0
+}
+
+test "a cancelled event does not move the clock when it is passed over" {
+    let c = Calendar.new<f64>()
+    let a = c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(5.0, .Normal, 2u64, 0u64)?
+    c.cancel(a)
+    c.step()
+    assert c.now == 5.0
+}

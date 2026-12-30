@@ -1,0 +1,165 @@
+namespace simpulse
+
+priv fn is_event_for(s: Step<f64>, target: u64) -> bool {
+    match s {
+        .Event(e) => e.target == target,
+        _ => false
+    }
+}
+
+test "step reports a stop when it reaches one, with the clock at the stop time" {
+    let c = Calendar.new<f64>()
+    c.stop_at(4.0)?
+    assert c.step() == Step.Stopped
+    assert c.now == 4.0
+}
+
+test "a stop comes before the normal events of the same time" {
+    let c = Calendar.new<f64>()
+    c.schedule(5.0, .Normal, 1u64, 0u64)?
+    c.stop_at(5.0)?
+    assert c.step() == Step.Stopped
+    assert is_event_for(c.step(), 1u64)
+}
+
+test "a stop comes after the urgent events already scheduled for its time" {
+    let c = Calendar.new<f64>()
+    c.schedule(5.0, .Urgent, 1u64, 0u64)?
+    c.stop_at(5.0)?
+    assert is_event_for(c.step(), 1u64)
+    assert c.step() == Step.Stopped
+}
+
+test "a stop comes before urgent events scheduled after it for the same time" {
+    let c = Calendar.new<f64>()
+    c.stop_at(5.0)?
+    c.schedule(5.0, .Urgent, 1u64, 0u64)?
+    assert c.step() == Step.Stopped
+    assert is_event_for(c.step(), 1u64)
+}
+
+test "a stop in the past is refused" {
+    let c = Calendar.new<f64>()
+    c.schedule(3.0, .Normal, 1u64, 0u64)?
+    c.step()
+    let r: Option<EventId> = try c.stop_at(2.0)
+    assert r == .None
+}
+
+test "a stop at the current time is allowed" {
+    let c = Calendar.new<f64>()
+    c.schedule(3.0, .Normal, 1u64, 0u64)?
+    c.step()
+    c.stop_at(3.0)?
+    assert c.step() == Step.Stopped
+    assert c.now == 3.0
+}
+
+test "a cancelled stop does not stop anything" {
+    let c = Calendar.new<f64>()
+    let stop = c.stop_at(2.0)?
+    c.schedule(5.0, .Normal, 1u64, 0u64)?
+    assert c.cancel(stop)
+    assert is_event_for(c.step(), 1u64)
+}
+
+test "run_until executes the events before the time and leaves the rest" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.schedule(5.0, .Normal, 3u64, 0u64)?
+    c.schedule(7.0, .Normal, 4u64, 0u64)?
+    assert c.run_until(5.0)? == 2u64
+    assert c.now == 5.0
+    assert c.len() == 2u64
+}
+
+test "run_until moves the clock to the time even when nothing happens before it" {
+    let c = Calendar.new<f64>()
+    c.schedule(9.0, .Normal, 1u64, 0u64)?
+    assert c.run_until(4.0)? == 0u64
+    assert c.now == 4.0
+}
+
+test "a run can continue after run_until" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(5.0, .Normal, 2u64, 0u64)?
+    c.schedule(7.0, .Normal, 3u64, 0u64)?
+    c.run_until(5.0)?
+    assert c.run_until(10.0)? == 2u64
+    assert c.now == 10.0
+    assert c.len() == 0u64
+}
+
+test "run_until refuses a time in the past" {
+    let c = Calendar.new<f64>()
+    c.run_until(5.0)?
+    let r: Option<u64> = try c.run_until(4.0)
+    assert r == .None
+    assert c.now == 5.0
+}
+
+test "run_until_event stops right after the event executes" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    let wanted = c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.schedule(2.0, .Normal, 3u64, 0u64)?
+    assert c.run_until_event(wanted)
+    assert c.now == 2.0
+    assert c.len() == 1u64
+}
+
+test "run_until_event reports that the event never came" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    let wanted = c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.cancel(wanted)
+    assert !c.run_until_event(wanted)
+    assert c.len() == 0u64
+}
+
+test "run executes everything pending and says how many events that was" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(2.0, .Normal, 2u64, 0u64)?
+    c.schedule(3.0, .Normal, 3u64, 0u64)?
+    assert c.run() == 3u64
+    assert c.now == 3.0
+    assert c.step() == Step.Empty
+}
+
+test "run ends at a stop" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.stop_at(2.0)?
+    c.schedule(3.0, .Normal, 2u64, 0u64)?
+    assert c.run() == 1u64
+    assert c.now == 2.0
+    assert c.len() == 1u64
+}
+
+test "len does not count a stop" {
+    let c = Calendar.new<f64>()
+    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.stop_at(2.0)?
+    assert c.len() == 1u64
+}
+
+test "peek does not look past a stop" {
+    let c = Calendar.new<f64>()
+    c.stop_at(2.0)?
+    c.schedule(3.0, .Normal, 1u64, 0u64)?
+    assert c.peek() == .None
+}
+
+test "run_until that ends at an earlier stop leaves no stop of its own behind" {
+    let c = Calendar.new<f64>()
+    c.stop_at(2.0)?
+    c.schedule(3.0, .Normal, 1u64, 0u64)?
+    c.schedule(8.0, .Normal, 2u64, 0u64)?
+    assert c.run_until(5.0)? == 0u64
+    assert c.now == 2.0
+    // Nothing is left to stop this run before it has executed both events.
+    assert c.run() == 2u64
+}

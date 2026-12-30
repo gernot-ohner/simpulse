@@ -1,0 +1,68 @@
+namespace simpulse
+
+/// One line of the trace: an executed event, or something a higher layer did at that event.
+@derive(Copy, Eq, Show)
+pub struct Record<T: Time + std.Copy + std.Storable> {
+    time: T,
+    priority: Priority,
+    seq: u64,
+    /// What happened. The kernel writes the event's tag here.
+    kind: u64,
+    /// The process concerned. The kernel writes the event's target here.
+    process: u64,
+    /// The resource concerned, if any.
+    resource: Option<u64>,
+    detail: u64,
+}
+
+/// The trace sink: a list of records that is off until `start` is called, so that a run
+/// which does not want a trace pays one comparison per event.
+pub struct Trace<T: Time + std.Copy + std.Storable> {
+    priv on: bool,
+    priv records: Vec<Record<T>>,
+}
+
+pub fn Trace.new<T: Time + std.Copy + std.Storable>() -> Trace<T> {
+    Trace { on: false, records: Vec.new() }
+}
+
+/// Starts recording.
+pub fn Trace.start<T: Time + std.Copy + std.Storable>(mut tr: Trace<T>) { tr.on = true }
+
+/// Stops recording. Records already taken are kept.
+pub fn Trace.stop<T: Time + std.Copy + std.Storable>(mut tr: Trace<T>) { tr.on = false }
+
+/// Adds a record if the trace is recording.
+pub fn Trace.record<T: Time + std.Copy + std.Storable>(mut tr: Trace<T>, r: Record<T>) {
+    if tr.on { tr.records.push(r) }
+}
+
+/// The number of records taken.
+pub fn Trace.len<T: Time + std.Copy + std.Storable>(tr: Trace<T>) -> u64 { tr.records.len() }
+
+/// The canonical text: one line per record, seven fields separated by single spaces.
+///
+///     time priority sequence kind process resource detail
+///
+/// The time is written by `Time.canon`, the priority as `U` or `N`, and a missing resource
+/// as `-`. Two runs are the same run exactly when their texts are equal.
+pub fn Trace.text<T: Time + std.Copy + std.Storable>(tr: Trace<T>) -> str {
+    let out = ""
+    for r in tr.records {
+        let time = Time.canon<T>(r.time)
+        let priority = match r.priority {
+            .Urgent => "U",
+            .Normal => "N"
+        }
+        let seq = r.seq
+        let kind = r.kind
+        let process = r.process
+        let resource = match r.resource {
+            .Some(id) => "$id",
+            .None => "-"
+        }
+        let detail = r.detail
+        out.push("$time $priority $seq $kind $process $resource $detail\n")
+    }
+    out
+}
