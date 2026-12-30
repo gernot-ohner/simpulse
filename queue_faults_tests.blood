@@ -1,0 +1,99 @@
+namespace simpulse
+
+// Spec 4.8 for the queue: a check that cannot fail proves nothing. `QMutant` is a second
+// queue with one deliberate fault switched on. Every fault has to be caught by a check, and
+// every check has to catch a fault.
+
+priv fn all_queue_faults() -> Vec<QFault> {
+    [QFault.LifoQueue, QFault.ExtraUnit, QFault.LosesUnit, QFault.IgnoresService, QFault.GrantDelay, QFault.LateOpening, QFault.ServesLowestId, QFault.ConfusesResources, QFault.StopInclusive, QFault.FourthUnitWraps, QFault.HoldOverhead]
+}
+
+// A case with the variations that the relations use: another order of creation, a spare
+// resource, split services.
+priv fn draw_varied_case(mut t: std.Tape) -> Case {
+    let c = draw_case(mut t, 4)
+    if t.pick(2) == 0 { c.order = draw_order(mut t, c.arrivals.len()) }
+    if t.pick(2) == 0 { c.spare = .Some(1 + t.pick(6)) }
+    c.split = t.pick(2) == 0
+    c
+}
+
+// Whether the queue passes check `k` on `trials` cases.
+priv fn passes(k: u64, fault: QFault, trials: u64) -> bool {
+    let proof = verify.check(seed: 5300 + k, trials: trials) { mut t => holds<QMutant>(k, QMutant { fault }, mut t) }
+    if proof is .Violated { .. } { return false }
+    true
+}
+
+@tag("slow")
+test "the second queue without a fault agrees with the simulator on every case" {
+    verify.property(seed: 5301, trials: 2000) { mut t =>
+        let c = draw_varied_case(mut t)
+        let until: Option<f64> = if t.pick(2) == 0 { .Some(eighths(t.pick(520))) } else { .None }
+        same_served(Queue.serve<QMutant>(QMutant { fault: .None }, c, until), simulate(c, until))
+    }
+}
+
+@tag("slow")
+test "the second queue without a fault passes every check" {
+    for k in 0..CHECKS {
+        verify.property(seed: 5310 + k, trials: 500) { mut t => holds<QMutant>(k, QMutant { fault: .None }, mut t) }
+    }
+}
+
+@tag("slow")
+test "every seeded queue fault is caught by a check" {
+    let verdicts: Vec<verify.BreakVerdict> = []
+    for fault in all_queue_faults() {
+        let proof = verify.check(seed: 5320, trials: 300) { mut t =>
+            let ok = true
+            for k in 0..CHECKS {
+                if !holds<QMutant>(k, QMutant { fault }, mut t) { ok = false }
+            }
+            ok
+        }
+        verdicts.push(verify.breaks("$fault", proof, .{}))
+    }
+    verify.assert_all_break(verdicts)
+}
+
+@tag("slow")
+test "every check catches a seeded queue fault" {
+    let toothless = ""
+    for k in 0..CHECKS {
+        let caught = false
+        for fault in all_queue_faults() {
+            if !passes(k, fault, 300) { caught = true }
+        }
+        let name = check_name(k)
+        if !caught { toothless.push("$name; ") }
+    }
+    assert toothless == ""
+}
+
+@tag("slow")
+test "the oracle catches every fault that shows in a plain run" {
+    let missed = ""
+    // The other four need what the oracle's cases do not have: another order of creation,
+    // a spare resource, a split service, a run that stops early.
+    let plain: Vec<QFault> = [QFault.LifoQueue, QFault.ExtraUnit, QFault.LosesUnit, QFault.IgnoresService, QFault.GrantDelay, QFault.LateOpening, QFault.FourthUnitWraps]
+    for fault in plain {
+        if passes(0, fault, 1000) { missed.push("$fault; ") }
+    }
+    assert missed == ""
+}
+
+test "serving the lowest pid first is invisible to the oracle and caught by permuting" {
+    assert passes(0, QFault.ServesLowestId, 1000)
+    assert !passes(5, QFault.ServesLowestId, 1000)
+}
+
+test "confusing two resources is invisible to the oracle and caught by adding a spare" {
+    assert passes(0, QFault.ConfusesResources, 1000)
+    assert !passes(6, QFault.ConfusesResources, 1000)
+}
+
+test "a stop that includes its own time is invisible to the oracle and caught by the prefix relation" {
+    assert passes(0, QFault.StopInclusive, 1000)
+    assert !passes(7, QFault.StopInclusive, 1000)
+}

@@ -1,0 +1,238 @@
+namespace simpulse
+
+// The checks on a queue: the exact oracle of spec 4.2 and the metamorphic relations of
+// spec 4.3. Each takes a queue and a tape to draw a case from, and says whether the queue
+// passed. The tests below apply them to the simulator; queue_faults_tests.blood applies
+// them to mutants to show that each can fail.
+
+priv const NEVER: f64 = 1000000000000000.0
+
+// A time for comparisons, where "not yet" counts as never.
+priv fn or_never(x: f64) -> f64 { if x < 0.0 { NEVER } else { x } }
+
+// Waiting times are exactly those of the Kiefer-Wolfowitz recursion.
+priv fn meets_oracle<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    same(Queue.serve<Q>(q, c, .None).waits, kiefer_wolfowitz(c.capacity, c.arrivals, c.services))
+}
+
+// Every customer departs at arrival + wait + service.
+priv fn departs_on_time<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let s = Queue.serve<Q>(q, c, .None)
+    for i in 0..c.arrivals.len() {
+        if s.waits[i] < 0.0 { return false }
+        if s.departs[i] != c.arrivals[i] + s.waits[i] + c.services[i] { return false }
+    }
+    true
+}
+
+// Scaling every duration by a power of two scales every wait and departure by it.
+priv fn scales<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let factors: Vec<f64> = [0.5, 2.0, 4.0]
+    let k = factors[t.pick(3)]
+    let d = c.clone()
+    for i in 0..c.arrivals.len() {
+        d.arrivals[i] = c.arrivals[i] * k
+        d.services[i] = c.services[i] * k
+    }
+    let a = Queue.serve<Q>(q, c, .None)
+    let b = Queue.serve<Q>(q, d, .None)
+    for i in 0..c.arrivals.len() {
+        if b.waits[i] != a.waits[i] * k { return false }
+        if b.departs[i] != a.departs[i] * k { return false }
+    }
+    true
+}
+
+// Shifting every arrival by a constant leaves the waits alone and shifts the departures.
+priv fn shifts<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let k = eighths(1 + t.pick(40))
+    let d = c.clone()
+    for i in 0..c.arrivals.len() {
+        d.arrivals[i] = c.arrivals[i] + k
+    }
+    let a = Queue.serve<Q>(q, c, .None)
+    let b = Queue.serve<Q>(q, d, .None)
+    for i in 0..c.arrivals.len() {
+        if b.waits[i] != a.waits[i] { return false }
+        if b.departs[i] != a.departs[i] + k { return false }
+    }
+    true
+}
+
+// Holding a service in two parts changes nothing.
+priv fn splits<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let d = c.clone()
+    d.split = true
+    same_served(Queue.serve<Q>(q, c, .None), Queue.serve<Q>(q, d, .None))
+}
+
+// Creating the customers in another order changes nothing, as long as no two arrive
+// together (the order of creation is what breaks such ties).
+priv fn permutes<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_gapped_case(mut t, 4, 1)
+    let d = c.clone()
+    d.order = draw_order(mut t, c.arrivals.len())
+    same_served(Queue.serve<Q>(q, c, .None), Queue.serve<Q>(q, d, .None))
+}
+
+// A resource and a process that nobody uses change nothing.
+priv fn ignores_spare<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let d = c.clone()
+    d.spare = .Some(1 + t.pick(6))
+    same_served(Queue.serve<Q>(q, c, .None), Queue.serve<Q>(q, d, .None))
+}
+
+// A run up to a time is exactly the part of the full run before that time.
+priv fn prefixes<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let end = eighths(t.pick(520))
+    let full = Queue.serve<Q>(q, c, .None)
+    let part = Queue.serve<Q>(q, c, .Some(end))
+    for i in 0..c.arrivals.len() {
+        let started = full.waits[i] >= 0.0 && c.arrivals[i] + full.waits[i] < end
+        let departed = full.departs[i] >= 0.0 && full.departs[i] < end
+        if part.waits[i] != (if started { full.waits[i] } else { -1.0 }) { return false }
+        if part.departs[i] != (if departed { full.departs[i] } else { -1.0 }) { return false }
+    }
+    true
+}
+
+// With one more server, nobody waits longer.
+priv fn more_servers_help<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let d = c.clone()
+    d.capacity = c.capacity + 1
+    let a = Queue.serve<Q>(q, c, .None)
+    let b = Queue.serve<Q>(q, d, .None)
+    for i in 0..c.arrivals.len() {
+        if or_never(b.waits[i]) > or_never(a.waits[i]) { return false }
+    }
+    true
+}
+
+// When one service takes longer, nobody departs earlier.
+priv fn longer_service_delays<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let c = draw_case(mut t, 4)
+    let d = c.clone()
+    let j = t.pick(c.arrivals.len())
+    d.services[j] = c.services[j] + eighths(1 + t.pick(16))
+    let a = Queue.serve<Q>(q, c, .None)
+    let b = Queue.serve<Q>(q, d, .None)
+    for i in 0..c.arrivals.len() {
+        if or_never(b.departs[i]) < or_never(a.departs[i]) { return false }
+    }
+    true
+}
+
+// Evenly spaced arrivals with equal services that the servers can keep up with: nobody waits.
+priv fn steady_flow_never_waits<Q: Queue>(q: Q, mut t: std.Tape) -> bool {
+    let capacity = 1 + t.pick(4)
+    let gap = 1 + t.pick(8)
+    let service = eighths(t.pick(capacity * gap + 1))
+    let n = 1 + t.pick(40)
+    let arrivals: Vec<f64> = []
+    let services: Vec<f64> = []
+    for i in 0..n {
+        arrivals.push(eighths(i * gap))
+        services.push(service)
+    }
+    let c = Case { capacity, arrivals, services, order: identity(n), spare: .None, split: false }
+    let s = Queue.serve<Q>(q, c, .None)
+    for i in 0..n {
+        if s.waits[i] != 0.0 { return false }
+    }
+    true
+}
+
+priv const CHECKS: u64 = 11
+
+priv fn check_name(k: u64) -> str {
+    let names: Vec<str> = ["oracle", "departs on time", "scale", "shift", "split", "permute", "spare", "prefix", "more servers", "longer service", "steady flow"]
+    names[k].clone()
+}
+
+// Applies check number `k`.
+priv fn holds<Q: Queue + std.Copy>(k: u64, q: Q, mut t: std.Tape) -> bool {
+    match k {
+        0 => meets_oracle<Q>(q, mut t),
+        1 => departs_on_time<Q>(q, mut t),
+        2 => scales<Q>(q, mut t),
+        3 => shifts<Q>(q, mut t),
+        4 => splits<Q>(q, mut t),
+        5 => permutes<Q>(q, mut t),
+        6 => ignores_spare<Q>(q, mut t),
+        7 => prefixes<Q>(q, mut t),
+        8 => more_servers_help<Q>(q, mut t),
+        9 => longer_service_delays<Q>(q, mut t),
+        _ => steady_flow_never_waits<Q>(q, mut t)
+    }
+}
+
+@tag("slow")
+test "a queue has exactly the waiting times of the Kiefer-Wolfowitz recursion" {
+    verify.property(seed: 5201, trials: 2000) { mut t => meets_oracle<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "every customer departs at arrival plus wait plus service" {
+    verify.property(seed: 5202, trials: 1000) { mut t => departs_on_time<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "scaling every duration by a power of two scales every wait and departure" {
+    verify.property(seed: 5203, trials: 1000) { mut t => scales<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "shifting every arrival shifts the departures and leaves the waits alone" {
+    verify.property(seed: 5204, trials: 1000) { mut t => shifts<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "holding a service in two parts changes nothing" {
+    verify.property(seed: 5205, trials: 1000) { mut t => splits<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "creating the customers in another order changes nothing" {
+    verify.property(seed: 5206, trials: 1000) { mut t => permutes<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "an unused resource and an idle process change nothing" {
+    verify.property(seed: 5207, trials: 1000) { mut t => ignores_spare<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "a run up to a time is exactly the part of the full run before that time" {
+    verify.property(seed: 5208, trials: 1000) { mut t => prefixes<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "with one more server nobody waits longer" {
+    verify.property(seed: 5209, trials: 1000) { mut t => more_servers_help<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "when one service takes longer nobody departs earlier" {
+    verify.property(seed: 5210, trials: 1000) { mut t => longer_service_delays<Simulator>(Simulator {}, mut t) }
+}
+
+@tag("slow")
+test "a steady flow that the servers can keep up with never waits" {
+    verify.property(seed: 5211, trials: 1000) { mut t => steady_flow_never_waits<Simulator>(Simulator {}, mut t) }
+}
+
+// The tests above are tagged "slow": they are too long for the VM engine's step budget. This
+// one is short enough for it, so every check also runs there.
+test "the simulator passes every check on a few cases" {
+    for k in 0..CHECKS {
+        verify.property(seed: 5220 + k, trials: 15) { mut t => holds<Simulator>(k, Simulator {}, mut t) }
+    }
+}
