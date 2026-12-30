@@ -7,13 +7,23 @@ pub enum Wake {
     Start,
     /// A hold it asked for is over.
     Held,
+    /// A unit it requested is ready: `sim.collect()` hands it over.
+    Granted { resource: ResourceId },
 }
 
-/// A mistake in a model, found while it ran. The run that finds one ends with it.
+/// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
+/// ends the run, and comes out of `Model.finish`.
 @derive(Copy, Eq, Show)
 pub enum ModelError {
     /// Process `pid` asked to hold for a negative or non-finite time.
     BadDelay { pid: u64 },
+    /// Process `pid` was granted a unit of `resource` and did not collect it. The unit went
+    /// back to the resource.
+    UncollectedGrant { pid: u64, resource: u64 },
+    /// `Sim.add_resource` was asked for a resource with no units.
+    BadCapacity,
+    /// `Model.run_until` was given a time earlier than the clock.
+    RunIntoPast,
 }
 
 /// A number a model noted with `Sim.observe`, and when.
@@ -27,24 +37,33 @@ pub struct Observation {
 // What an event of the process layer means, stored in the event's tag.
 priv const KIND_START: u64 = 1
 priv const KIND_HELD: u64 = 2
+// A grant's tag also carries the resource: KIND_GRANTED + 4 * index.
+priv const KIND_GRANTED: u64 = 3
 
-/// The simulation state a process works with: the clock, the event list and the trace.
-/// A process receives it as a `mut` parameter each time it is woken.
-pub struct Sim {
+/// The simulation state a process works with: the clock, the event list, the resources and
+/// the trace. A process receives it as a `mut` parameter each time it is woken.
+pub linear struct Sim {
     /// Records each wake once it has been started with `trace.start()`.
     trace: Trace<f64>,
     /// What the model has noted with `observe`, in order.
     observations: Vec<Observation>,
     priv cal: Calendar<f64>,
     priv spawned: u64,
-    // waiting[pid] says whether process `pid` has a wake coming.
-    priv waiting: Vec<bool>,
+    // waiting[pid] is the number of wakes process `pid` has coming: holds, grants, and
+    // requests still in a queue.
+    priv waiting: Vec<u64>,
     priv error: Option<ModelError>,
     priv executed: u64,
+    priv resources: Vec<Resource>,
+    // The unit of the grant being delivered, until the process collects it.
+    priv in_transit: Option<Unit>,
+    // Set by `Model.finish`: units released from then on wake nobody and are counted.
+    priv closing: bool,
+    priv reclaimed: u64,
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0, resources: [], in_transit: .None, closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.
@@ -58,7 +77,7 @@ pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) {
         fault(mut sim, .BadDelay { pid })
         return
     }
-    sim.waiting[pid] = true
+    sim.waiting[pid] += 1
 }
 
 /// Creates a process from inside a running one. The new process goes into `born`, the list
@@ -78,13 +97,63 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.waiting.push(true)
-    // A zero delay is always valid, so this cannot fail.
-    let _: Option<EventId> = try sim.cal.schedule(0.0, .Urgent, pid, KIND_START)
+    sim.waiting.push(1)
+    sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
 }
 
 // Records a model error. The first one is kept.
 priv fn fault(mut sim: Sim, e: ModelError) {
     if sim.error is .None { sim.error = .Some(e) }
+}
+
+/// Adds a resource with `capacity` identical units. A resource without units is a model
+/// error.
+pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
+    if capacity == 0 { fault(mut sim, .BadCapacity) }
+    sim.resources.push(Resource { capacity, in_use: 0, queue: std.VecDeque.new() })
+    ResourceId { index: sim.resources.len() - 1 }
+}
+
+/// Asks for one unit of `r` for process `pid`. The process is woken with `Wake.Granted`
+/// when its turn comes, and collects the unit then. The grant is a normal event at the
+/// time a unit becomes free, so it never arrives within the step that asked for it.
+pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) {
+    sim.resources[r.index].queue.push_back(pid)
+    sim.waiting[pid] += 1
+    grant_waiting(mut sim, r.index)
+}
+
+/// Hands over the unit that the current wake granted. `.None` if this wake granted none or
+/// the unit has been collected already.
+pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
+    std.Option.take(mut sim.in_transit)
+}
+
+/// Gives a unit back. The next process waiting for its resource is granted it.
+pub fn Sim.release(mut sim: Sim, move u: Unit) {
+    let Unit { resource } = move u
+    sim.resources[resource].in_use -= 1
+    if sim.closing {
+        sim.reclaimed += 1
+        return
+    }
+    grant_waiting(mut sim, resource)
+}
+
+/// The number of units of `r` that are out.
+pub fn Sim.in_use(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].in_use }
+
+/// The number of processes waiting for a unit of `r`.
+pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].queue.len() }
+
+// Grants units of resource `index` to the processes at the head of its queue, for as long
+// as it has both.
+priv fn grant_waiting(mut sim: Sim, index: u64) {
+    loop {
+        if sim.resources[index].in_use >= sim.resources[index].capacity { break }
+        let .Some(pid) = sim.resources[index].queue.pop_front() else { break }
+        sim.resources[index].in_use += 1
+        let _ = sim.cal.schedule_now(.Normal, pid, KIND_GRANTED + 4 * index)
+    }
 }

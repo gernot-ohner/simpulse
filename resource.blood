@@ -1,0 +1,19 @@
+namespace simpulse
+
+/// Names a resource of a model.
+@derive(Copy, Eq, Show)
+pub struct ResourceId { index: u64 }
+
+/// One unit of a resource, held by a process. It is linear: the only ways to be rid of it
+/// are to keep it in the process's state or to hand it to `Sim.release`, so a process cannot
+/// drop a unit by accident.
+pub linear struct Unit { priv resource: u64 }
+
+// A resource: `capacity` identical units and a first-in-first-out queue of the processes
+// waiting for one. `in_use` counts units granted and not yet released, including a unit
+// whose grant is on the event list and has not reached its process.
+priv struct Resource {
+    capacity: u64,
+    in_use: u64,
+    queue: std.VecDeque<u64>,
+}

@@ -111,6 +111,11 @@ pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, 
     c.insert(time, priority, target, tag, false)
 }
 
+/// Schedules an event at the current time. Unlike `schedule` it cannot fail.
+pub fn Calendar.schedule_now<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, priority: Priority, target: u64, tag: u64) -> EventId {
+    c.insert(c.now, priority, target, tag, false)
+}
+
 /// Sets a stop at `time`: when `step` reaches it, it returns `Step.Stopped` and executes
 /// nothing. A stop is urgent, so it comes before the normal events of its time, and among
 /// urgent events it keeps its place in the order of scheduling. This is how SimPy ends

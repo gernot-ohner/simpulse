@@ -121,3 +121,20 @@ test "the calendar works in integer ticks" {
     }
     assert c.now == 10
 }
+
+test "schedule_now adds an event at the current time, after its equals" {
+    let c = Calendar.new<f64>()
+    c.schedule(4.0, .Normal, 1, 0)?
+    c.schedule(4.0, .Normal, 2, 0)?
+    assert c.step() == Step.Event(Event { time: 4.0, priority: .Normal, seq: 0, target: 1, tag: 0 })
+    c.schedule_now(.Normal, 3, 0)
+    assert drain_targets(mut c) == [2, 3]
+    assert c.now == 4.0
+}
+
+test "schedule_now with urgent priority goes before the normal events of the time" {
+    let c = Calendar.new<f64>()
+    c.schedule(0.0, .Normal, 1, 0)?
+    c.schedule_now(.Urgent, 2, 0)
+    assert drain_targets(mut c) == [2, 1]
+}
