@@ -1,0 +1,50 @@
+namespace simpulse
+
+/// What the kernel needs from a time type. `f64` and `i64` (a count of ticks) implement it.
+pub trait Time {
+    /// The time at which every simulation starts.
+    fn zero() -> Self;
+    /// The time `delay` after `now`, or `.None` if `delay` is negative or not finite, or if
+    /// the result cannot be represented.
+    fn after(now: Self, delay: Self) -> Option<Self>;
+    /// Whether `a` is strictly earlier than `b`.
+    fn before(a: Self, b: Self) -> bool;
+    /// The canonical text of a time, as the trace writes it.
+    fn canon(a: Self) -> str;
+}
+
+impl Time for f64 {
+    fn zero() -> f64 { 0.0 }
+
+    fn after(now: f64, delay: f64) -> Option<f64> {
+        // A NaN delay fails the first comparison.
+        if !(delay >= 0.0) { return .None }
+        let t = now + delay
+        if std.f64.is_finite(t) { .Some(t) } else { .None }
+    }
+
+    fn before(a: f64, b: f64) -> bool { a < b }
+
+    /// The sixteen hex digits of the IEEE 754 bits, so that equal text means equal doubles.
+    fn canon(a: f64) -> str {
+        let bits = std.f64.to_bits(a)
+        let bytes = Vec.new<u8>()
+        for i in 0..8u64 {
+            bytes.push(((bits >> (56u64 - 8u64 * i)) & 255u64).to_u8())
+        }
+        std.enc.hex_str(bytes)
+    }
+}
+
+impl Time for i64 {
+    fn zero() -> i64 { 0 }
+
+    fn after(now: i64, delay: i64) -> Option<i64> {
+        if delay < 0 { return .None }
+        try std.i64.checked_add(now, delay)
+    }
+
+    fn before(a: i64, b: i64) -> bool { a < b }
+
+    fn canon(a: i64) -> str { "$a" }
+}

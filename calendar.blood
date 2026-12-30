@@ -1,0 +1,230 @@
+namespace simpulse
+
+/// The kernel's tie-break between events at the same time. Model code does not choose it:
+/// starting a process, delivering an interrupt and stopping a run are urgent, and everything
+/// else is normal.
+@derive(Copy, Eq, Show)
+pub enum Priority { Urgent, Normal }
+
+priv fn Priority.rank(p: Priority) -> u8 {
+    match p {
+        .Urgent => 0u8,
+        .Normal => 1u8
+    }
+}
+
+/// An executed event: plain data that a driver loop dispatches on.
+@derive(Copy, Eq, Show)
+pub struct Event<T: Time + std.Copy + std.Storable> {
+    time: T,
+    priority: Priority,
+    /// Its position in the order of scheduling, counted from zero.
+    seq: u64,
+    /// The thing to wake.
+    target: u64,
+    /// Why it is woken.
+    tag: u64,
+}
+
+/// Names a scheduled event, for `cancel`.
+@derive(Copy, Eq, Show)
+pub struct EventId {
+    seq: u64,
+    priv slot: u64,
+    priv stop: bool,
+}
+
+/// The delay passed to `schedule` was negative or not finite, or led past the end of time.
+@derive(Copy, Eq, Show)
+pub struct BadDelay {}
+
+/// The time passed to `stop_at` or `run_until` is earlier than the current time.
+@derive(Copy, Eq, Show)
+pub struct InPast {}
+
+/// What one call of `step` did.
+@derive(Copy, Eq, Show)
+pub enum Step<T: Time + std.Copy + std.Storable> {
+    /// It executed this event.
+    Event(Event<T>),
+    /// It reached a stop set with `stop_at`, and the clock is at the stop's time.
+    Stopped,
+    /// Nothing is pending.
+    Empty,
+}
+
+// An entry of the heap. `slot` says where the calendar records whether the event is still
+// pending; see `Calendar.slots`.
+@derive(Copy)
+priv struct Entry<T: Time + std.Copy + std.Storable> {
+    event: Event<T>,
+    slot: u64,
+    // A stop is an entry like any other, so that it takes its place in the order of events.
+    stop: bool,
+}
+
+// Reversed, because std.BinaryHeap pops its greatest entry: the event that is earlier in
+// (time, priority, sequence) order compares as greater.
+impl<T: Time + std.Copy + std.Storable> std.Ord for Entry<T> {
+    fn cmp(x: Entry<T>, y: Entry<T>) -> std.Ordering {
+        let a = x.event
+        let b = y.event
+        if Time.before<T>(a.time, b.time) { return .Greater }
+        if Time.before<T>(b.time, a.time) { return .Less }
+        if a.priority.rank() < b.priority.rank() { return .Greater }
+        if a.priority.rank() > b.priority.rank() { return .Less }
+        if a.seq < b.seq { .Greater } else if a.seq > b.seq { .Less } else { .Equal }
+    }
+    fn unordered(x: Entry<T>) -> bool { false }
+}
+
+/// The future event list and the clock.
+///
+/// Cancelling is lazy: a cancelled event stays in the heap and is dropped when it reaches
+/// the top. Whether an entry is still pending is recorded outside the heap, in `slots`.
+pub struct Calendar<T: Time + std.Copy + std.Storable> {
+    /// The current simulated time.
+    now: T,
+    /// Records each executed event once it has been started with `trace.start()`.
+    trace: Trace<T>,
+    priv next_seq: u64,
+    priv heap: std.BinaryHeap<Entry<T>>,
+    // slots[i] is seq + 1 of the pending event that owns slot i, or 0 if the slot is free.
+    // A heap entry whose slot no longer holds its own seq + 1 is stale.
+    priv slots: Vec<u64>,
+    priv free: Vec<u64>,
+    // Pending entries, stops included, and how many of them are stops.
+    priv pending: u64,
+    priv stops: u64,
+}
+
+pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
+    Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0u64, heap: std.BinaryHeap.new(), slots: Vec.new(), free: Vec.new(), pending: 0u64, stops: 0u64 }
+}
+
+/// Schedules an event `delay` after the current time.
+pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
+    let time = match Time.after<T>(c.now, delay) {
+        .Some(t) => t,
+        .None => { fail BadDelay {} }
+    }
+    c.insert(time, priority, target, tag, false)
+}
+
+/// Sets a stop at `time`: when `step` reaches it, it returns `Step.Stopped` and executes
+/// nothing. A stop is urgent, so it comes before the normal events of its time, and among
+/// urgent events it keeps its place in the order of scheduling. This is how SimPy ends
+/// `run(until=time)`.
+pub fn Calendar.stop_at<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T) -> EventId fails { InPast } {
+    if Time.before<T>(time, c.now) { fail InPast {} }
+    c.insert(time, .Urgent, 0u64, 0u64, true)
+}
+
+priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T, priority: Priority, target: u64, tag: u64, stop: bool) -> EventId {
+    let seq = c.next_seq
+    c.next_seq = seq + 1u64
+    let reused: Option<u64> = try c.free.pop()
+    let slot = match reused {
+        .Some(i) => i,
+        .None => {
+            c.slots.push(0u64)
+            c.slots.len() - 1u64
+        }
+    }
+    c.slots[slot] = seq + 1u64
+    c.pending = c.pending + 1u64
+    if stop { c.stops = c.stops + 1u64 }
+    c.heap.push(Entry { event: Event { time, priority, seq, target, tag }, slot, stop })
+    EventId { seq, slot, stop }
+}
+
+/// Cancels a pending event, which then never executes. Returns whether there was one to
+/// cancel: `false` if it has executed or was cancelled before.
+pub fn Calendar.cancel<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id: EventId) -> bool {
+    if id.slot >= c.slots.len() || c.slots[id.slot] != id.seq + 1u64 { return false }
+    c.release(id.slot, id.stop)
+    true
+}
+
+priv fn Calendar.release<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, slot: u64, stop: bool) {
+    c.slots[slot] = 0u64
+    c.free.push(slot)
+    c.pending = c.pending - 1u64
+    if stop { c.stops = c.stops - 1u64 }
+}
+
+priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, e: Entry<T>) -> bool {
+    c.slots[e.slot] == e.event.seq + 1u64
+}
+
+/// Executes the next event: moves the clock to its time and returns it. At a stop it moves
+/// the clock to the stop's time and returns `Step.Stopped`.
+pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Step<T> {
+    loop {
+        match c.heap.pop() {
+            .Some(e) => {
+                if !c.is_pending(e) { continue }
+                c.release(e.slot, e.stop)
+                c.now = e.event.time
+                if e.stop { break .Stopped }
+                let ev = e.event
+                c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+                break .Event(ev)
+            }
+            .None => { break .Empty }
+        }
+    }
+}
+
+/// The event that `step` would execute next, or `.None` if nothing is pending or a stop
+/// comes first.
+pub fn Calendar.peek<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Option<Event<T>> {
+    loop {
+        let top = match c.heap.peek_view() {
+            .Some(e) => e,
+            .None => { break .None }
+        }
+        if c.is_pending(top) { break if top.stop { .None } else { .Some(top.event) } }
+        let _ = c.heap.pop()
+    }
+}
+
+/// The number of events pending. Stops do not count.
+pub fn Calendar.len<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> u64 {
+    c.pending - c.stops
+}
+
+/// Executes events until nothing is pending or a stop is reached. Returns how many it
+/// executed.
+pub fn Calendar.run<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> u64 {
+    loop (n: u64 = 0) {
+        match c.step() {
+            .Event(_) => { continue(n + 1u64) }
+            .Stopped => { break n }
+            .Empty => { break n }
+        }
+    }
+}
+
+/// Executes the events before `time` and leaves the clock at `time`. Returns how many it
+/// executed. Normal events at exactly `time` stay pending, as in SimPy's `run(until=time)`.
+/// A stop set earlier for a time before `time` ends the run there instead.
+pub fn Calendar.run_until<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T) -> u64 fails { InPast } {
+    let own = c.stop_at(time)?
+    let n = c.run()
+    // If an earlier stop ended the run, this one is still pending and must not end a later run.
+    c.cancel(own)
+    n
+}
+
+/// Executes events up to and including the one `id` names. Returns whether that event
+/// executed: `false` if the calendar ran out or reached a stop first.
+pub fn Calendar.run_until_event<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id: EventId) -> bool {
+    loop {
+        match c.step() {
+            .Event(e) => { if e.seq == id.seq { break true } }
+            .Stopped => { break false }
+            .Empty => { break false }
+        }
+    }
+}

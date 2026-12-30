@@ -1,0 +1,60 @@
+namespace simpulse
+
+test "doubles: a time after a delay is the sum" {
+    assert Time.after<f64>(1.5, 2.25) == .Some(3.75)
+}
+
+test "doubles: a zero delay is allowed" {
+    assert Time.after<f64>(4.0, 0.0) == .Some(4.0)
+}
+
+test "doubles: a negative delay is refused" {
+    assert Time.after<f64>(4.0, -0.5) == .None
+}
+
+test "doubles: a delay that is not a number is refused" {
+    assert Time.after<f64>(4.0, std.f64.NAN) == .None
+}
+
+test "doubles: an infinite delay is refused" {
+    assert Time.after<f64>(4.0, std.f64.INFINITY) == .None
+}
+
+test "doubles: a sum that overflows to infinity is refused" {
+    assert Time.after<f64>(1.7e308, 1.7e308) == .None
+}
+
+test "ticks: a time after a delay is the sum" {
+    assert Time.after<i64>(15, 22) == .Some(37)
+}
+
+test "ticks: a negative delay is refused" {
+    assert Time.after<i64>(15, -1) == .None
+}
+
+test "ticks: a sum that overflows is refused" {
+    assert Time.after<i64>(std.i64.MAX, 1) == .None
+}
+
+test "time starts at zero" {
+    assert Time.zero<f64>() == 0.0
+    assert Time.zero<i64>() == 0
+}
+
+test "before is strict" {
+    assert Time.before<f64>(1.0, 2.0)
+    assert !Time.before<f64>(2.0, 2.0)
+    assert Time.before<i64>(1, 2)
+    assert !Time.before<i64>(2, 2)
+}
+
+test "doubles are written as the sixteen hex digits of their bits" {
+    assert Time.canon<f64>(1.0) == "3ff0000000000000"
+    assert Time.canon<f64>(0.0) == "0000000000000000"
+    assert Time.canon<f64>(0.1) == "3fb999999999999a"
+}
+
+test "ticks are written in decimal" {
+    assert Time.canon<i64>(0) == "0"
+    assert Time.canon<i64>(1234567) == "1234567"
+}
