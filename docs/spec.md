@@ -1,14 +1,18 @@
 # Discrete-event simulation library for Blood: specification
 
-Draft 0.1, 30 December 2026. Working package name: `simpulse`.
+Draft 0.2, 30 December 2026. Package name: `simpulse`.
 
-Blood is at 0.0.27 and pre-alpha. Every Blood identifier in this document that is not quoted from Blood's own material is a proposal, and no code here has been compiled. Items marked OPEN have to be settled by a feasibility spike (milestone M0) before anything else is built.
+Blood is at 0.0.28 and pre-alpha. Statements about Blood marked "verified" were checked on 30 December 2026 by compiling and running small experiments against the 0.0.28 compiler; statements marked "documented" were read in Blood's own guide and not exercised. Every other Blood identifier in this document that is not quoted from Blood's own material is a proposal. Items marked OPEN have to be settled by the feasibility spike (milestone M0) before the part of the design they affect is built.
+
+Draft 0.2 differs from draft 0.1 in one large way. Draft 0.1 assumed that a process could be a Blood task running in virtual time. The spike showed that this works only inside Blood's test VM (OPEN-1 in section 6), so a process is now an explicit state machine (section 3.3).
 
 ## 1. Purpose
 
 The library provides process-interaction discrete-event simulation in Blood, with feature parity against the core of SimPy 4.1. Its distinguishing property is meant to be evidence of correctness: every kernel and resource behaviour is checked against an independent oracle, and the checks ship with the library.
 
-Out of scope for the first release are animation and graphical model building, continuous and hybrid simulation, agent-based modelling, parallel and distributed simulation of a single replication, and simulation optimization. Independent replications run in parallel from the start, since that needs no synchronization.
+Parity means the same constructs, the same event order and the same traces. It does not mean the same coding style. A SimPy process is a generator that pauses in the middle of a function. Blood 0.0.28 has nothing equivalent in compiled code, so a process here is written as a state machine.
+
+Out of scope for the first release are animation and graphical model building, continuous and hybrid simulation, agent-based modelling, parallel and distributed simulation of a single replication, and simulation optimization. Also out of scope is process code written as one straight-line function that pauses at each hold; section 3.3 says why and what would bring it back. Independent replications run in parallel from the start, since that needs no synchronization.
 
 ## 2. Ground truth
 
@@ -39,17 +43,38 @@ OPEN-3: whether to offer an integer-tick time type as a compile-time alternative
 
 Executed events follow a total order on the key (time, priority, sequence). Priority has two levels, urgent (0) and normal (1). Sequence is a counter incremented at scheduling time. This is SimPy's rule, adopted so that the two implementations are comparable and so that simultaneous events have a documented, reproducible order.
 
+The two levels are the kernel's tie-break among events at the same time, and model code does not choose them. SimPy uses urgent for starting a process and for delivering an interrupt, so that both run before ordinary events at the same timestamp; that reading of SimPy has to be confirmed against its source in M3. Priorities between jobs or customers are a different thing. They belong to the priority resources of section 3.5 and can take any number of levels.
+
 ### 3.3 Kernel in two layers
 
-The lower layer is an event-scheduling core with no dependence on Blood's task system: a binary-heap future event list with `schedule`, `cancel` (lazy deletion), `step`, `peek`, and `run_until` a time or an event. It is small enough to verify exhaustively and it serves high-volume models that cannot afford a fiber per entity.
+The lower layer is an event-scheduling core: a binary-heap future event list with `schedule`, `cancel` (lazy deletion), `step`, `peek`, and `run_until` a time or an event. It is small enough to verify exhaustively and it serves high-volume models directly.
 
-The upper layer gives the process view. A process is a Blood task; it can hold for a delay, wait for an event, wait for all or any of several events, and be interrupted.
+An entry in the event list is plain data: time, priority, sequence, the identifier of the thing to wake, and a tag saying why. It holds no closure. Blood stores only functions that capture nothing, and the type of a stored function cannot declare failures (verified, OPEN-5), so the kernel hands each event to a driver loop that dispatches on the identifier and tag.
 
-OPEN-1: Blood's documented test runner (`std.tasks.Tasks.Deterministic`) orders sleeping tasks without waiting on the wall clock. If a third-party package may supply its own providers for the task and clock services, the process layer becomes a virtual-time provider, and models use the standard `sleep`, `race`, `all` and `with_timeout` directly. If not, the process layer exposes its own `hold` and combinators over the lower layer. The spike must also establish whether the deterministic runner exists outside the test VM and how it performs in a compiled binary.
+The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel resumes it with the reason it was woken. The process then moves to its next state and says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
+
+This replaces the design of draft 0.1, in which a process was a Blood task and the library supplied virtual time to the standard `sleep`, `race`, `all` and `with_timeout`. The spike ruled that out (verified, OPEN-1):
+
+- A package cannot implement the scheduling operations of `std.tasks.Tasks`. The compiler reserves them for the standard library and for a local FFI package that needs `std.Unsafe`.
+- `std.tasks.Tasks.Deterministic` gives virtual time only under `blood test --engine vm`. In a compiled binary its forks run inline, the simulated clock stays at zero and `sleep` waits on the wall clock. `blood run` has no VM engine.
+- The VM is a test tool with fixed budgets. A workload of 100 processes making 100 holds each ran. One of 100 processes making 300 holds each exhausted a 64 MiB cap, and one of 4,000 processes hit a depth limit.
+
+A prototype of the state-machine design compiled and ran on 0.0.28. A single-server FIFO queue of 2,000 customers matched the Lindley recursion exactly for eight seeds, on both the native and the VM test engine. A release build executed 14.2 million events for 5 million customers in 3.0 seconds on an 8-core laptop, with every waiting time still equal to the recursion.
+
+The cost is readability. A SimPy process reads from top to bottom, while the same process as a state machine is a `match` on its state. Two things could bring straight-line process code back, and both are deferred:
+
+- A thread-backed adapter, in which a process is a `std.tasks.PoolTasks` task that blocks between holds and sits behind the same `Process` trait. Measured on the same laptop, it allows at most 253 processes at once and executes between 150,000 and 200,000 holds a second. Each task reserves an 8 MiB stack, and blocked tasks do not resume on WebAssembly (both documented), so the adapter would not be available there.
+- Native fibers in a future Blood release.
 
 ### 3.4 Services
 
-Model code declares what it needs and never reaches for globals. The proposed services are a simulation service (current time, scheduling, process control), named random streams, and a trace sink. The simulated provider advances virtual time. A wall-clock provider for emulation against live equipment is a later addition that requires no change to model code.
+Model code declares what it needs and never reaches for globals.
+
+The simulation state itself (the clock, the event list and the resources) is passed to model code as an explicit `mut` parameter, as in the prototype. Draft 0.1 proposed a simulation service instead. The one stateful layer inspected in Blood's standard library, its test clock, keeps its state behind a shared mutex. If that is the only way for a layer to hold mutable state, a simulation service would put a lock on every scheduling call.
+
+Services remain the right tool where a model should not care who is on the other end. Candidates are the named random streams, the trace sink and, later, a wall-clock driver for emulation against live equipment, which paces the event loop without any change to model code. A package may define its own layer for `std.sys.Clock` (verified).
+
+OPEN-7: whether random streams and the trace sink are better as services or as fields of the simulation state. It turns on the measured cost of a service call inside the event loop.
 
 ### 3.5 Resources
 
@@ -61,24 +86,53 @@ Model code declares what it needs and never reaches for globals. The proposed se
 | `Container` | A continuous or discrete level with put and get of amounts |
 | `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
 
-Seizing a unit returns a linear token that must be released exactly once, so a process that balks, reneges or fails while holding a unit is rejected by the compiler.
+Seizing a unit yields a linear token that must be released exactly once. The token is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`).
 
-OPEN-2: how linear tokens behave when the losing branch of a `race` is cancelled. The release has to run on cancellation, presumably through `defer`.
+A request that cannot be met at once queues the process and yields no token; the process collects its token when the resource wakes it. Every state that holds a unit names the token, so the code that handles an interrupt in that state has to say what happens to it. OPEN-2 asked what happens to a token held by the losing branch of a `race`. The design no longer uses `race`, and the rule above covers the cases that question was about.
 
-An illustrative process, in unverified syntax:
+OPEN-8: a run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state is linear, so the run has to end by consuming every process. The shape of that final step, and what it reports about units still held, is undecided.
+
+An illustrative process, a customer of a single-server queue. It is adapted from the prototype that compiled and ran; the `simpulse` names are proposals:
 
 ```
-fn customer(server: simpulse.Resource, service: simpulse.Dist) -> ()
-    needs { simpulse.Sim, simpulse.Rng }
-    fails { simpulse.Interrupted }
-{
-    let arrived = simpulse.now()
-    let unit = server.seize()?
-    defer server.release(move unit)
-    simpulse.record("wait", simpulse.now() - arrived)
-    simpulse.hold(service.sample())?
+pub linear enum Customer {
+    Arriving { service: f64 },
+    Queued { arrived: f64, service: f64 },
+    Serving { wait: f64, unit: simpulse.Unit },
+    Done { wait: f64 },
+}
+
+impl simpulse.Process for Customer {
+    fn resume(mut c: Customer, pid: u64, mut sim: simpulse.Sim, mut server: simpulse.Resource) {
+        let state = std.mem.replace(mut c, Customer.Done { wait: 0.0 })
+        let next = match move state {
+            .Arriving { service } => match server.seize(pid) {
+                .Some(unit) => {
+                    sim.hold(pid, service)
+                    Customer.Serving { wait: 0.0, unit }
+                }
+                .None => Customer.Queued { arrived: sim.now, service }
+            },
+            .Queued { arrived, service } => {
+                let unit = server.collect()
+                sim.hold(pid, service)
+                Customer.Serving { wait: sim.now - arrived, unit }
+            }
+            .Serving { wait, unit } => {
+                server.release(move unit, mut sim)
+                Customer.Done { wait }
+            }
+            .Done { wait } => Customer.Done { wait }
+        }
+        let placeholder = std.mem.replace(mut c, move next)
+        let _ = Customer.finish(move placeholder)
+    }
 }
 ```
+
+The first line and the last two lines of `resume` are plumbing that swaps the state out and back in, and every process would repeat them.
+
+OPEN-9: how much of that plumbing helper functions or derived code can remove. It is to be judged on the three examples of M5.
 
 ### 3.6 Randomness
 
@@ -92,6 +146,8 @@ A stream can also be backed by a tape, a pre-generated sequence of variates read
 
 Collectors are a tally for observation-based measures, a time-weighted collector for time-persistent measures, and counters. The experiment runner executes independent replications in parallel, applies warm-up truncation, and reports means with confidence intervals across replications. Batch means for single long runs is deferred.
 
+The runner asks for `std.tasks.Tasks`, and the application's `main` provides `std.tasks.PoolTasks`, because Blood refuses a fetched library that provides it itself (documented). Each replication owns its whole simulation state, so workers share nothing. On WebAssembly tasks run in turn (documented), so replications run one after another there.
+
 ### 3.8 Trace
 
 Every executed event can be written to a trace sink as (time, priority, sequence, kind, process, resource, detail). The trace has a canonical text form. All exact oracles compare traces or quantities derived from them.
@@ -100,7 +156,7 @@ Every executed event can be written to a trace sink as (time, priority, sequence
 
 ### 4.1 Invariants checked by property tests
 
-Blood's test runner generates random inputs from a seed and shrinks failures to minimal cases, so each of the following is stated once and exercised over generated models (random numbers of sources, resources, capacities, routings, and integer-valued durations).
+Blood's test runner generates random inputs from a seed and shrinks failures to minimal cases (documented), so each of the following is stated once and exercised over generated models (random numbers of sources, resources, capacities, routings, and integer-valued durations). The library uses no tasks or fibers in its kernel, so these tests run on both of Blood's test engines, native and VM.
 
 - The clock never decreases, and no event executes before its scheduled time.
 - Executed events are sorted by (time, priority, sequence).
@@ -145,6 +201,10 @@ A scenario is described in a small JSON format: sources, resources and stores wi
 
 Scenarios are generated randomly and shrunk on failure. Comparison is exact on times and on each entity's own event sequence. The relative order of simultaneous events belonging to different entities is compared only where SimPy's ordering rule determines it; elsewhere the two traces are normalized before comparison. Establishing that boundary precisely is part of milestone M3.
 
+The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
+
+OPEN-10: how the tests reach SimPy. Blood's VM test engine refuses tests that use real host services (documented), and SimPy runs in a Python process. Either these tests run on the native engine and start Python themselves, or the harness writes SimPy's traces to files beforehand and the tests only read them.
+
 ### 4.5 Statistical tests against queueing theory
 
 Statistical tests fail by chance unless designed not to. The continuous-integration suite therefore uses fixed seeds, which makes it deterministic, with acceptance bands computed from the analytical value and a confidence level of 1 - 10^-6. A separate scheduled job runs many fresh seeds and applies a sequential test with an explicit budget for false alarms across the whole suite.
@@ -157,15 +217,17 @@ The generator must reproduce the published MRG32k3a outputs and stream and subst
 
 ### 4.7 Model checking
 
-Blood's `verify` package explores every reachable state of a finite model. It is applied to the resource protocols in small configurations, up to three processes and two units, over all orderings of simultaneous events. The properties are that no request is lost or granted twice, that capacity is never exceeded, that FIFO order is respected, that preemption and interruption leave no orphaned hold, and that a cancelled branch always returns its token.
+Blood's `verify` package explores every reachable state of a finite model. It is applied to the resource protocols in small configurations, up to three processes and two units, over all orderings of simultaneous events. The properties are that no request is lost or granted twice, that capacity is never exceeded, that FIFO order is respected, that preemption and interruption leave no orphaned hold, and that a process that reneges or is interrupted always returns its token.
 
 ### 4.8 Checking the tests
 
 A suite that cannot detect bugs proves nothing, so a fixed set of deliberate faults is maintained, and each must be caught: a tie broken by last-in-first-out order, a release skipped on cancellation, a grant issued at capacity plus one, a time-weighted integral using the wrong interval endpoint, a stream that shares state with another, and an off-by-one in the warm-up cut.
 
+The `verify` package has `breaks` and `assert_all_break` for checks of this kind. Their signatures have been read but they have not been used yet.
+
 ### 4.9 Compiler churn
 
-The Blood version is pinned. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
+The Blood version is pinned by the `toolchain` field of `package.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
 
 ## 5. Milestones
 
@@ -178,18 +240,29 @@ The Blood version is pinned. The full suite reruns against each new compiler rel
 | M4 | Generator, variates, statistics | Reference vectors reproduced; analytical suite passes; coverage test passes |
 | M5 | Experiment runner, model checking of protocols, examples (M/M/c, job shop, machine repair), WebAssembly build | All seeded faults caught; examples reproduce published results |
 
+Status on 30 December 2026: the spike has answered OPEN-1, 2, 4, 5 and 6. The experiments behind those answers were throwaway code and are not in the repository, so M0's exit criterion is not met. It is met when they are added as compiled examples and the questions still open in section 6 are answered.
+
 ## 6. Open questions
 
-- OPEN-1: May a third-party package provide the task and clock services, and does the deterministic runner exist and perform acceptably outside the test VM?
-- OPEN-2: Do linear tokens get released when a `race` cancels the branch holding them?
+Answered by the spike on 30 December 2026, against Blood 0.0.28:
+
+- OPEN-1, on whether a third-party package may provide the task and clock services, and whether the deterministic runner exists and performs acceptably outside the test VM: no. A package may define its own layer for `std.sys.Clock`, and may wrap `std.tasks.Tasks` to override `width`, `carrier_limit`, `cancel` and `is_cancelled`, but the compiler refuses a package that implements `fork`. The deterministic runner gives virtual time only under `blood test --engine vm`, and the VM's budgets are far too small for simulation runs. Section 3.3 has the measurements and the design that follows from them.
+- OPEN-2, on whether linear tokens are released when a `race` cancels the branch holding them: the question no longer arises, since the design has no `race`. A unit held in process state cannot be dropped, because the compiler rejects the transition (section 3.5).
+- OPEN-4, on what a suspended fiber costs: compiled code has no fibers. A thread-backed process reserves an 8 MiB stack, and at most 253 can exist at once on the test machine. A state-machine process costs its own state; five million existed at once in the prototype.
+- OPEN-5, on whether second-class closures constrain callbacks in the event-scheduling layer: yes. Only functions that capture nothing can be stored, and their type cannot declare failures, so the event list stores data and a driver loop dispatches (section 3.3).
+- OPEN-6, on whether a simulation library already exists: none in Blood's first-party catalog, which is all that `blood pkg search` covers. Blood has no central registry, so third-party packages cannot be searched this way. The first-party `verify` package has functions named `simulate`, but they run randomized test campaigns, not discrete-event models.
+
+Still open:
+
 - OPEN-3: Is an integer-tick time type worth offering alongside doubles?
-- OPEN-4: What does a suspended fiber cost in memory, and how many can exist at once?
-- OPEN-5: Closures in Blood are second-class and cannot declare their own failures. Does that constrain callbacks in the event-scheduling layer?
-- OPEN-6: Does a simulation library already exist in the Blood ecosystem? None turned up in searches on 30 December 2026, but the search was not exhaustive and the ecosystem changes daily. `blood pkg search` should be checked first.
+- OPEN-7: Are random streams and the trace sink better as services or as fields of the simulation state (section 3.4)?
+- OPEN-8: How does a run that stops at a horizon consume processes that are still holding units (section 3.5)?
+- OPEN-9: How much of the state-machine plumbing can helper functions or derived code remove (section 3.5)?
+- OPEN-10: Do the differential tests start Python themselves on the native engine, or read traces that the harness wrote beforehand (section 4.4)?
 
 ## 7. Risks
 
-Blood promises no backward compatibility before 1.0, and its ownership checker is documented as still accepting some unsafe programs, so a passing suite is evidence about the library on a given compiler version and nothing wider. The Blood team does not take outside pull requests, which means any limitation found in the task system has to be worked around rather than fixed upstream. Exact agreement with SimPy constrains design choices, most visibly the use of doubles for time and SimPy's tie-breaking rule.
+Blood promises no backward compatibility before 1.0, and its ownership checker is documented as still accepting some unsafe programs, so a passing suite is evidence about the library on a given compiler version and nothing wider. The Blood team does not take outside pull requests, which means any limitation found in Blood has to be worked around rather than fixed upstream. The task system was the first such case, and the state-machine design is the workaround. Models written as state machines are harder to read than SimPy's generators; that is the main cost of the workaround and the subject of OPEN-9. Exact agreement with SimPy constrains design choices, most visibly the use of doubles for time and SimPy's tie-breaking rule.
 
 ## 8. References
 
