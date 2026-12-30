@@ -3,36 +3,36 @@ namespace simpulse
 test "a record is written as seven fields on one line" {
     let tr = Trace.new<f64>()
     tr.start()
-    tr.record(Record { time: 1.0, priority: Priority.Normal, seq: 4u64, kind: 2u64, process: 7u64, resource: .Some(3u64), detail: 9u64 })
+    tr.record(Record { time: 1.0, priority: Priority.Normal, seq: 4, kind: 2, process: 7, resource: .Some(3), detail: 9 })
     assert tr.text() == "3ff0000000000000 N 4 2 7 3 9\n"
 }
 
 test "a record without a resource writes a dash in its place" {
     let tr = Trace.new<f64>()
     tr.start()
-    tr.record(Record { time: 0.0, priority: Priority.Urgent, seq: 0u64, kind: 1u64, process: 5u64, resource: .None, detail: 0u64 })
+    tr.record(Record { time: 0.0, priority: Priority.Urgent, seq: 0, kind: 1, process: 5, resource: .None, detail: 0 })
     assert tr.text() == "0000000000000000 U 0 1 5 - 0\n"
 }
 
 test "a trace records nothing until it is started" {
     let tr = Trace.new<f64>()
-    tr.record(Record { time: 1.0, priority: Priority.Normal, seq: 0u64, kind: 0u64, process: 0u64, resource: .None, detail: 0u64 })
-    assert tr.len() == 0u64
+    tr.record(Record { time: 1.0, priority: Priority.Normal, seq: 0, kind: 0, process: 0, resource: .None, detail: 0 })
+    assert tr.len() == 0
     assert tr.text() == ""
 }
 
 test "a calendar's trace is off until it is started" {
     let c = Calendar.new<f64>()
-    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(1.0, .Normal, 1, 0)?
     c.step()
-    assert c.trace.len() == 0u64
+    assert c.trace.len() == 0
 }
 
 test "a started trace has one line for each executed event, in order" {
     let c = Calendar.new<i64>()
     c.trace.start()
-    c.schedule(20, .Normal, 8u64, 1u64)?
-    c.schedule(10, .Urgent, 9u64, 2u64)?
+    c.schedule(20, .Normal, 8, 1)?
+    c.schedule(10, .Urgent, 9, 2)?
     c.run()
     assert c.trace.text() == "10 U 1 2 9 - 0\n20 N 0 1 8 - 0\n"
 }
@@ -40,8 +40,8 @@ test "a started trace has one line for each executed event, in order" {
 test "a cancelled event leaves no line" {
     let c = Calendar.new<i64>()
     c.trace.start()
-    let a = c.schedule(10, .Normal, 1u64, 0u64)?
-    c.schedule(20, .Normal, 2u64, 0u64)?
+    let a = c.schedule(10, .Normal, 1, 0)?
+    c.schedule(20, .Normal, 2, 0)?
     c.cancel(a)
     c.run()
     assert c.trace.text() == "20 N 1 0 2 - 0\n"
@@ -50,7 +50,7 @@ test "a cancelled event leaves no line" {
 test "a stop leaves no line" {
     let c = Calendar.new<i64>()
     c.trace.start()
-    c.schedule(10, .Normal, 1u64, 0u64)?
+    c.schedule(10, .Normal, 1, 0)?
     c.run_until(15)?
     assert c.trace.text() == "10 N 0 0 1 - 0\n"
 }
@@ -58,10 +58,10 @@ test "a stop leaves no line" {
 test "a stopped trace records no more" {
     let c = Calendar.new<i64>()
     c.trace.start()
-    c.schedule(10, .Normal, 1u64, 0u64)?
-    c.schedule(20, .Normal, 2u64, 0u64)?
+    c.schedule(10, .Normal, 1, 0)?
+    c.schedule(20, .Normal, 2, 0)?
     c.step()
     c.trace.stop()
     c.step()
-    assert c.trace.len() == 1u64
+    assert c.trace.len() == 1
 }

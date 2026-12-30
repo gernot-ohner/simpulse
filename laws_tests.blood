@@ -5,21 +5,21 @@ namespace simpulse
 // law it breaks, without consulting any kernel.
 
 test "the calendar obeys every law on every script" {
-    verify.property(seed: 4101u64, trials: 2000u64) { mut t =>
+    verify.property(seed: 4101, trials: 2000) { mut t =>
         let ops = draw_script(mut t)
         broken_law(run_script<Calendar<f64>>(Calendar.new<f64>(), ops)) == ""
     }
 }
 
 test "the reference kernel obeys every law on every script" {
-    verify.property(seed: 4102u64, trials: 2000u64) { mut t =>
+    verify.property(seed: 4102, trials: 2000) { mut t =>
         let ops = draw_script(mut t)
         broken_law(run_script<Reference<f64>>(Reference.new<f64>(), ops)) == ""
     }
 }
 
 test "the same script gives the same trace every time" {
-    verify.property(seed: 4103u64, trials: 500u64) { mut t =>
+    verify.property(seed: 4103, trials: 500) { mut t =>
         let ops = draw_script(mut t)
         let first = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
         let second = run_script<Calendar<f64>>(Calendar.new<f64>(), ops)
@@ -32,9 +32,9 @@ test "the same script gives the same trace every time" {
 test "an urgent event scheduled for now runs after a normal event that already ran now" {
     let c = Calendar.new<f64>()
     c.trace.start()
-    c.schedule(1.0, .Normal, 1u64, 0u64)?
+    c.schedule(1.0, .Normal, 1, 0)?
     c.step()
-    c.schedule(0.0, .Urgent, 2u64, 0u64)?
+    c.schedule(0.0, .Urgent, 2, 0)?
     c.step()
     assert c.trace.text() == "3ff0000000000000 N 0 0 1 - 0\n3ff0000000000000 U 1 0 2 - 0\n"
 }
@@ -50,9 +50,9 @@ test "the scripts reach ties, cancellations, stops and empty steps" {
     rt.expect(.Sometimes, "a stop is reached")
     rt.expect(.Sometimes, "a step finds nothing")
     rt.expect(.Sometimes, "at least ten events run in one script")
-    verify.property(seed: 4104u64, trials: 500u64) { mut t =>
+    verify.property(seed: 4104, trials: 500) { mut t =>
         let lines = run_script<Calendar<f64>>(Calendar.new<f64>(), draw_script(mut t)).lines
-        let ran = 0u64
+        let ran: u64 = 0
         let last_time = -1.0
         for line in lines {
             match line.answer {
@@ -60,7 +60,7 @@ test "the scripts reach ties, cancellations, stops and empty steps" {
                     rt.sometimes("two events run at the same time", time == last_time)
                     rt.sometimes("an urgent event runs", urgent)
                     last_time = time
-                    ran = ran + 1u64
+                    ran += 1
                 }
                 .Cancelled { did } => {
                     rt.sometimes("a pending event is cancelled", did)
@@ -71,7 +71,7 @@ test "the scripts reach ties, cancellations, stops and empty steps" {
                 _ => {}
             }
         }
-        rt.sometimes("at least ten events run in one script", ran >= 10u64)
+        rt.sometimes("at least ten events run in one script", ran >= 10)
         true
     }
     rt.assert_all()
@@ -80,18 +80,18 @@ test "the scripts reach ties, cancellations, stops and empty steps" {
 // Whole-number delays are exact in doubles, so the two time types must run the same events
 // in the same order.
 test "whole-number doubles and integer ticks execute the same events in the same order" {
-    verify.property(seed: 4105u64, trials: 1000u64) { mut t =>
+    verify.property(seed: 4105, trials: 1000) { mut t =>
         let in_doubles = Calendar.new<f64>()
         let in_ticks = Calendar.new<i64>()
-        let n = t.pick(30u64)
+        let n = t.pick(30)
         for i in 0..n {
-            let delay = t.pick(6u64)
-            let priority = if t.pick(4u64) == 0u64 { Priority.Urgent } else { Priority.Normal }
-            let a: Option<EventId> = try in_doubles.schedule(delay.to_f64(), priority, i, 0u64)
-            let b: Option<EventId> = try in_ticks.schedule(delay.to_i64(), priority, i, 0u64)
+            let delay = t.pick(6)
+            let priority = if t.pick(4) == 0 { Priority.Urgent } else { Priority.Normal }
+            let a: Option<EventId> = try in_doubles.schedule(delay.to_f64(), priority, i, 0)
+            let b: Option<EventId> = try in_ticks.schedule(delay.to_i64(), priority, i, 0)
             if a == .None || b == .None { return false }
             // Now and then execute an event, so that later delays count from a later time.
-            if t.pick(3u64) == 0u64 && !same_step(in_doubles.step(), in_ticks.step()) { return false }
+            if t.pick(3) == 0 && !same_step(in_doubles.step(), in_ticks.step()) { return false }
         }
         loop {
             let x = in_doubles.step()

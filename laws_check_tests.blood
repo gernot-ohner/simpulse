@@ -36,15 +36,15 @@ priv fn next_item(items: Vec<Item>) -> Option<u64> {
 }
 
 priv fn pending_events(items: Vec<Item>) -> u64 {
-    let n = 0u64
+    let n = 0
     for it in items {
-        if it.state == 0u8 && !it.stop { n = n + 1u64 }
+        if it.state == 0u8 && !it.stop { n = n + 1 }
     }
     n
 }
 
 priv fn broken_law(tr: Transcript) -> str {
-    let items = Vec.new<Item>()
+    let items: Vec<Item> = []
     let clock = 0.0
     let expected_trace = ""
     for line in tr.lines {
@@ -55,7 +55,7 @@ priv fn broken_law(tr: Transcript) -> str {
                     .Schedule { delay, urgent } => items.push(Item { time: clock + delay.to_f64(), urgent, seq, stop: false, state: 0u8 }),
                     _ => { return "an answer fits its operation" }
                 }
-                if items.len() > 1u64 && seq <= items[items.len() - 2u64].seq { return "sequence numbers increase" }
+                if items.len() > 1 && seq <= items[items.len() - 2].seq { return "sequence numbers increase" }
                 if line.now != clock { return "scheduling does not move the clock" }
             }
             .StopSet { seq } => {
@@ -68,7 +68,7 @@ priv fn broken_law(tr: Transcript) -> str {
             .Cancelled { did } => {
                 match line.op {
                     .Cancel { which } => {
-                        if items.len() == 0u64 {
+                        if items.len() == 0 {
                             if did { return "cancel reports whether the event was pending" }
                         } else {
                             let i = which % items.len()

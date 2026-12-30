@@ -72,10 +72,11 @@ pub fn Sim.now(sim: Sim) -> f64 { sim.cal.now }
 /// Wakes process `pid` with `Wake.Held` after `delay`. A negative or non-finite delay is a
 /// model error: nothing is scheduled and the run ends with `ModelError.BadDelay`.
 pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) {
-    let scheduled: Option<EventId> = try sim.cal.schedule(delay, .Normal, pid, KIND_HELD)
-    if scheduled is .None {
-        fault(mut sim, .BadDelay { pid })
-        return
+    sim.cal.schedule(delay, .Normal, pid, KIND_HELD) catch {
+        BadDelay { .. } => {
+            fault(mut sim, .BadDelay { pid })
+            return
+        }
     }
     sim.waiting[pid] += 1
 }

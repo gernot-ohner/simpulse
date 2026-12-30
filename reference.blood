@@ -20,7 +20,7 @@ pub struct Reference<T: Time + std.Copy + std.Storable> {
 }
 
 pub fn Reference.new<T: Time + std.Copy + std.Storable>() -> Reference<T> {
-    Reference { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0u64, list: Vec.new() }
+    Reference { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, list: Vec.new() }
 }
 
 pub fn Reference.schedule<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
@@ -32,13 +32,13 @@ pub fn Reference.schedule<T: Time + std.Copy + std.Storable>(mut r: Reference<T>
 
 pub fn Reference.stop_at<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, time: T) -> EventId fails { InPast } {
     if Time.before<T>(time, r.now) { fail InPast {} }
-    r.add(Event { time, priority: Priority.Urgent, seq: r.next_seq, target: 0u64, tag: 0u64 }, true)
+    r.add(Event { time, priority: Priority.Urgent, seq: r.next_seq, target: 0, tag: 0 }, true)
 }
 
 priv fn Reference.add<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, event: Event<T>, stop: bool) -> EventId {
-    r.next_seq = r.next_seq + 1u64
+    r.next_seq = r.next_seq + 1
     r.list.push(Pending { event, stop })
-    EventId { seq: event.seq, slot: 0u64, stop }
+    EventId { seq: event.seq, slot: 0, stop }
 }
 
 pub fn Reference.cancel<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, id: EventId) -> bool {
@@ -64,8 +64,8 @@ priv fn goes_first<T: Time + std.Copy + std.Storable>(a: Event<T>, b: Event<T>) 
 
 // The index of the entry that executes next, if any.
 priv fn Reference.first<T: Time + std.Copy + std.Storable>(r: Reference<T>) -> Option<u64> {
-    if r.list.len() == 0u64 { return .None }
-    let best = 0u64
+    if r.list.len() == 0 { return .None }
+    let best = 0
     for i in 1..r.list.len() {
         if goes_first<T>(r.list[i].event, r.list[best].event) { best = i }
     }
@@ -87,7 +87,7 @@ pub fn Reference.step<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) ->
             r.now = p.event.time
             if p.stop { return .Stopped }
             let ev = p.event
-            r.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+            r.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
             .Event(ev)
         }
         .None => .Empty
@@ -102,9 +102,9 @@ pub fn Reference.peek<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) ->
 }
 
 pub fn Reference.len<T: Time + std.Copy + std.Storable>(r: Reference<T>) -> u64 {
-    let n = 0u64
+    let n = 0
     for p in r.list {
-        if !p.stop { n = n + 1u64 }
+        if !p.stop { n = n + 1 }
     }
     n
 }

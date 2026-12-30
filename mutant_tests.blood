@@ -39,14 +39,14 @@ priv struct Mutant {
 }
 
 priv fn mutant_with(fault: Fault) -> Mutant {
-    Mutant { fault, now: 0.0, trace: Trace.new(), next_seq: 0u64, list: Vec.new() }
+    Mutant { fault, now: 0.0, trace: Trace.new(), next_seq: 0, list: Vec.new() }
 }
 
 priv fn Mutant.add(mut m: Mutant, time: f64, priority: Priority, target: u64, stop: bool) -> EventId {
     let seq = m.next_seq
-    m.next_seq = seq + 1u64
-    m.list.push(MutantEntry { event: Event { time, priority, seq, target, tag: 0u64 }, stop })
-    EventId { seq, slot: 0u64, stop }
+    m.next_seq = seq + 1
+    m.list.push(MutantEntry { event: Event { time, priority, seq, target, tag: 0 }, stop })
+    EventId { seq, slot: 0, stop }
 }
 
 priv fn Mutant.goes_first(m: Mutant, a: Event<f64>, b: Event<f64>) -> bool {
@@ -56,8 +56,8 @@ priv fn Mutant.goes_first(m: Mutant, a: Event<f64>, b: Event<f64>) -> bool {
 }
 
 priv fn Mutant.first(m: Mutant) -> Option<u64> {
-    if m.list.len() == 0u64 { return .None }
-    let best = 0u64
+    if m.list.len() == 0 { return .None }
+    let best = 0
     for i in 1..m.list.len() {
         if m.goes_first(m.list[i].event, m.list[best].event) { best = i }
     }
@@ -78,7 +78,7 @@ impl Subject for Mutant {
     fn stop_at(mut k: Mutant, time: f64) -> Option<EventId> {
         if time < k.now { return .None }
         let priority = if k.fault == Fault.StopIsNormal { Priority.Normal } else { Priority.Urgent }
-        .Some(k.add(time, priority, 0u64, true))
+        .Some(k.add(time, priority, 0, true))
     }
 
     fn cancel(mut k: Mutant, id: EventId) -> bool {
@@ -86,7 +86,7 @@ impl Subject for Mutant {
             if k.list[i].event.seq == id.seq {
                 if k.fault == Fault.CancelKeepsEvent { return true }
                 let _ = k.remove(i)
-                if k.fault == Fault.CancelDropsAnother && k.list.len() > 0u64 { let _ = k.remove(0u64) }
+                if k.fault == Fault.CancelDropsAnother && k.list.len() > 0 { let _ = k.remove(0) }
                 return true
             }
         }
@@ -104,7 +104,7 @@ impl Subject for Mutant {
                 if e.stop { return .Stopped }
                 let ev = e.event
                 if !(k.fault == Fault.TraceSkipsUrgent && ev.priority == Priority.Urgent) {
-                    k.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+                    k.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
                 }
                 .Event(ev)
             }
@@ -125,9 +125,9 @@ impl Subject for Mutant {
     }
 
     fn len(k: Mutant) -> u64 {
-        let n = 0u64
+        let n = 0
         for e in k.list {
-            if !e.stop { n = n + 1u64 }
+            if !e.stop { n = n + 1 }
         }
         n
     }

@@ -99,7 +99,7 @@ pub struct Calendar<T: Time + std.Copy + std.Storable> {
 }
 
 pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
-    Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0u64, heap: std.BinaryHeap.new(), slots: Vec.new(), free: Vec.new(), pending: 0u64, stops: 0u64 }
+    Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, heap: std.BinaryHeap.new(), slots: Vec.new(), free: Vec.new(), pending: 0, stops: 0 }
 }
 
 /// Schedules an event `delay` after the current time.
@@ -122,23 +122,21 @@ pub fn Calendar.schedule_now<T: Time + std.Copy + std.Storable>(mut c: Calendar<
 /// `run(until=time)`.
 pub fn Calendar.stop_at<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T) -> EventId fails { InPast } {
     if Time.before<T>(time, c.now) { fail InPast {} }
-    c.insert(time, .Urgent, 0u64, 0u64, true)
+    c.insert(time, .Urgent, 0, 0, true)
 }
 
 priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, time: T, priority: Priority, target: u64, tag: u64, stop: bool) -> EventId {
     let seq = c.next_seq
-    c.next_seq = seq + 1u64
-    let reused: Option<u64> = try c.free.pop()
-    let slot = match reused {
-        .Some(i) => i,
-        .None => {
-            c.slots.push(0u64)
-            c.slots.len() - 1u64
+    c.next_seq = seq + 1
+    let slot = c.free.pop() catch {
+        NotFound { .. } => {
+            c.slots.push(0)
+            c.slots.len() - 1
         }
     }
-    c.slots[slot] = seq + 1u64
-    c.pending = c.pending + 1u64
-    if stop { c.stops = c.stops + 1u64 }
+    c.slots[slot] = seq + 1
+    c.pending += 1
+    if stop { c.stops = c.stops + 1 }
     c.heap.push(Entry { event: Event { time, priority, seq, target, tag }, slot, stop })
     EventId { seq, slot, stop }
 }
@@ -146,20 +144,20 @@ priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, t
 /// Cancels a pending event, which then never executes. Returns whether there was one to
 /// cancel: `false` if it has executed or was cancelled before.
 pub fn Calendar.cancel<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id: EventId) -> bool {
-    if id.slot >= c.slots.len() || c.slots[id.slot] != id.seq + 1u64 { return false }
+    if id.slot >= c.slots.len() || c.slots[id.slot] != id.seq + 1 { return false }
     c.release(id.slot, id.stop)
     true
 }
 
 priv fn Calendar.release<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, slot: u64, stop: bool) {
-    c.slots[slot] = 0u64
+    c.slots[slot] = 0
     c.free.push(slot)
-    c.pending = c.pending - 1u64
-    if stop { c.stops = c.stops - 1u64 }
+    c.pending = c.pending - 1
+    if stop { c.stops = c.stops - 1 }
 }
 
 priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, e: Entry<T>) -> bool {
-    c.slots[e.slot] == e.event.seq + 1u64
+    c.slots[e.slot] == e.event.seq + 1
 }
 
 /// Executes the next event: moves the clock to its time and returns it. At a stop it moves
@@ -173,7 +171,7 @@ pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> S
                 c.now = e.event.time
                 if e.stop { break .Stopped }
                 let ev = e.event
-                c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0u64 })
+                c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
                 break .Event(ev)
             }
             .None => { break .Empty }
@@ -204,7 +202,7 @@ pub fn Calendar.len<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> u64 {
 pub fn Calendar.run<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> u64 {
     loop (n: u64 = 0) {
         match c.step() {
-            .Event(_) => { continue(n + 1u64) }
+            .Event(_) => { continue(n + 1) }
             .Stopped => { break n }
             .Empty => { break n }
         }

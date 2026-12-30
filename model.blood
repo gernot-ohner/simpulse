@@ -64,10 +64,11 @@ pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
 /// `time` stay pending, as in SimPy's `run(until=time)`. A `time` earlier than the clock is
 /// a model error.
 pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, time: f64) -> u64 {
-    let stop: Option<EventId> = try m.sim.cal.stop_at(time)
-    let .Some(stop) = stop else {
-        fault(mut m.sim, .RunIntoPast)
-        return 0
+    let stop = m.sim.cal.stop_at(time) catch {
+        InPast { .. } => {
+            fault(mut m.sim, .RunIntoPast)
+            return 0
+        }
     }
     let n = m.run()
     m.sim.cal.cancel(stop)
