@@ -2,6 +2,9 @@ namespace simpulse
 
 // Spec 3.7 and 4.1: the results of an experiment are the same to the last bit whatever the
 // number of workers and the order in which the replications are handed out or finish.
+//
+// All tests here are native-only: the VM engine refuses a pool, and `Tasks.Deterministic`, which
+// it runs on fibers, is refused by the native and the release runs.
 
 // Every bit of the results: the records, and for each measure its name and its estimate.
 priv fn par_bits(r: Results<ExpMeasures>) -> Vec<u64> {
@@ -143,16 +146,5 @@ test "parallel: a bad description and no workers are refused before anything run
         assert none is .Err(a) && a == ExperimentError.NoWorkers
         let level = try Experiment { level: 95.0, ..exp_plan(3) }.run_parallel(2) { r => try exp_fine(r) }
         assert level is .Err(b) && b == ExperimentError.BadLevel
-    }
-}
-
-// The VM engine has no threads; there the tasks are fibers. A pool in a test makes it native.
-test "parallel: without a pool the results are the same" {
-    let (gap, service) = par_dists()?
-    let want = par_bits(exp_plan(5).run() { r => try exp_queue(2, gap, service, r) }?)
-    provide { std.tasks.Tasks.Deterministic } {
-        for workers in [1u64, 3, 8] {
-            assert par_bits(exp_plan(5).run_parallel(workers) { r => try exp_queue(2, gap, service, r) }?) == want
-        }
     }
 }
