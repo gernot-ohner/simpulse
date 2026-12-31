@@ -1,0 +1,102 @@
+\newcommand{\BloodVersion}{0.0.28}% blood --version
+\newcommand{\CasesChecked}{124}% differential/simpy_cases/check.sh
+\newcommand{\CasesDiffer}{0}% differential/simpy_cases/check.sh
+\newcommand{\ChurnDiffer}{0}% differential/churn.sh
+\newcommand{\ChurnEntries}{620{,}093}% differential/churn.sh
+\newcommand{\ChurnModels}{40}% differential/churn.sh, by way of run.sh
+\newcommand{\ChurnRounds}{3{,}000}% differential/churn.sh
+\newcommand{\Commit}{\texttt{c5ec32d}}% git log -1 --format=%h -- '*.blood'
+\newcommand{\Cores}{8}% sysctl -n hw.ncpu
+\newcommand{\Cpu}{Apple M1 Pro}% sysctl -n machdep.cpu.brand_string
+\newcommand{\DiffDiffer}{0}% differential/run.sh
+\newcommand{\DiffEntries}{659{,}431}% differential/run.sh
+\newcommand{\DiffModels}{5{,}000}% differential/run.sh
+\newcommand{\LibraryFaultsDiffZero}{11}% rows of that table with 0 models that differ
+\newcommand{\LibraryFaultsLogs}{74}% rows of that table with a number greater than 0
+\newcommand{\LibraryFaultsRare}{7}% rows of that table with 1 to 3 models
+\newcommand{\LibraryFaultsStop}{11}% rows of that table where the program stops or the run ends in an error
+\newcommand{\LibraryFaults}{96}% rows of the table of planted faults in docs/spec.md 4.8
+\newcommand{\LibraryLines}{4{,}094}% lines of *.blood in the root without tests, blanks and comment lines
+\newcommand{\LoadAverage}{8.45}% sysctl -n vm.loadavg (one minute, when env was measured)
+\newcommand{\MeasuredOn}{2026-12-31}% date +%Y-%m-%d
+\newcommand{\MemHundredK}{9.7}% /usr/bin/time -l queue.main 100000, MB
+\newcommand{\MemMillion}{94.9}% /usr/bin/time -l queue.main 1000000, MB
+\newcommand{\MemSimpyHundredK}{24.4}% /usr/bin/time -l spike/simpy/gg1.py 100000, MB
+\newcommand{\MemSimpyMillion}{60.5}% /usr/bin/time -l spike/simpy/gg1.py 1000000, MB
+\newcommand{\MemoryGiB}{32}% sysctl -n hw.memsize
+\newcommand{\MonthCut}{84.5}% node paper/pictured_month.mjs, field cut
+\newcommand{\MonthFourMinutes}{31.0}% node paper/pictured_month.mjs, field four_minutes
+\newcommand{\MonthHigh}{5.3}% node paper/pictured_month.mjs, field high
+\newcommand{\MonthLongCut}{84.8}% node paper/pictured_month.mjs, field long_cut
+\newcommand{\MonthLongFourMinutes}{32.0}% node paper/pictured_month.mjs, field long_four_minutes
+\newcommand{\MonthLongThree}{3.51}% node paper/pictured_month.mjs, field long_three
+\newcommand{\MonthLow}{1.5}% node paper/pictured_month.mjs, field low
+\newcommand{\MonthMismatches}{0}% node paper/pictured_month.mjs, field mismatches
+\newcommand{\MonthThree}{3.34}% node paper/pictured_month.mjs, field three
+\newcommand{\NodeVersion}{24.21.0}% node --version
+\newcommand{\OsVersion}{26.6.2}% sw_vers -productVersion
+\newcommand{\ParDistinctResults}{1}% distinct values of the field bits over all 25 runs
+\newcommand{\ParEightMs}{63}% mmc.main 8 32 20000, field ms, median of 5
+\newcommand{\ParFourMs}{104}% mmc.main 4 32 20000, field ms, median of 5
+\newcommand{\ParOneMs}{332}% mmc.main 1 32 20000, field ms, median of 5
+\newcommand{\ParTurnMs}{301}% mmc.main 0 32 20000, field ms, median of 5
+\newcommand{\ParTwoMs}{174}% mmc.main 2 32 20000, field ms, median of 5
+\newcommand{\PerfCores}{6}% sysctl -n hw.perflevel0.physicalcpu
+\newcommand{\PlannedStatFaults}{34}% entries of FAULTS in verification/stats/faults.py
+\newcommand{\ProfFanoutAllocs}{77}% blood profile bench.main --no-checksum -- fanout 1000000: allocs
+\newcommand{\ProfFanoutCopies}{0}% blood profile bench.main --no-checksum -- fanout 1000000: buf-copies
+\newcommand{\ProfFanoutInstr}{341.57\,M}% blood profile bench.main --no-checksum -- fanout 1000000: insns
+\newcommand{\ProfHoldAllocs}{9}% blood profile bench.single.main --no-checksum -- hold 1000000: allocs
+\newcommand{\ProfHoldCopies}{0}% blood profile bench.single.main --no-checksum -- hold 1000000: buf-copies
+\newcommand{\ProfHoldInstr}{322.84\,M}% blood profile bench.single.main --no-checksum -- hold 1000000: insns
+\newcommand{\ProfQueueAllocs}{1.4K}% blood profile queue.main --no-checksum -- 1000000: allocs
+\newcommand{\ProfQueueCopies}{2}% blood profile queue.main --no-checksum -- 1000000: buf-copies
+\newcommand{\ProfQueueHundredKAllocs}{248}% blood profile queue.main --no-checksum -- 100000: allocs
+\newcommand{\ProfQueueHundredKCopies}{2}% blood profile queue.main --no-checksum -- 100000: buf-copies
+\newcommand{\ProfQueueHundredKInstr}{263.88\,M}% blood profile queue.main --no-checksum -- 100000: insns
+\newcommand{\ProfQueueInstr}{2.524\,G}% blood profile queue.main --no-checksum -- 1000000: insns
+\newcommand{\ProfRenegeAllocs}{124}% blood profile bench.main --no-checksum -- renege 1000000: allocs
+\newcommand{\ProfRenegeCopies}{0}% blood profile bench.main --no-checksum -- renege 1000000: buf-copies
+\newcommand{\ProfRenegeInstr}{3.559\,G}% blood profile bench.main --no-checksum -- renege 1000000: insns
+\newcommand{\ProfRequestAllocs}{10}% blood profile bench.single.main --no-checksum -- request 1000000: allocs
+\newcommand{\ProfRequestCopies}{0}% blood profile bench.single.main --no-checksum -- request 1000000: buf-copies
+\newcommand{\ProfRequestInstr}{732.15\,M}% blood profile bench.single.main --no-checksum -- request 1000000: insns
+\newcommand{\ProfSpawnAllocs}{42}% blood profile bench.single.main --no-checksum -- spawn 1000000: allocs
+\newcommand{\ProfSpawnCopies}{0}% blood profile bench.single.main --no-checksum -- spawn 1000000: buf-copies
+\newcommand{\ProfSpawnInstr}{352.37\,M}% blood profile bench.single.main --no-checksum -- spawn 1000000: insns
+\newcommand{\PythonVersion}{3.11.5}% python --version
+\newcommand{\QueueCustomers}{1{,}000{,}000}% argument of both programs
+\newcommand{\QueueInstrRatio}{36}% ratio of the two
+\newcommand{\QueueInstr}{2.56}% /usr/bin/time -l queue.main 1000000 (blood build queue.main, default flags), instructions retired / 1e9, whole program
+\newcommand{\QueueLoad}{6.32}% sysctl -n vm.loadavg, before the timed runs
+\newcommand{\QueueMismatches}{0}% queue.main 1000000 (blood build queue.main, default flags), field lindley_mismatches
+\newcommand{\QueueMsRange}{129--201}% the same, least and most
+\newcommand{\QueueMs}{131}% queue.main 1000000 (blood build queue.main, default flags), field run_ms, median of 9
+\newcommand{\QueueRatio}{45}% the smaller SimPy median over the median of simpulse
+\newcommand{\QueueReps}{9}% REPS
+\newcommand{\QueueRssMB}{93}% /usr/bin/time -l queue.main 1000000 (blood build queue.main, default flags), maximum resident set size, median
+\newcommand{\QueueSimpyEvents}{6{,}000{,}002}% spike/simpy/gg1.py 1000000, field events
+\newcommand{\QueueSimpyInstr}{92.9}% /usr/bin/time -l spike/simpy/gg1.py 1000000, instructions retired / 1e9, whole program
+\newcommand{\QueueSimpyMsRange}{5{,}921--6{,}360}% the same, least and most
+\newcommand{\QueueSimpyMs}{5{,}988}% spike/simpy/gg1.py 1000000, field run_ms, median of 5
+\newcommand{\QueueSimpyReps}{5}% SIMPY_REPS
+\newcommand{\QueueSimpyRssMB}{61}% /usr/bin/time -l spike/simpy/gg1.py 1000000, the same
+\newcommand{\QueueSimpyRunMs}{5{,}868}% paper/bench_simpy.py 1000000 (env.run()), median of 5
+\newcommand{\QueueTotalWait}{12{,}889{,}729}% queue.main 1000000 (blood build queue.main, default flags) and spike/simpy/gg1.py 1000000, field total_wait (equal)
+\newcommand{\QueueWakes}{4{,}000{,}001}% queue.main 1000000 (blood build queue.main, default flags), field events
+\newcommand{\SimpyCases}{124}% ls differential/simpy_cases/[0-9]*.py | wc -l
+\newcommand{\SimpyVersion}{4.1.2}% importlib.metadata.version('simpy')
+\newcommand{\StatFaultsCaught}{34}% the same, faults with at least one failing test
+\newcommand{\StatFaultsPlanted}{34}% python verification/stats/faults.py
+\newcommand{\TestLines}{11{,}335}% the same for *_tests.blood in the root
+\newcommand{\TestsFailed}{0}% BLOOD_NO_VERDICT_CACHE=1 blood test
+\newcommand{\TestsPassed}{710}% BLOOD_NO_VERDICT_CACHE=1 blood test
+\newcommand{\TestsSkipped}{3}% BLOOD_NO_VERDICT_CACHE=1 blood test
+\newcommand{\TreeDiffer}{0}% differential/trees.sh
+\newcommand{\TreeModels}{10{,}000}% differential/trees.sh, both sets of flags
+\newcommand{\WasmBytes}{96{,}969}% wc -c web/site/lab.wasm (web/build.sh: --opt 2 --lto full)
+\newcommand{\WasmChecks}{17}% node web/site/engine.test.mjs, lines that begin with ok
+\newcommand{\WasmGzip}{36{,}660}% gzip -9 -c web/site/lab.wasm | wc -c
+\newcommand{\WasmMismatches}{0}% the same, field oracle_mismatches, most
+\newcommand{\WasmMs}{364}% node paper/bench_wasm.mjs 1000000 3 2.7, field ms, median of 5
+\newcommand{\WasmWakes}{4{,}000{,}001}% the same, field wakes
