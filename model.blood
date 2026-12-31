@@ -305,18 +305,22 @@ priv fn record_wake(mut sim: Sim, e: Event<f64>, pid: u64, wake: Wake) {
         .Filled { container, .. } => {
             kind = KIND_FILLED
             resource = .Some(container.index)
+            detail = std.f64.to_bits(sim.level(container))
         }
         .Drawn { container, .. } => {
             kind = KIND_DRAWN
             resource = .Some(container.index)
+            detail = std.f64.to_bits(sim.level(container))
         }
         .Stored { store, .. } => {
             kind = KIND_STORED
             resource = .Some(store.index)
+            detail = sim.stored(store)
         }
-        .Got { store, .. } => {
+        .Got { store, item, .. } => {
             kind = KIND_GOT
             resource = .Some(store.index)
+            detail = item.handle ^ std.f64.to_bits(item.key)
         }
     }
     sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail })

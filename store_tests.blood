@@ -399,13 +399,28 @@ test "a process that waits for a store is unfinished" {
 test "the trace has a line for a put and for a get" {
     let m = Model.new<Trader>()
     m.sim.add_store(1)
-    let s = m.sim.add_store(1)
+    let s = m.sim.add_store(2)
     m.sim.trace.start()
-    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Take])
+    trade(mut m, s, [.Put { key: 0.0, handle: 7 }, .Put { key: 0.0, handle: 8 }, .Take])
     m.run()
     let lines = Model.finish(move m)?.trace.lines()
-    assert lines[1] == "0000000000000000 N 1 11 0 1 0"
-    assert lines[2] == "0000000000000000 N 2 12 0 1 0"
+    // The last word is the number of items after a put, and the item after a get.
+    assert lines[1] == "0000000000000000 N 1 11 0 1 1"
+    assert lines[3] == "0000000000000000 N 3 12 0 1 7"
+}
+
+test "runs that hand over different items have different traces" {
+    let traces: Vec<str> = []
+    for item in [Item { key: 1.0, handle: 1 }, Item { key: 1.0, handle: 2 }, Item { key: 2.0, handle: 1 }, Item { key: 2.0, handle: 2 }] {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(1)
+        m.sim.trace.start()
+        trade(mut m, s, [.Put { key: item.key, handle: item.handle }, .Take])
+        m.run()
+        let trace = Model.finish(move m)?.trace
+        assert !traces.contains(trace)
+        traces.push(trace)
+    }
 }
 
 // Makers put `left` items one after the other and eaters take them, with states that hold
