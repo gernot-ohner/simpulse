@@ -74,6 +74,16 @@ test "experiment: replication n starts each stream of the seed at substream n" {
     }
 }
 
+test "experiment: more replications leave the first ones as they were" {
+    let gap = Dist.exponential(1.0 / 1.5)?
+    let service = Dist.exponential(1.0)?
+    let few = exp_plan(3).run() { r => try exp_queue(2, gap, service, r) }?
+    let more = exp_plan(5).run() { r => try exp_queue(2, gap, service, r) }?
+    for i in 0..3 { assert few.records[i] == more.records[i] }
+    // Replication 4 by itself is replication 4 of the experiment.
+    assert exp_queue(2, gap, service, exp_plan(5).replication(4))? == more.records[4]
+}
+
 test "experiment: a replication gets its index, the warm-up and the stop time" {
     let e = exp_plan(4)
     let _ = e.run() { r =>
