@@ -113,9 +113,16 @@ priv fn tree(mut g: Rng, mut kept: Vec<Node>, mut nodes: Vec<Node>, depth: u64, 
     nodes.push(Node { kind, what: 0, t, first })
 }
 
+// How `settle` deals with the leaves: whether operations on the container are cancelled, and
+// whether requests that have been granted are left and not collected.
+@derive(Copy)
+priv struct Settling { drop: bool, leave: bool }
+
 // Deals with the leaves outside first..=last: collects or leaves requests, cancels operations
 // on the container if `drop`, except node `spare`.
-priv fn settle(mut g: Rng, flags: u64, nodes: Vec<Node>, first: u64, last: u64, drop: bool, spare: u64, leave: bool, mut units: Vec<simpulse.Unit>, pid: u64, mut sim: simpulse.Sim) {
+priv fn settle(mut g: Rng, flags: u64, nodes: Vec<Node>, first: u64, last: u64, how: Settling, spare: u64, mut units: Vec<simpulse.Unit>, pid: u64, mut sim: simpulse.Sim) {
+    let drop = how.drop
+    let leave = how.leave
     for i in 0..nodes.len() {
         if i >= first && i <= last { continue }
         let n = nodes[i]
@@ -177,14 +184,14 @@ impl simpulse.Process for Actor {
             if c == 3 {
                 let j = g.pick(last + 1)
                 if j == last || (nodes[j].kind >= 6 && flags / 2 % 2 == 0) { c = 1 } else {
-                    settle(mut g, flags, nodes, nodes[j].first, j, g.pick(2) == 0, last + 1, true, mut units, pid, mut sim)
+                    settle(mut g, flags, nodes, nodes[j].first, j, Settling { drop: g.pick(2) == 0, leave: true }, last + 1, mut units, pid, mut sim)
                     nodes = sub(nodes, j)
                     c = 1
                 }
             }
             if c == 0 {
                 let k = choose(mut g, nodes, flags / 2 % 2 == 1)
-                settle(mut g, flags, nodes, last + 1, last + 1, g.pick(2) == 0 && (k > last || nodes[k].kind < 6), k, true, mut units, pid, mut sim)
+                settle(mut g, flags, nodes, last + 1, last + 1, Settling { drop: g.pick(2) == 0 && (k > last || nodes[k].kind < 6), leave: true }, k, mut units, pid, mut sim)
                 if k <= last { kept.push(nodes[k]) }
             }
             if c == 2 {
@@ -205,13 +212,13 @@ impl simpulse.Process for Actor {
             let drop = g.pick(2) == 0
             if j < last && nodes[j].kind >= 6 && !sim.happened(nodes[j].t) && (flags / 4 % 2 == 1 || !has_ask(nodes, nodes[j].first, j)) {
                 note(pid, 3100 + j, mut sim)
-                settle(mut g, flags, nodes, nodes[j].first, j, drop, last + 1, false, mut units, pid, mut sim)
+                settle(mut g, flags, nodes, nodes[j].first, j, Settling { drop, leave: false }, last + 1, mut units, pid, mut sim)
                 nodes = sub(nodes, j)
                 sim.rejoin(nodes[nodes.len() - 1].t)
                 return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
             }
             let k = choose(mut g, nodes, true)
-            settle(mut g, flags, nodes, last + 1, last + 1, drop && (k > last || nodes[k].kind < 6), k, false, mut units, pid, mut sim)
+            settle(mut g, flags, nodes, last + 1, last + 1, Settling { drop: drop && (k > last || nodes[k].kind < 6), leave: false }, k, mut units, pid, mut sim)
             if k <= last { kept.push(nodes[k]) }
         }
         nodes = []

@@ -25,7 +25,7 @@ rm "$TMP/copy/"*_tests.blood
 cp -R differential "$TMP/copy"
 sed 's/^priv const PER_PAGE: u64 = 256$/priv const PER_PAGE: u64 = 2/' pages.blood > "$TMP/copy/pages.blood"
 grep -q '^priv const PER_PAGE: u64 = 2$' "$TMP/copy/pages.blood" || fail "pages.blood has no line 'priv const PER_PAGE: u64 = 256'"
-printf 'Workspace {\n    members: [".", "differential"]\n    toolchain: "0.0.28"\n}\n' > "$TMP/copy/workspace.blood"
+printf 'Workspace {\n    members: [".", "differential"]\n    toolchain: "0.0.29"\n}\n' > "$TMP/copy/workspace.blood"
 (cd "$TMP/copy" && build "$TMP/churn_small")
 
 differ=0

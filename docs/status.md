@@ -2,7 +2,7 @@
 
 What has been built, milestone by milestone, and what has not. The [README](../README.md) says how to use simpulse; its known limits are [there](../README.md#known-limits) too.
 
-The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.29), and the spec marks which of its statements about Blood were verified against a compiler and which are still proposals.
 
 - M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](../spike/README.md).
 - M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
