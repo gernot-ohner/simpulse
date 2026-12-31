@@ -81,7 +81,7 @@ code=0
 echo "procs=$limit hung and was stopped after 10 s, as expected (carrier_limit=$limit)"
 
 step "SimPy 4.1: event priorities"
-[ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see the README"
+[ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see docs/maintaining.md"
 "$PYTHON" -I spike/simpy/priority.py
 
 step "SimPy 4.1: machines that break down, for machine_tests.blood"

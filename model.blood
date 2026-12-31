@@ -63,77 +63,108 @@ pub struct Report {
 /// leave the function with `?`. Make distributions before `Model.new`. A function may build a
 /// model and return it.
 ///
-/// An example with one clerk and 1000 customers. They come at random, one per unit of time on
-/// average, and the clerk needs a random time for each, 0.8 on average. The source draws both,
-/// because processes cannot share a stream of random numbers:
+/// The example is that of the README: customers come every 4 minutes on average and need a clerk for 6,
+/// both at random, and the program compares two clerks with three. The source draws for its
+/// customers, because processes cannot share a stream of random numbers:
 ///
-///     namespace app
+///     namespace shop
+///
+///     // Every process is a variant of one enum: a variant for each point at which it waits, with what
+///     // it needs to go on.
+///     linear enum Actor {
+///         Source { left: u64, gaps: simpulse.RngStream, services: simpulse.RngStream, gap: simpulse.Dist, service: simpulse.Dist, clerks: simpulse.ResourceId },
+///         Arriving { service: f64, clerks: simpulse.ResourceId },
+///         Queued { arrived: f64, service: f64 },
+///         Served { unit: simpulse.Unit },
+///         Gone,
+///     }
 ///
 ///     const WAIT: u64 = 0
 ///
-///     linear enum Bank {
-///         Source { clerk: simpulse.ResourceId, left: u64, gap: simpulse.Dist, gaps: simpulse.RngStream, service: simpulse.Dist, services: simpulse.RngStream },
-///         Customer { clerk: simpulse.ResourceId, service: f64 },
-///         Queued { arrived: f64, service: f64 },
-///         Served { unit: simpulse.Unit },
-///         Done,
-///     }
-///
-///     impl simpulse.Process for Bank {
-///         fn step(move p: Bank, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Bank>) -> Bank {
-///             match move p {
-///                 .Source { clerk, left, gap, gaps, service, services } => {
-///                     sim.spawn(mut born, move Bank.Customer { clerk, service: services.draw(service) })
-///                     if left == 1 {
+///     impl simpulse.Process for Actor {
+///         // Called each time the process is woken. Returns the state in which it waits next.
+///         fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+///             match move a {
+///                 .Source { left, gaps, services, gap, service, clerks } => {
+///                     if wake is .Held { .. } {
+///                         sim.spawn(mut born, Actor.Arriving { service: services.draw(service), clerks })
+///                         left -= 1
+///                     }
+///                     if left == 0 {
 ///                         sim.end(pid, 0.0)
-///                         return Bank.Done
+///                         return Actor.Gone
 ///                     }
 ///                     sim.hold(pid, gaps.draw(gap))
-///                     Bank.Source { clerk, left: left - 1, gap, gaps, service, services }
+///                     Actor.Source { left, gaps, services, gap, service, clerks }
 ///                 }
-///                 .Customer { clerk, service } => {
-///                     sim.request(clerk, pid)
-///                     Bank.Queued { arrived: sim.now(), service }
+///                 .Arriving { service, clerks } => {
+///                     sim.request(clerks, pid)
+///                     Actor.Queued { arrived: sim.now(), service }
 ///                 }
 ///                 .Queued { arrived, service } => match sim.collect() {
 ///                     .Some(unit) => {
 ///                         sim.observe(WAIT, sim.now() - arrived)
 ///                         sim.hold(pid, service)
-///                         Bank.Served { unit }
+///                         Actor.Served { unit }
 ///                     }
-///                     .None => Bank.Queued { arrived, service }
-///                 }
+///                     .None => Actor.Queued { arrived, service }
+///                 },
 ///                 .Served { unit } => {
 ///                     sim.release(move unit)
 ///                     sim.end(pid, 0.0)
-///                     Bank.Done
+///                     Actor.Gone
 ///                 }
-///                 .Done => Bank.Done
+///                 .Gone => Actor.Gone
 ///             }
 ///         }
 ///
-///         fn close(move p: Bank, pid: u64, mut sim: simpulse.Sim) {
-///             match move p {
-///                 .Served { unit } => sim.release(move unit)
+///         // Called for each process when the model is finished: a unit still held goes back.
+///         fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+///             match move a {
+///                 .Served { unit } => sim.release(move unit),
 ///                 .Source { .. } => {}
-///                 .Customer { .. } => {}
+///                 .Arriving { .. } => {}
 ///                 .Queued { .. } => {}
-///                 .Done => {}
+///                 .Gone => {}
 ///             }
 ///         }
+///
+///         // `Gone` holds nothing, so the memory of customers who have left can be used again.
+///         fn closes_quietly() -> bool { true }
 ///     }
 ///
-///     pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.ModelError, simpulse.DistError } {
-///         let gap = simpulse.Dist.exponential(1.0)?
-///         let service = simpulse.Dist.exponential(0.8)?
-///         let streams = simpulse.RngStreams.new()
-///         let m = simpulse.Model.new<Bank>()
-///         let clerk = m.sim.add_resource(1)
-///         m.spawn(move Bank.Source { clerk, left: 1000, gap, gaps: streams.open(), service, services: streams.open() })
+///     // One replication: 10,000 customers. Returns their mean wait in minutes.
+///     fn mean_wait(clerks: u64, gap: simpulse.Dist, service: simpulse.Dist, replication: u64) -> f64 fails { simpulse.ModelError } {
+///         let gaps = simpulse.RngStream.nth(simpulse.RngState.default(), 0)
+///         let services = simpulse.RngStream.nth(simpulse.RngState.default(), 1)
+///         gaps.reset_to_substream(replication)
+///         services.reset_to_substream(replication)
+///         let m = simpulse.Model.new<Actor>()
+///         let desk = m.sim.add_resource(clerks)
+///         m.spawn(Actor.Source { left: 10000, gaps, services, gap: gap.clone(), service: service.clone(), clerks: desk })
 ///         m.run()
+///         // Fails if the model has made a mistake, such as a negative hold.
 ///         let report = simpulse.Model.finish(move m)?
-///         let waits = report.tally(WAIT, 0.0)
-///         std.sys.Stdio.write_out("${waits.count()} served, mean wait ${waits.mean() ?? 0.0}\n")?
+///         report.tally(WAIT, 0.0).mean() ?? 0.0
+///     }
+///
+///     pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.EstimateError } {
+///         let gap = simpulse.Dist.exponential(4.0)?
+///         let service = simpulse.Dist.exponential(6.0)?
+///         for clerks in 2..=3 {
+///             let waits = simpulse.replicate(20) { r => mean_wait(clerks, gap, service, r)? } catch {
+///                 // Says which mistake and in which process. Uncaught, it would only print its type.
+///                 mistake => {
+///                     std.sys.Stdio.eprintln("the model is wrong: $mistake")
+///                     return 1
+///                 }
+///             }
+///             let e = waits.estimate(0.95)?
+///             let mean = std.text.fmt_f64_fixed(e.mean, 2)
+///             let half_width = std.text.fmt_f64_fixed(e.half_width, 2)
+///             std.sys.Stdio.write_out("$clerks clerks: mean wait $mean min, 95% interval +/- $half_width\n")?
+///         }
+///         0
 ///     }
 pub linear struct Model<P> {
     /// The simulation state. Before the run, add resources, containers, stores and signals to it:
@@ -153,7 +184,7 @@ pub linear struct Model<P> {
 }
 
 /// An empty simulation at time 0, SimPy's `simpy.Environment()`. Name the type of the model's
-/// processes: `simpulse.Model.new<Bank>()`.
+/// processes: `simpulse.Model.new<Actor>()`.
 pub fn Model.new<P: ?Discard>() -> Model<P> {
     Model { sim: new_sim(), procs: Vec.new_linear(), placed: 0, attic: Vec.new_linear(), born: Vec.new_linear() }
 }
@@ -594,7 +625,9 @@ priv fn reject_kept(mut sim: Sim, first: u64) {
 
 /// Ends the simulation, closes every process and returns the `Report`: `simpulse.Model.finish(move
 /// m)?`. Fails with the first mistake that the model made, if it made one; until then nothing
-/// tells of it but `sim.failure`.
+/// tells of it but `sim.failure`. A program that lets this failure leave `main` prints the name of
+/// its type and nothing else, so catch it and print it, as the example of `simpulse.Model` does:
+/// `ModelError.BadDelay { pid: 1 }`.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
     if !m.born.is_empty_linear() { m.adopt() }
     vacate(mut m)

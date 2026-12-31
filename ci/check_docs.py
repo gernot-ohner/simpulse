@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fails when README.md or docs/simpy-to-simpulse.md says something about code that is not so.
+"""Fails when the documentation says something about code that is not so.
 
   ci/check_docs.py          needs `blood` on PATH, or BLOOD=path
 
-1. A code block after one of these comments is compared with the repository:
+1. In the pages of REQUIRED, a code block after one of these comments is compared with the repository:
      <!-- code: PATH -->            the block is the whole file
      <!-- code: PATH as NAME -->    the same, but for the namespace, which is NAME in the block
      <!-- part of: PATH -->         the block is a run of lines of the file, indentation aside
@@ -12,7 +12,9 @@
    types, variants and public fields. The SimPy column and Python blocks are left out.
 3. Every piece of code in the simpulse column of that page is in docs/code, word for word. That is a
    package of the workspace, so `blood check` has compiled it.
-4. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
+4. Every example in a doc comment of the library is in docs/code, paragraph by paragraph and indentation aside,
+   and the one of `simpulse.Model` is the README's first model, whole.
+5. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
    package in which `blood check` accepts the first model.
 
 ci/check_docs_tests.py plants a fault for each check.
@@ -28,12 +30,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 README = 'README.md'
 TABLE = 'docs/simpy-to-simpulse.md'
+GUIDE = 'docs/porting-from-simpy.md'
+CONCEPTS = 'docs/concepts.md'
+SHOP = 'examples/job_shop/README.md'
 CODE = 'docs/code'
 # Without these the first check would pass on a page that has lost its comments.
 REQUIRED = {
-    README: ['code: docs/code/main.blood', 'output of: shop.main', 'code: docs/code/calendar.blood as app', 'output of: shop.calendar.main'],
+    README: ['code: docs/code/main.blood', 'output of: shop.main'],
     TABLE: ['part of: docs/code/machine_tests.blood', 'part of: docs/code/patience_tests.blood'],
+    GUIDE: ['part of: examples/job_shop/shop.blood', 'part of: docs/code/breakdown_tests.blood', 'part of: docs/code/recipes_tests.blood'],
+    CONCEPTS: ['code: docs/code/calendar.blood as app', 'output of: shop.calendar.main'],
+    SHOP: ['output of: job_shop.main'],
 }
+# The file whose doc comment has the README's first model.
+STARTER = 'model.blood'
+# Indented lines of doc comments that show text and not Blood.
+NOT_CODE = ['time priority sequence kind process resource detail']
 
 MARKER = re.compile(r'^<!-- (code|part of|output of): (\S+)(?: as (\w+))? -->$')
 FENCE = re.compile(r'^```(\w*)$')
@@ -201,7 +213,51 @@ def compiled_problems(page, text, sources):
     return problems
 
 
-# --- 4. The install command ---
+# --- 4. Doc comments ---
+
+def doc_examples(source):
+    """The indented parts of the doc comments, each with the number of its first line and with its blank lines."""
+    examples, block = [], []
+    for number, line in enumerate(source.split('\n') + [''], 1):
+        text = re.match(r'^\s*///(?: {5}(.*)|\s*)$', line)
+        if text and (text.group(1) is not None or block):
+            block.append((number, text.group(1) or ''))
+            continue
+        while block and not block[-1][1]:
+            block.pop()
+        if block:
+            examples.append((block[0][0], [line for _, line in block]))
+        block = []
+    return examples
+
+
+def doc_problems(path, source, sources):
+    problems = []
+    inside = [dedent(code.split('\n')) for code in sources]
+    for first, block in doc_examples(source):
+        start = 0
+        for i in range(len(block) + 1):
+            if i < len(block) and block[i]:
+                continue
+            have = dedent(block[start:i])
+            found = any(code[k:k + len(have)] == have for code in inside for k in range(len(code)))
+            if not found and have != NOT_CODE:
+                problems.append(f'{path}:{first + start}: an example that is not in {CODE}, so nothing compiles it:\n' + '\n'.join(have))
+            start = i + 1
+    return problems
+
+
+def starter_problems(path, source, program):
+    want = program.rstrip('\n').split('\n')
+    blocks = [block for _, block in doc_examples(source)]
+    if want in blocks:
+        return []
+    longest = max(blocks, key=len, default=[])
+    diff = '\n'.join(difflib.unified_diff(want, longest, f'{CODE}/main.blood', f'{path}, the doc comment', lineterm='', n=0))
+    return [f'{path}: no doc comment has the first model of the README\n{diff}']
+
+
+# --- 5. The install command ---
 
 def install_flags(text):
     """What follows the address in the first `blood pkg add` of the page, or None if there is no such line."""
@@ -261,11 +317,15 @@ def main():
     table = read(TABLE)
     problems += name_problems(TABLE, table, library, own)
     problems += compiled_problems(TABLE, table, sources)
+    for path in sorted(ROOT.glob('*.blood')):
+        if not path.name.endswith('_tests.blood'):
+            problems += doc_problems(path.name, path.read_text(), sources)
+    problems += starter_problems(STARTER, read(STARTER), read(f'{CODE}/main.blood'))
     problems += install_problems(README, read(README), blood)
     if problems:
         sys.exit('\n'.join(problems))
     count = sum(len(spans(part)) for _, kind, part in parse(table) if kind == 'simpulse')
-    print(f'ok: the marked blocks of {" and ".join(REQUIRED)}, and {count} pieces of code in the table; the install command works')
+    print(f'ok: the marked blocks of {", ".join(REQUIRED)}, the examples in the doc comments, and {count} pieces of code in the table; the install command works')
 
 
 if __name__ == '__main__':

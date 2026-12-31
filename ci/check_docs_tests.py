@@ -135,5 +135,46 @@ class Compiled(unittest.TestCase):
         self.assertEqual(docs.cells('| `a \\| b` | c |'), ['`a | b`', 'c'])
 
 
+class DocComments(unittest.TestCase):
+    code = '    sim.hold(pid, d)\n    match w { .Held { .. } => {} }\n'
+    source = '''/// Holds. Like this:
+///
+///     sim.hold(pid, d)
+///
+///     match w { .Held { .. } => {} }
+/// And no more.
+pub fn hold() {}
+
+    /// A member, with an example of its own:
+    ///
+    ///     sim.hold(pid, d)
+    pub x: u64
+'''
+
+    def test_the_examples_of_a_source(self):
+        self.assertEqual(
+            docs.doc_examples(self.source),
+            [(3, ['sim.hold(pid, d)', '', 'match w { .Held { .. } => {} }']), (11, ['sim.hold(pid, d)'])],
+        )
+
+    def test_an_example_that_is_compiled(self):
+        self.assertEqual(docs.doc_problems('sim.blood', self.source, [self.code]), [])
+
+    def test_an_example_that_is_not(self):
+        [problem] = docs.doc_problems('sim.blood', self.source.replace('.Held', '.Hold'), [self.code])
+        self.assertIn('sim.blood:5', problem)
+        self.assertIn('.Hold', problem)
+
+    def test_text_that_is_not_code(self):
+        self.assertEqual(docs.doc_problems('t.blood', f'///     {docs.NOT_CODE[0]}\n', [CODE]), [])
+
+    def test_the_starter_models_agree(self):
+        comment = ''.join(f'///     {line}'.rstrip() + '\n' for line in CODE.rstrip('\n').split('\n'))
+        self.assertEqual(docs.starter_problems('model.blood', f'/// Start here.\n///\n{comment}pub struct M {{}}\n', CODE), [])
+        [problem] = docs.starter_problems('model.blood', f'/// Start here.\n///\n{comment.replace("hold", "wait")}pub struct M {{}}\n', CODE)
+        self.assertIn('sim.wait', problem)
+        self.assertEqual(len(docs.starter_problems('model.blood', '/// No example.\n', CODE)), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

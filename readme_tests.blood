@@ -1,7 +1,7 @@
 namespace simpulse
 
-// The kernel snippet of README.md, kept compiling. Change both together.
-test "the README's kernel example runs as written" {
+// The second snippet of docs/concepts.md, "The kernel", kept compiling. Change both together.
+test "the kernel example of docs/concepts.md runs as written" {
     let c = simpulse.Calendar.new<f64>()
     c.trace.start()
     let a = c.schedule(2.5, .Normal, 7, 0)?   // delay, priority, target, tag

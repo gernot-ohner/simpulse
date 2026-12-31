@@ -1,0 +1,225 @@
+/// A machine shop: mills that break down, one queue in which rush jobs go first, and what a run of
+/// it measures. README.md has the question it answers, and main.blood the experiment.
+///
+/// Every mill is a process. It takes jobs from the queue, counts its running hours, breaks down when
+/// they are up, is repaired and finishes the job it was on. All times are in hours.
+namespace job_shop
+
+/// The shop as its owner describes it.
+pub struct Shop {
+    pub mills: u64,
+    /// The time from the arrival of one job to that of the next.
+    pub gap: simpulse.Dist,
+    /// The time that a job needs on a mill.
+    pub work: simpulse.Dist,
+    /// The share of rush jobs, from 0.0 to 1.0. A rush job goes before all others that wait, and
+    /// does not stop one that is on a mill.
+    pub rush_share: f64,
+    /// The running hours of a mill from a repair to the next breakdown. An idle mill does not wear.
+    pub uptime: simpulse.Dist,
+    pub repair: simpulse.Dist,
+}
+
+/// The lognormal distribution with this mean and standard deviation, a usual choice for job times:
+/// never negative, and now and then a long one. `Dist.lognormal` itself takes the mean and the
+/// deviation of the logarithm, which nobody in a shop knows.
+pub fn lognormal(mean: f64, deviation: f64) -> simpulse.Dist fails { simpulse.DistError } {
+    let ratio = deviation / mean
+    let variance = std.f64.ln(1.0 + ratio * ratio)
+    simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))?
+}
+
+/// What one run measures. A wait lasts from the arrival of a job until a mill starts on it.
+@derive(Copy, Eq, Show)
+pub struct Waits {
+    /// The mean wait of the normal jobs, and of the rush jobs.
+    pub normal: f64,
+    pub rush: f64,
+    /// The share of the normal jobs that wait longer than `LONG_WAIT`.
+    pub long: f64,
+}
+
+/// One shift.
+pub const LONG_WAIT: f64 = 8.0
+
+pub const NORMAL: str = "normal wait"
+pub const RUSH: str = "rush wait"
+pub const LONG: str = "long waits"
+
+impl simpulse.Measures for Waits {
+    fn list(w: Waits) -> Vec<simpulse.Measure> {
+        [
+            simpulse.Measure { name: NORMAL, value: w.normal },
+            simpulse.Measure { name: RUSH, value: w.rush },
+            simpulse.Measure { name: LONG, value: w.long },
+        ]
+    }
+}
+
+// The keys under which the mills note what they see.
+priv const NORMAL_WAIT: u64 = 0
+priv const RUSH_WAIT: u64 = 1
+priv const IS_LONG: u64 = 2
+
+// The random streams: three for the jobs, then two for each mill. Because every mill has streams of
+// its own, mills 1 to 3 break down after the same running hours whether or not there is a fourth.
+priv const GAPS: u64 = 0
+priv const WORKS: u64 = 1
+priv const KINDS: u64 = 2
+priv const FIRST_MILL: u64 = 3
+
+// The queue hands out the item with the smallest key. The key of a job is its number, so jobs leave
+// in the order in which they came, and a rush job counts as having come this many jobs earlier.
+// Equal keys would not leave in the order of arrival, so no two jobs may have the same.
+priv const RUSH_LEAD: f64 = 1.0e12
+
+// Where a process finds the jobs. An item in a store is only a key and a number, so what belongs to
+// job n is entry n of three lists that all processes can read.
+@derive(Copy)
+priv struct Jobs {
+    queue: simpulse.StoreId,
+    arrivals: simpulse.SeriesId,
+    works: simpulse.SeriesId,
+    // 1.0 for a rush job, 0.0 for a normal one.
+    rush: simpulse.SeriesId,
+}
+
+// What a mill takes along from state to state.
+priv struct Mill {
+    // The running hours until the next breakdown.
+    hours_left: f64,
+    uptime: simpulse.Dist,
+    repair: simpulse.Dist,
+    uptimes: simpulse.RngStream,
+    repairs: simpulse.RngStream,
+}
+
+// The processes: one source and the mills. No state holds a `simpulse.Unit`, so this is not a `linear
+// enum`; a `Mill` owns random streams, so it cannot be `@derive(Copy)` either. It is a plain enum,
+// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.28 moves only
+// the last owned field of a pattern and copies the others.
+enum Actor {
+    // Waits for the arrival of job `next`.
+    Source { next: u64, jobs: Jobs },
+    // Waits for a job.
+    Idle { jobs: Jobs, mill: Mill },
+    // Runs until the job is done.
+    Finishing { jobs: Jobs, mill: Mill },
+    // Runs until the mill breaks down, with `left` hours of the job still to do.
+    Failing { left: f64, jobs: Jobs, mill: Mill },
+    // Stands still until it is repaired.
+    InRepair { left: f64, jobs: Jobs, mill: Mill },
+    Done,
+}
+
+// Asks for the next job.
+priv fn take_job(mut sim: simpulse.Sim, pid: u64, jobs: Jobs, move mill: Mill) -> Actor {
+    sim.get(jobs.queue, pid)
+    Actor.Idle { jobs, mill }
+}
+
+// Runs the mill on a job that needs `work` more hours: to its end, or until the mill breaks down if
+// that comes first. The mill knows when that will be, so nobody has to interrupt it.
+priv fn run_mill(mut sim: simpulse.Sim, pid: u64, work: f64, jobs: Jobs, move mill: Mill) -> Actor {
+    if work <= mill.hours_left {
+        mill.hours_left -= work
+        sim.hold(pid, work)
+        return Actor.Finishing { jobs, mill }
+    }
+    sim.hold(pid, mill.hours_left)
+    Actor.Failing { left: work - mill.hours_left, jobs, mill }
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { next, jobs } => {
+                // `sim.put` wakes the source too, to say that the job is in the queue. The source is
+                // waiting for the next arrival by then and goes on waiting.
+                if wake is .Stored { .. } { return Actor.Source { next, jobs } }
+                // The other wakes are the start and an arrival.
+                if wake is .Held { .. } {
+                    let lead = if sim.series_value(jobs.rush, next) > 0.0 { RUSH_LEAD } else { 0.0 }
+                    sim.put(jobs.queue, simpulse.Item { key: next.to_f64() - lead, handle: next }, pid)
+                    next += 1
+                }
+                if next == sim.series_len(jobs.arrivals) {
+                    sim.end(pid, 0.0)
+                    return Actor.Done
+                }
+                sim.hold(pid, sim.series_value(jobs.arrivals, next) - sim.now())
+                Actor.Source { next, jobs }
+            }
+            .Idle { jobs, mill } => {
+                // The first wake is `Wake.Start`; every later one brings a job.
+                let .Got { item, .. } = wake else { return take_job(mut sim, pid, jobs, move mill) }
+                let job = item.handle
+                let wait = sim.now() - sim.series_value(jobs.arrivals, job)
+                if sim.series_value(jobs.rush, job) > 0.0 {
+                    sim.observe(RUSH_WAIT, wait)
+                } else {
+                    sim.observe(NORMAL_WAIT, wait)
+                    // The mean of ones and zeros is the share of the ones.
+                    sim.observe(IS_LONG, if wait > LONG_WAIT { 1.0 } else { 0.0 })
+                }
+                run_mill(mut sim, pid, sim.series_value(jobs.works, job), jobs, move mill)
+            }
+            .Finishing { jobs, mill } => take_job(mut sim, pid, jobs, move mill),
+            .Failing { left, jobs, mill } => {
+                sim.hold(pid, mill.repairs.draw(mill.repair))
+                Actor.InRepair { left, jobs, mill }
+            }
+            .InRepair { left, jobs, mill } => {
+                mill.hours_left = mill.uptimes.draw(mill.uptime)
+                run_mill(mut sim, pid, left, jobs, move mill)
+            }
+            .Done => Actor.Done
+        }
+    }
+
+    // No state holds anything that has to go back, so there is nothing to do.
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+/// Runs the shop once, up to the stop time of `r`, and returns what it measured after the warm-up.
+pub fn run_shop(shop: Shop, r: simpulse.Replication) -> Waits fails { simpulse.ModelError } {
+    // All jobs are drawn before the run, so that job n is the same for any number of mills. If the
+    // mills drew them, the order in which the mills come free would decide who gets which number.
+    let gaps = r.stream(GAPS)
+    let works = r.stream(WORKS)
+    let kinds = r.stream(KINDS)
+    let arrivals: Vec<f64> = []
+    let work: Vec<f64> = []
+    let rush: Vec<f64> = []
+    let time = gaps.draw(shop.gap)
+    while time < r.stop_time {
+        arrivals.push(time)
+        work.push(works.draw(shop.work))
+        rush.push(if kinds.next() < shop.rush_share { 1.0 } else { 0.0 })
+        time += gaps.draw(shop.gap)
+    }
+
+    // From here to `Model.finish` nothing may leave the function with `?`.
+    let m = simpulse.Model.new<Actor>()
+    let jobs = Jobs {
+        queue: m.sim.add_priority_store(std.u64.MAX),
+        arrivals: m.sim.add_series(move arrivals),
+        works: m.sim.add_series(move work),
+        rush: m.sim.add_series(move rush),
+    }
+    m.spawn(Actor.Source { next: 0, jobs })
+    for i in 0..shop.mills {
+        let uptimes = r.stream(FIRST_MILL + 2 * i)
+        let mill = Mill {
+            hours_left: uptimes.draw(shop.uptime),
+            uptime: shop.uptime.clone(),
+            repair: shop.repair.clone(),
+            uptimes,
+            repairs: r.stream(FIRST_MILL + 2 * i + 1),
+        }
+        m.spawn(Actor.Idle { jobs, mill })
+    }
+    r.run(mut m)
+    let report = simpulse.Model.finish(move m)?
+    Waits { normal: r.mean(report, NORMAL_WAIT), rush: r.mean(report, RUSH_WAIT), long: r.mean(report, IS_LONG) }
+}

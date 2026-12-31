@@ -17,7 +17,7 @@ pub enum Wake {
     /// It was interrupted with `sim.interrupt`, SimPy's `simpy.Interrupt`. `by` is the process
     /// that did it, or `.None` if the interrupt came from outside a step. The process no longer
     /// waits for anything but its requests, which stay in their queues; `sim.rejoin` waits for the
-    /// rest again. A hold that was interrupted does not wake it, so it need not be cancelled.
+    /// rest again, and a `sim.get` needs that or `sim.cancel`, or the next item is lost. A hold that was interrupted does not wake it, so it need not be cancelled.
     Interrupted { cause: f64, by: Option<u64> },
     /// A signal it waits for was fired with `value`. The ticket is the one that `sim.wait`
     /// returned.
@@ -295,7 +295,7 @@ priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
 }
 
 /// Creates a process from inside a step, SimPy's `env.process(..)`, and returns its pid:
-/// `sim.spawn(mut born, move Bank.Customer { clerk, service })`. `born` is the list that `step`
+/// `sim.spawn(mut born, Actor.Arriving { service, clerks })`. `born` is the list that `step`
 /// was given. The new process starts at the current time, before the normal events of that time.
 /// Before the run, use `Model.spawn`.
 @inline(always)

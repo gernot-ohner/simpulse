@@ -1,0 +1,97 @@
+namespace job_shop
+
+// The same shop written the other way round, as a SimPy user would: every job is a process, and
+// the mills are a resource with priorities. It has no breakdowns and serves only to check `run_shop`.
+//
+// It also shows when to choose which. Jobs as processes are shorter to write as long as all mills are
+// alike. A mill that has a history of its own, such as its running hours, has to be a process.
+
+priv const RUSH_FIRST: i64 = 0
+priv const NORMAL_LAST: i64 = 1
+
+priv struct Arrivals {
+    rush_share: f64,
+    gap: simpulse.Dist,
+    work: simpulse.Dist,
+    gaps: simpulse.RngStream,
+    works: simpulse.RngStream,
+    kinds: simpulse.RngStream,
+}
+
+linear enum Job {
+    Source { mills: simpulse.ResourceId, arrivals: Arrivals },
+    Arriving { mills: simpulse.ResourceId, rush: bool, work: f64 },
+    Queued { arrived: f64, rush: bool, work: f64 },
+    Milling { unit: simpulse.Unit },
+    Gone,
+}
+
+impl simpulse.Process for Job {
+    fn step(move j: Job, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Job>) -> Job {
+        match move j {
+            .Source { mills, arrivals } => {
+                if wake is .Held { .. } {
+                    let rush = arrivals.kinds.next() < arrivals.rush_share
+                    sim.spawn(mut born, Job.Arriving { mills, rush, work: arrivals.works.draw(arrivals.work) })
+                }
+                sim.hold(pid, arrivals.gaps.draw(arrivals.gap))
+                Job.Source { mills, arrivals }
+            }
+            .Arriving { mills, rush, work } => {
+                // Jobs of equal priority get a mill in the order in which they came.
+                sim.request_with(mills, pid, if rush { RUSH_FIRST } else { NORMAL_LAST }, false)
+                Job.Queued { arrived: sim.now(), rush, work }
+            }
+            .Queued { arrived, rush, work } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(if rush { RUSH_WAIT } else { NORMAL_WAIT }, sim.now() - arrived)
+                    sim.hold(pid, work)
+                    Job.Milling { unit }
+                }
+                .None => Job.Queued { arrived, rush, work }
+            },
+            .Milling { unit } => {
+                sim.release(move unit)
+                sim.end(pid, 0.0)
+                Job.Gone
+            }
+            .Gone => Job.Gone
+        }
+    }
+
+    fn close(move j: Job, pid: u64, mut sim: simpulse.Sim) {
+        match move j {
+            .Milling { unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Gone => {}
+        }
+    }
+
+    fn closes_quietly() -> bool { true }
+}
+
+// The waits of the normal and of the rush jobs in the second model.
+priv fn run_jobs(shop: Shop, r: simpulse.Replication) -> (f64, f64) fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Job>()
+    let mills = m.sim.add_priority_resource(shop.mills)
+    let arrivals = Arrivals { rush_share: shop.rush_share, gap: shop.gap.clone(), work: shop.work.clone(), gaps: r.stream(GAPS), works: r.stream(WORKS), kinds: r.stream(KINDS) }
+    m.spawn(Job.Source { mills, arrivals })
+    r.run(mut m)
+    let report = simpulse.Model.finish(move m)?
+    (r.mean(report, NORMAL_WAIT), r.mean(report, RUSH_WAIT))
+}
+
+test "mills as processes and mills as a resource give the same waits" {
+    for mills in 3..=4 {
+        let shop = Shop { uptime: never()?, ..customers_shop(mills)? }
+        for i in 0..5 {
+            let r = experiment(5, 5000.0).replication(i)
+            let waits = run_shop(shop, r)?
+            let (normal, rush) = run_jobs(shop, r)?
+            assert std.f64.abs(waits.normal - normal) < 1.0e-9
+            assert std.f64.abs(waits.rush - rush) < 1.0e-9
+        }
+    }
+}
