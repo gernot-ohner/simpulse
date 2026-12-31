@@ -393,6 +393,9 @@ test('every number in the introduction is checked against the example, the bench
     assert.ok(status.includes('`' + name + '`') && html.includes('<code>' + name + '</code>'), name);
   }
   assert.match(story, /No leaked resources/);
+  assert.match(story, /Independent random streams/);
+  assert.match(story, /Deterministic parallel runs/);
+  assert.match(story, /Runs in the browser/);
   assert.match(story, /seven SimPy tutorial ports/);
   assert.match(story, /eleven distributions/);
   assert.match(story, /confidence intervals for each measure/);

@@ -95,8 +95,14 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     <section id="port" tabindex="-1" aria-labelledby="port-heading">
       <div>
         <h2 id="port-heading">From SimPy to simpulse</h2>
-        <p>Processes, resources, interrupts and conditions map straight across from SimPy, without Python’s generator overhead.</p>
-        <p><strong>No leaked resources.</strong> Forgotten releases are caught at compile time, before a long run ever starts.</p>
+        <p>Processes, resources, interrupts and conditions map straight across from SimPy, plus the simulation tooling SimPy leaves you to build yourself:</p>
+        <ul class="advantages">
+          <li><strong>No leaked resources.</strong> Forgotten releases are caught at compile time, and uncollected grants fail loudly instead of vanishing silently.</li>
+          <li><strong>Independent random streams.</strong> Dedicated streams per source and replication, common random numbers for paired comparisons, and eleven built-in distributions.</li>
+          <li><strong>Statistics and confidence intervals.</strong> Warm-up trimming, time-weighted averages, paired comparisons and confidence intervals out of the box.</li>
+          <li><strong>Deterministic parallel runs.</strong> Run replications across multiple cores with bit-for-bit identical results regardless of worker count.</li>
+          <li><strong>Runs in the browser.</strong> Compiles straight to WebAssembly. The live queue lab on this site runs the real library in your browser.</li>
+        </ul>
       </div>
       <table class="mapping">
         <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
