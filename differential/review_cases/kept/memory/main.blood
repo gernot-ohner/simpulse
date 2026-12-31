@@ -1,0 +1,168 @@
+namespace mem
+
+pub linear enum A {
+    Loop { what: u64, left: u64, t: simpulse.Ticket, peer: u64 },
+    Idle,
+    Child { ends: bool },
+    Waiter,
+    Firer,
+    Collector { n: u64, asks: Vec<simpulse.Ticket> },
+    Holder { units: Vec<simpulse.Unit> },
+}
+priv fn sig(i: u64) -> simpulse.SignalId { simpulse.SignalId { index: i } }
+priv const TANK: simpulse.ContainerId = simpulse.ContainerId { index: 0 }
+
+impl simpulse.Process for A {
+    fn step(move a: A, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<A>) -> A {
+        match move a {
+            .Loop { what, left, t, peer } => {
+                if left == 0 { return A.Idle }
+                let n = left - 1
+                if what == 0 { sim.hold(pid, 1.0) }
+                if what == 1 { sim.any_of(pid, [sim.wait(sig(0), pid), sim.hold(pid, 1.0)]) }
+                if what == 2 {
+                    if !(wake is .Start) { sim.cancel(t) }
+                    let w = sim.wait(sig(0), pid)
+                    sim.any_of(pid, [w, sim.hold(pid, 1.0)])
+                    return A.Loop { what, left: n, t: w, peer }
+                }
+                // Waits for a signal and is interrupted by the peer.
+                if what == 3 { sim.wait(sig(0), pid) }
+                if what == 4 {
+                    if !(wake is .Start) { sim.interrupt(peer, 0.0) }
+                    sim.hold(pid, 1.0)
+                }
+                // A condition whose members are cancelled, and not the condition.
+                if what == 5 {
+                    let h = sim.hold(pid, 2.0)
+                    sim.any_of(pid, [h])
+                    sim.cancel(h)
+                    sim.hold(pid, 1.0)
+                }
+                // An inner condition that dies.
+                if what == 6 {
+                    let inner = sim.all_of(pid, [sim.hold(pid, 1.0), sim.hold(pid, 1.0)])
+                    sim.any_of(pid, [inner, sim.hold(pid, 0.5)])
+                }
+                if what == 7 || what == 8 {
+                    sim.spawn(mut born, A.Child { ends: what == 8 })
+                    sim.hold(pid, 1.0)
+                }
+                // Draws and gives up while another draw blocks the queue.
+                if what == 9 {
+                    if !(wake is .Start) { sim.cancel(t) }
+                    let d = sim.draw(TANK, 1.0, pid)
+                    sim.hold(pid, 1.0)
+                    return A.Loop { what, left: n, t: d, peer }
+                }
+                if what == 10 {
+ sim.draw(TANK, 100.0, pid)
+ return A.Idle
+ }
+                if what == 11 {
+                    let s = sim.add_signal()
+                    sim.fire(s, 0.0)
+                    sim.wait(s, pid)
+                }
+                if what == 12 {
+                    let r = simpulse.ResourceId { index: 0 }
+                    if !(wake is .Start) { sim.cancel(t) }
+                    let d = sim.request(r, pid)
+                    sim.hold(pid, 1.0)
+                    return A.Loop { what, left: n, t: d, peer }
+                }
+                if what == 13 { sim.await_end(peer, pid) }
+                // A hold with a long limit that is cancelled at once.
+                if what == 14 {
+                    sim.cancel(sim.hold(pid, 1000000000.0))
+                    sim.hold(pid, 1.0)
+                }
+                A.Loop { what, left: n, t, peer }
+            }
+            .Idle => A.Idle
+            .Child { ends } => {
+                if wake is .Start {
+ sim.hold(pid, 0.5)
+ return A.Child { ends }
+ }
+                if ends { sim.end(pid, 0.0) }
+                A.Idle
+            }
+            .Waiter => {
+                if wake is .Start {
+ sim.wait(sig(0), pid)
+ return A.Waiter
+ }
+                A.Idle
+            }
+            .Firer => {
+                if wake is .Start {
+ sim.hold(pid, 1.0)
+ return A.Firer
+ }
+                sim.fire(sig(0), 1.0)
+                A.Idle
+            }
+            .Collector { n, asks } => {
+                if wake is .Start {
+                    for _ in 0..n { asks.push(sim.request(simpulse.ResourceId { index: 0 }, pid)) }
+                    sim.all_of(pid, asks)
+                    return A.Collector { n, asks }
+                }
+                let units = Vec.new_linear<simpulse.Unit>()
+                for t in asks { if sim.collect_for(t) is .Some(u) { units.push_linear(move u) } }
+                A.Holder { units }
+            }
+            .Holder { units } => A.Holder { units }
+        }
+    }
+    fn close(move a: A, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Loop { .. } => {}
+            .Idle => {}
+            .Child { .. } => {}
+            .Waiter => {}
+            .Firer => {}
+            .Collector { .. } => {}
+            .Holder { units } => { for u in move units { sim.release(move u) } }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow, simpulse.ModelError } {
+    let args = std.os.args()
+    let what = std.num.parse_u64(args[0])?
+    let n = std.num.parse_u64(args[1])?
+    let m = simpulse.Model.new<A>()
+    m.sim.add_signal()
+    let _ = m.sim.add_container(1000.0, 1.0)
+    let _ = m.sim.add_resource(if what == 12 { 1 } else { n })
+    let start = fn_ticket(mut m.sim)
+    if what < 20 {
+        if what == 9 { let _ = m.spawn(A.Loop { what: 10, left: 1, t: start, peer: 0 }) }
+        if what == 12 { let _ = m.spawn(A.Collector { n: 1, asks: [] }) }
+        let peer = if what == 13 { m.spawn(A.Idle) } else { 0 }
+        let me = m.spawn(A.Loop { what, left: n, t: start, peer })
+        if what == 3 || what == 13 { let _ = m.spawn(A.Loop { what: 4, left: n, t: start, peer: me }) }
+    }
+    if what == 20 {
+        for _ in 0..n { let _ = m.spawn(A.Waiter) }
+        let _ = m.spawn(A.Firer)
+    }
+    if what == 21 { let _ = m.spawn(A.Collector { n, asks: [] }) }
+    let _ = m.run()
+    let r = simpulse.Model.finish(move m)?
+    std.sys.Stdio.write_out("${r.events} ${r.now}\n")?
+}
+
+// Any ticket will do.
+priv fn fn_ticket(mut sim: simpulse.Sim) -> simpulse.Ticket {
+    let other = simpulse.Model.new<A>()
+    let pid = other.spawn(A.Idle)
+    let t = other.sim.hold(pid, 0.0)
+    match try simpulse.Model.finish(move other) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    t
+}
