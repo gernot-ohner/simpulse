@@ -105,16 +105,17 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
         let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
         if m.sim.lives[e.target].ended { return 0 }
         detach(mut m.sim, e.target)
-        return m.wake(e, e.target, .Interrupted { cause: blow.cause, by: blow.by })
+        return m.wake(e, e.target, wake_of(blow))
     }
     if kind == KIND_SIGNALLED { return m.execute_signal(e, 2 * index) }
     if kind == KIND_ENDED { return m.execute_signal(e, 2 * e.target + 1) }
     m.execute_met(e, index)
 }
 
-// The grant of the ask in slot `index`.
+// The ask in slot `index` has got what it wanted.
 priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64) -> u64 {
     let ask = m.sim.asks[index]
+    if ask.kind != AskKind.Unit { return m.execute_result(e, index, ask) }
     let in_group = ask.link % 2 == 1
     if in_group { member_happened(mut m.sim, ask.link / 2) }
     if ask.state == AskState.Cancelled {
@@ -129,7 +130,29 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
     }
     m.sim.delivered = index
     let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
-    m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.resource }, ticket })
+    m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
+}
+
+// The same for an operation on a container or a store. Unlike a unit, its result goes nowhere
+// if nobody listens.
+priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64, ask: Ask) -> u64 {
+    // In SimPy too, the queue on the other side comes before the process.
+    if ask.kind == AskKind.Fill || ask.kind == AskKind.Draw {
+        after_container_ask(mut m.sim, ask)
+    } else {
+        after_store_ask(mut m.sim, ask)
+    }
+    let result = result_of(m.sim, ask, Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index })
+    if ask.link % 2 == 1 {
+        member_happened(mut m.sim, ask.link / 2)
+        if is_live(m.sim, ask.link / 2) {
+            park(mut m.sim, index)
+            return 0
+        }
+    }
+    free_ask(mut m.sim, index)
+    if ask.link != link_to(m.sim, ask.pid) { return 0 }
+    m.wake(e, ask.pid, result)
 }
 
 // The signal that `line` names has been fired: tells everybody in its line.
@@ -214,12 +237,14 @@ priv fn Model.step<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
 }
 
 // Takes back the units that process `pid` was granted and has not collected, except those of
-// requests in a condition that it still waits for.
+// requests in a condition that it still waits for. Items are dropped, as in SimPy.
 priv fn check_parked(mut sim: Sim, pid: u64) {
     let slot = sim.lives[pid].parked
     while slot != NOTHING {
         let ask = sim.asks[slot]
-        if ask.link % 2 == 0 || !is_live(sim, ask.link / 2) { reject_uncollected(mut sim, slot) }
+        if ask.link % 2 == 0 || !is_live(sim, ask.link / 2) {
+            if ask.kind == AskKind.Unit { reject_uncollected(mut sim, slot) } else { unpark(mut sim, slot) }
+        }
         slot = ask.next
     }
 }
@@ -228,8 +253,8 @@ priv fn check_parked(mut sim: Sim, pid: u64) {
 priv fn reject_uncollected(mut sim: Sim, slot: u64) {
     let ask = sim.asks[slot]
     unpark(mut sim, slot)
-    give_back(mut sim, ask.resource)
-    fault(mut sim, .UncollectedGrant { pid: ask.pid, resource: ask.resource })
+    give_back(mut sim, ask.object, ask.serial)
+    fault(mut sim, .UncollectedGrant { pid: ask.pid, resource: ask.object })
 }
 
 // Writes the trace line of a wake.
@@ -257,6 +282,27 @@ priv fn record_wake(mut sim: Sim, e: Event<f64>, pid: u64, wake: Wake) {
             detail = process
         }
         .Met { .. } => { kind = KIND_MET }
+        .Preempted { resource: r, by, .. } => {
+            kind = KIND_PREEMPTED
+            resource = .Some(r.index)
+            detail = by
+        }
+        .Filled { container, .. } => {
+            kind = KIND_FILLED
+            resource = .Some(container.index)
+        }
+        .Drawn { container, .. } => {
+            kind = KIND_DRAWN
+            resource = .Some(container.index)
+        }
+        .Stored { store, .. } => {
+            kind = KIND_STORED
+            resource = .Some(store.index)
+        }
+        .Got { store, .. } => {
+            kind = KIND_GOT
+            resource = .Some(store.index)
+        }
     }
     sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail })
 }
@@ -266,7 +312,8 @@ priv fn record_wake(mut sim: Sim, e: Event<f64>, pid: u64, wake: Wake) {
 priv fn drain(mut sim: Sim) -> Vec<bool> {
     let waiting: Vec<bool> = Vec.filled(sim.spawned, false)
     for ask in sim.asks {
-        if ask.state == AskState.Queued || ask.state == AskState.Granted { waiting[ask.pid] = true }
+        let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
+        if pending && (ask.kind == AskKind.Unit || ask.link == link_to(sim, ask.pid)) { waiting[ask.pid] = true }
     }
     for l in sim.listeners {
         if l.state == ListenState.Waiting && l.link == link_to(sim, l.owner) { waiting[l.owner] = true }
@@ -310,7 +357,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, closing, reclaimed } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

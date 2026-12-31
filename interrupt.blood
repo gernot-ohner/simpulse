@@ -13,10 +13,17 @@ priv struct Life {
     parked: u64,
 }
 
-// An interrupt on its way. Interrupts are urgent events at the current time, so they are
+// An interrupt or a preemption on its way. Interrupts are urgent events at the current time, so they are
 // delivered in the order in which they were sent and a queue can hold them.
 @derive(Copy)
-priv struct Blow { cause: f64, by: Option<u64> }
+priv struct Blow {
+    cause: f64,
+    by: Option<u64>,
+    // The resource, and since when the process had a unit of it, for a preemption. NOTHING
+    // for an interrupt.
+    resource: u64,
+    since: f64,
+}
 
 /// Interrupts process `target`: it is woken at the current time with `Wake.Interrupted`,
 /// before the normal events of this time and after the step that sends the interrupt. If it
@@ -42,8 +49,30 @@ pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
         return
     }
     let by: Option<u64> = if sim.running == NOBODY { .None } else { .Some(sim.running) }
-    sim.blows.push_back(Blow { cause, by })
+    sim.blows.push_back(Blow { cause, by, resource: NOTHING, since: 0.0 })
     let _ = sim.cal.schedule_now(.Urgent, target, KIND_INTERRUPTED)
+}
+
+// Tells process `victim` that process `by` has taken away the unit of resource `resource`
+// that it was granted at time `since`. It arrives as an interrupt does. Two model errors are
+// possible, as in SimPy (rule 7.14): the victim has ended, or it is the running process.
+priv fn preempt_user(mut sim: Sim, victim: u64, resource: u64, by: u64, since: f64) {
+    if victim == sim.running {
+        fault(mut sim, .SelfInterrupt { pid: victim })
+        return
+    }
+    if sim.lives[victim].ended {
+        fault(mut sim, .EndedProcess { pid: victim })
+        return
+    }
+    sim.blows.push_back(Blow { cause: 0.0, by: .Some(by), resource, since })
+    let _ = sim.cal.schedule_now(.Urgent, victim, KIND_INTERRUPTED)
+}
+
+// The wake that a blow brings.
+priv fn wake_of(blow: Blow) -> Wake {
+    if blow.resource == NOTHING { return .Interrupted { cause: blow.cause, by: blow.by } }
+    .Preempted { resource: ResourceId { index: blow.resource }, by: blow.by ?? 0, since: blow.since }
 }
 
 /// Ends process `pid`, which must be the running process and makes this call in its last

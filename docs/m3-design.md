@@ -102,36 +102,74 @@ Without `any_of`, a process may keep both tickets itself and give the other up w
 
 The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `either` (`request | timeout`), `both` (`signal & timeout`, or that `| timeout`), `pair` (two requests at once). An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
 
-## 4. The later types
+## 4. What the later types stand on
 
-**One record for everything a process can be granted.** Requests, container and store operations share the table of asks: serial, owner, link, state (queued, granted, parked on the ticket, withdrawn) and which object they belong to. Tickets, cancelling, rejoining, conditions and the collection rule then work for all of them. What only one type needs (amount, item, priority) lives in the queue of that type, in its own file. The shared files call these functions, which are stubs that record `NotBuilt` until the type exists.
+`Sim` owns everything, so each type has its field there: `ranked`, `containers` and `stores`, lists of a struct that is declared in the type's own file. These fields, the wakes, the model errors, the trace kinds and the calls between the files exist. What is missing is in `priority.blood`, `container.blood` and `store.blood`, whose public functions record `ModelError.NotBuilt`. The three can be built at the same time without touching a shared file, except for one line each in `Model.finish` and `new_sim` if a type needs another field.
 
-**PriorityResource and PreemptiveResource (`priority.blood`).** Both are a `Resource` with a discipline, as in SimPy, where they are subclasses; `ResourceId`, `Unit`, `release`, `cancel`, `leave` and `Granted` stay the same. `sim.request_with(r, pid, priority: i64, preempt: bool)` queues by (priority, time, not preempt), then arrival (`resource.py` 135, 165). A preemptive request that finds no free unit compares itself with the user whose key is greatest (278-290). If it wins, the user is struck off the list of users at once and gets an urgent `Preempted { resource, by, since }`, delivered by the machinery of interrupts. The user still has a linear `Unit` in its state and must hand it to `release`. A `Unit` carries the serial of its ask; `release` finds that serial is no longer a user, so it frees nothing and only makes the release event, which is what leaving `with` does in SimPy after a preemption (7.8, 1.6).
-
-**Container (`container.blood`).** Two queues with amounts. A put or get that can be served is served in the call; its event first serves the opposite queue and then wakes its process (`base.py` 53-55, 104-106: the trigger is the first callback). Unlike `Resource`, a trigger goes on serving until one request cannot be met (`container.py`, `_do_put` returns `True`). Cancelling a queued operation makes no event, and one already served is not undone (`base.py` 80, 131).
-
-**Store, FilterStore, PriorityStore (`store.blood`).** `Sim` cannot be generic without a generic `Process` trait (OPEN-11), so an item is a small value, not a type of the model's:
+**An ask (`ask.blood`)** is anything a process can ask a resource, a container or a store for. It has a serial number, an owner, a kind (`Unit`, `Fill`, `Draw`, `Store`, `Get`), the index of its object, a state and a link. Tickets, `cancel`, `rejoin`, conditions, interrupts, `unfinished` and the trace work on asks of every kind and are tested with asks that a test serves by hand (`skeleton_tests.blood`). What only one kind needs, such as an amount, belongs in the queue of the type. Two functions are all that a type needs:
 
 ```
-pub struct Item { pub key: f64, pub handle: u64 }
-pub enum Filter { Any, KeyIs { key: f64 }, KeyBetween { low: f64, high: f64 }, HandleIs { handle: u64 } }
+priv fn new_ask(mut sim, kind: AskKind, object: u64, pid: u64) -> Ticket   // queued; call may_wait first
+priv fn serve(mut sim, slot: u64)                                          // served: makes the event
 ```
 
-`handle` is an index into whatever table the model keeps. `key` is what a filter selects by and what a priority store orders by, which is SimPy's `PriorityItem(priority, item)`. A stored predicate is impossible, because Blood stores only functions that capture nothing. SimPy models filter mostly by a kind, a size or an identity, and these filters cover those cases. The gap: a predicate over several attributes, or one whose answer changes with time, has no counterpart; a model folds the attributes into the key or keeps a store for each kind. A get is served in the call and the item travels in the wake `Got { .. }`, so no linear value is involved.
+`cancel` marks a queued ask `Cancelled` and leaves it in the queue. Whoever scans a queue has to skip such an ask, wherever it stands, and call `free_ask` on its slot when it drops it; `grant_next` in `resource.blood` shows how. It must not count as the head of the line in the meantime. A cancelled ask makes no event and starts no scan (1.2, 6.7, 8.7).
 
-Per type, what the agent who builds it owes:
+**Units and the other results differ.** The grant of a unit always reaches the process, because a unit must not be lost. An operation on a container or a store behaves as in SimPy: if its process has been taken away, or its condition is over, it happens unheard, and what it took is gone (8.8, 9.6). `sim.leave` is `sim.cancel` for it. An item in a condition is collected with `sim.collect_item(ticket)`; if the process does not, it is dropped.
 
-| | Priority, preemptive | Container | Stores |
-| --- | --- | --- | --- |
-| File | `priority.blood` | `container.blood` | `store.blood` |
-| SimPy | `resource.py` 111-165, 227-291 | `container.py`, `base.py` 204-280 | `store.py`, `base.py` 204-280, Python's `heapq` |
-| Differential ops | request with priority, with and without preempt, on interrupted users | put, get, cancel while queued | put, get, get by filter, on all three stores |
+**An item is `{ key: f64, handle: u64 }`.** `Sim` cannot be generic, because the `Process` trait that names it cannot (OPEN-11), so an item cannot be of a type of the model's. `handle` is an index into whatever table the model keeps; a wake carries the item as a small value. `key` is what a filter selects by and what a priority store orders by, which is SimPy's `PriorityItem(priority, item)`.
 
-Section 5 lists the functions, once the skeleton exists.
+**A filter is a value**: `Any`, `KeyIs`, `KeyBetween`, `HandleIs`. A stored predicate is impossible, because Blood stores only functions that capture nothing. SimPy models mostly filter by a kind, a size or an identity, and these cover that. The gap to SimPy: a predicate over several attributes at once, and one whose answer changes with time (9.11), have no counterpart. A model folds the attributes into the key, or keeps a store for each kind.
 
-## 5. Functions the skeleton leaves to be written
+**Capacities.** A store's is a `u64`, with `std.u64.MAX` for SimPy's infinite default. A container's is an `f64` and can be infinite.
 
-To be filled in at Stage 4.
+## 5. What each type has to do
+
+For all three: write the tests first, one for each rule, from the cases in `differential/simpy_cases` whose names begin with the number of the section. Show that each test can fail. Add the operations to `differential/` on both sides, with a new kind number for each, in `Gen.pause` or in a kind of round of their own, and list the planted faults in section 4.8 of the specification. Asks belong in `either` and `pair` conditions too, and must meet interrupts with all four causes. Update the table in section 3.5 of the specification, and remove the lines about `NotBuilt` and the cases of the last test in `skeleton_tests.blood`.
+
+### `priority.blood`: PriorityResource and PreemptiveResource
+
+Source: `resources/resource.py`. Rules: sections 6 and 7. Cases: `06_priority_*`, `07_preempt_*`.
+
+| Function | What it has to do |
+| --- | --- |
+| `Sim.add_priority_resource`, `Sim.add_preemptive_resource` | Drop the `fault`. |
+| `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. |
+| `scan_ranked(index)` | Try the head only (7.12). A free unit goes to it. Without one, if the resource is preemptive and the head wants to preempt, the user with the greatest key loses its unit if that key is strictly greater (7.1, 7.2), the first granted among equals (7.3). Then, in this order: strike the victim off `users`, `preempt_user`, add the winner to `users`, `serve` it (7.6). `in_use` does not change in a preemption. At most one grant for each scan (6.5). |
+| `strike_user(index, serial)` | Take the ask off `users`; `false` if it is not there (7.8). |
+
+`request`, `release`, `leave`, `cancel`, `collect` and the event of a release call these already. `Rank.time` is `sim.now()` at the request. If the victim's grant has not been processed (7.10), its ask is still `Granted`: set its state to `Cancelled`, so that its event frees the slot and tells nobody. One thing is then missing: leaving the `with` block still makes a release event in SimPy (7.8), which can cause a late preemption (7.13), while `sim.leave` answers `false` for an ask that is `Cancelled` and makes none. A state of its own for such an ask is the clean way. If it is `Parked` in a condition, the unit stays with the ticket, and `collect_for` hands over a unit that is no longer good, as SimPy leaves such a request in the result. When the victim has ended or is running, `preempt_user` records the model error (7.14); the run ends with it, so the damaged state that SimPy leaves behind cannot be seen.
+
+Differential operations: request with a priority of 0 to 2, with and without `preempt`, on a preemptive and on a plain priority resource; a `Preempted` wake logs `by` and `since`, and the victim releases its unit then or goes on with it and releases it later.
+
+### `container.blood`: Container
+
+Source: `resources/container.py`, `resources/base.py` 204-280. Rules: section 8. Cases: `08_container_*`.
+
+| Function | What it has to do |
+| --- | --- |
+| `Sim.add_container(capacity, level)` | `BadContainer` unless `capacity > 0` and `0 <= level <= capacity` (8.11). |
+| `Sim.fill(c, amount, pid)`, `Sim.draw(c, amount, pid)` | `may_wait`; `BadAmount` unless `amount > 0`, which also refuses NaN; `new_ask(.Fill)` or `(.Draw)`; append to the own queue and scan that queue only (8.2, 8.6). |
+| a scan, one for each queue | From the head, serve while it can be served: a fill if `capacity - level >= amount`, in that form (8.9), a draw if `level >= amount`. Change the level by one addition or subtraction for each (8.1, 8.5). Stop at the first that cannot be served (8.4). |
+| `after_container_ask(ask)` | Scan the other queue: draws after a fill, fills after a draw (8.2). |
+
+Differential operations: fill and draw of 1 to 4 on a container of 5, and both against a time limit with `cancel`. Amounts such as 0.1 belong in a unit test, where rule 8.9 shows.
+
+### `store.blood`: Store, FilterStore, PriorityStore
+
+Source: `resources/store.py`, `resources/base.py` 204-280. Rules: section 9. Cases: `09_store_*`, `09_filterstore_*`, `09_prioritystore_*`.
+
+| Function | What it has to do |
+| --- | --- |
+| `new_store(kind, capacity)` | `BadCapacity` for 0 (9.15); drop the `fault`. |
+| `Sim.put(s, item, pid)` | `may_wait`; `new_ask(.Store)`; append to `puts` and scan `puts`: if there is room, the head's item goes in and the head is served, one for each scan (9.2, 9.4). |
+| `Sim.get_where(s, filter, pid)` | `may_wait`; `new_ask(.Get)`; append to `gets` and scan `gets`. A filter other than `Any` on a store that is not a filter store needs a model error or the meaning of `Any`; SimPy has no such call. |
+| a scan of `gets` | Plain and priority store: the head only, one item for each scan (9.1, 9.2, 9.12). Filter store: all gets from the oldest to the newest, each with the oldest item that fits; one without an item keeps its place and blocks nobody (9.7 to 9.9). `put_goods(slot, item)` before `serve(slot)`. |
+| `after_store_ask(ask)` | Scan `gets` after a put, `puts` after a get (9.2, 9.3). |
+
+The priority store keeps its items in `sorted`, a `PyHeap` with the key as priority and the handle as item. It moves its entries exactly as `heapq` does, so equal keys leave in SimPy's order, which is not that of arrival (9.13); do not use another heap. Rule 9.10, removal by equality, matters only if two items are equal in key and handle, and then nobody can tell them apart.
+
+Differential operations: put and get on all three kinds with a capacity of 2, keys of 0 to 3 so that ties happen, and all four filters. The log of a get has the key and the handle.
 
 ## 6. Gaps
 

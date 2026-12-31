@@ -1,11 +1,12 @@
 namespace simpulse
 
-/// Names something a process waits for: a hold, a request, a signal, the end of a process or
+/// Names something a process waits for: a hold, a request, an operation on a container or a
+/// store, a signal, the end of a process or
 /// a condition. A process may keep tickets in its state, compare them with the ticket in a
 /// wake, combine them (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`).
 @derive(Copy, Eq, Show)
 pub struct Ticket {
-    // What it is for: ON_HOLD, ON_ASK, ON_SIGNAL (also for the end of a process), ON_GROUP.
+    // What it is for: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a process), ON_GROUP.
     priv kind: u64,
     // The process that waits.
     priv owner: u64,
