@@ -87,8 +87,8 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ti
 }
 
 // Makes the wait `t` a member of condition `slot`, unless it is over. The process does not hear
-// of it any more. Returns whether that is one more that the condition has to wait for. A
-// ticket that is given twice needs no second count: it would happen twice in the same event.
+// of it any more. Returns whether that is one more that the condition has to wait for. As
+// in SimPy, a ticket that is given twice counts twice and is told twice (5.5).
 priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) -> bool {
     let over = is_over(sim, t)
     if t.kind == ON_SIGNAL {
@@ -96,7 +96,6 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) -> bool {
             if is_coming(sim, t) { hush(mut sim, t) }
             return false
         }
-        if joined_already(sim, t, slot) { return false }
         listen_again(mut sim, t, condition_link(slot))
         sim.groups[slot].members += 1
         return true
@@ -104,7 +103,7 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) -> bool {
     // What a request, a get or an inner condition has brought stays with the ticket, and goes to
     // the process by way of the new condition.
     let brings = is_parked(sim, t) || (t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial && is_done(sim, t.slot))
-    if over && !brings || last_condition(sim, link_of(sim, t)) == slot { return false }
+    if over && !brings { return false }
     tidy(mut sim, t)
     let link = joined(mut sim, link_of(sim, t), condition_link(slot))
     set_link(mut sim, t, link)
@@ -112,16 +111,6 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) -> bool {
     if t.kind == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
     if t.kind == ON_GROUP || brings { recall_kept(mut sim, t.owner) }
     !over
-}
-
-// Whether one of the listeners of `t` belongs to condition `slot`.
-priv fn joined_already(sim: Sim, t: Ticket, slot: u64) -> bool {
-    let at = t.slot
-    while at != NOTHING {
-        if sim.listeners[at].link == condition_link(slot) { return true }
-        at = next_listener(sim, t, at)
-    }
-    false
 }
 
 // Takes a wait out of the conditions that have no use for it any more.

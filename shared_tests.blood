@@ -79,13 +79,13 @@ test "a process that goes back to a signal again is in its line once" {
 test "a wait that is cancelled leaves all its conditions" {
     let m = hit_once([
         .Wait { s: 0, to: 1 }, .Hold { d: 9.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .AnyOf { of: 21, to: 4 }, .Cancel { t: 1 }, .Cancel { t: 2 }, .Cancel { t: 3 },
-        .Cancel { t: 4 }, .Fire { s: 0 }, .Hold { d: 3.0, to: 5 }, .Sleep,
+        .Cancel { t: 4 }, .Hold { d: 3.0, to: 5 }, .Sleep, .Fire { s: 0 }, .Hold { d: 1.0, to: 5 }, .Sleep,
     ])
-    m.run()
+    m.run_until(2.0)
     assert m.sim.free_groups.len() == m.sim.groups.len()
     assert m.sim.free_listeners.len() == m.sim.listeners.len()
     assert m.sim.free_forks.len() == m.sim.forks.len()
-    assert play(move m) == "1:hold1@1.0 0:hit0@1.0 0:cancel1=1.0@1.0 0:cancel2=1.0@1.0 0:cancel3=1.0@1.0 0:cancel4=1.0@1.0 0:hold5@4.0 "
+    assert play(move m) == "1:hold1@1.0 0:hit0@1.0 0:cancel1=1.0@1.0 0:cancel2=1.0@1.0 0:cancel3=1.0@1.0 0:cancel4=1.0@1.0 0:hold5@4.0 0:hold5@5.0 "
 }
 
 // The unit comes at 0. The process hears of the second condition and does not collect it, and
@@ -162,4 +162,27 @@ priv fn decided_outer(then: Vec<Do>) -> Model<Player> {
 test "a condition that is decided kills the inner ones when its event is executed and not before" {
     assert play(decided_outer([.Rejoin { t: 4 }, .Sleep])) == "0:hold2@1.0 1:hold1@2.0 0:hit0@2.0 0:rejoin4=1.0@2.0 0:met4@2.0 "
     assert play(decided_outer([.Cancel { t: 5 }, .Rejoin { t: 4 }, .Sleep])) == "0:hold2@1.0 1:hold1@2.0 0:hit0@2.0 0:cancel5=1.0@2.0 0:rejoin4=1.0@2.0 0:met4@2.0 "
+}
+
+// The inner condition 3 is in 5, which goes on until 9, and in 7, which is over at 2. That is
+// enough to kill it, though it joined 5 first.
+test "an inner condition dies with any of the conditions around it" {
+    let m = hit_once([
+        .Hold { d: 3.0, to: 1 }, .AllOf { of: 1, to: 3 }, .Hold { d: 9.0, to: 4 }, .AllOf { of: 43, to: 5 }, .Hold { d: 2.0, to: 6 }, .AnyOf { of: 63, to: 7 }, .Sleep,
+        .Rejoin { t: 3 }, .Sleep,
+    ])
+    m.run()
+    assert play_words(m.sim) == "1:hold1@1.0 0:hit0@1.0 0:rejoin3=1.0@1.0 "
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+test "a wait for a signal that is over does not wake a process that puts it into a condition" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .AllOf { of: 2, to: 3 }, .Sleep, .Hold { d: 1.0, to: 1 }, .Sleep]])
+    assert play(move m) == "0:hold1@1.0 0:met3@1.0 0:hold1@2.0 "
+}
+
+// A process with two waits for one signal hears of the first one.
+test "every wait for a signal is over while the signal is told" {
+    let m = play_model([[.Wait { s: 0, to: 1 }, .Wait { s: 0, to: 2 }, .Hold { d: 1.0, to: 3 }, .Sleep, .Fire { s: 0 }, .Sleep, .Look { t: 2 }, .Sleep, .Hold { d: 1.0, to: 3 }, .Sleep]])
+    assert play(move m) == "0:hold3@1.0 0:signal1@1.0 0:over2=1.0@1.0 0:signal2@1.0 0:hold3@2.0 "
 }

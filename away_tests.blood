@@ -188,3 +188,38 @@ test "a request that its process left behind with a condition that is over is no
     m.run_until(4.0)
     assert Model.finish(move m)?.unfinished == 1
 }
+
+// `late_unit` without the interrupt at 1: process 1 hears that the condition is over at 3, and is
+// interrupted at 4. The request is its own by then.
+test "an interrupt after the condition does not hide the grant of a request that lost it" {
+    let m = play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 5.0, to: 2 }, .Sleep, .Release],
+        [.Ask { r: 0, to: 1 }, .Hold { d: 3.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Hold { d: 9.0, to: 4 }, .Sleep, .Rejoin { t: 4 }, .Sleep, .CollectNow, .Release, .Sleep],
+        [.Hold { d: 4.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }],
+    ])
+    assert play_of_one(move m) == "1:met3@3.0 1:hit0@4.0 1:rejoin4=1.0@4.0 1:granted1@5.0 1:unit0=1.0@5.0 1:hold4@12.0 "
+}
+
+// The get was served while the process was away, and it hears of the item by way of condition 6.
+test "an item that was used in a new condition is gone if the process does not collect it then" {
+    let then: Vec<Do> = [.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 4.0, to: 4 }, .Sleep, .AllOf { of: 1, to: 6 }, .Sleep]
+    let takes = then.clone()
+    takes.push(.CollectItem { t: 1 })
+    assert play(late_item(move takes)).ends_with("0:met6@5.0 0:item1=7.0@5.0 ")
+    let waits = then.clone()
+    waits.push(.Hold { d: 1.0, to: 4 })
+    waits.push(.Sleep)
+    waits.push(.CollectItem { t: 1 })
+    assert play(late_item(move waits)).ends_with("0:met6@5.0 0:hold4@6.0 0:item1=0.0@6.0 ")
+}
+
+// Condition 4 is over when the process puts it into condition 7, and it hears of that at 12.
+test "a condition that is over brings its unit to a new one" {
+    let then: Vec<Do> = [.Hold { d: 9.0, to: 5 }, .Sleep, .Hold { d: 2.0, to: 6 }, .AllOf { of: 64, to: 7 }, .Sleep]
+    let takes = then.clone()
+    for d in [Do.Collect { t: 1 }, Do.Release, Do.CollectItem { t: 2 }] { takes.push(d) }
+    assert play_of_one(pulled_away(takes)) == "1:hit0@1.0 1:hold5@10.0 1:met7@12.0 1:unit1=1.0@12.0 1:item2=7.0@12.0 "
+    let waits = then.clone()
+    for d in [Do.Hold { d: 1.0, to: 5 }, Do.Sleep, Do.Collect { t: 1 }, Do.Release] { waits.push(d) }
+    assert play_of_one(pulled_away(waits)) == "1:hit0@1.0 1:hold5@10.0 1:met7@12.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+}

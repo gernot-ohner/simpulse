@@ -40,17 +40,6 @@ priv fn ear_of(sim: Sim, link: u64) -> u64 {
     at
 }
 
-// The condition that the wait joined last, or NOTHING.
-priv fn last_condition(sim: Sim, link: u64) -> u64 {
-    let last = NOTHING
-    let at = link
-    while at % 2 == 1 {
-        last = first_condition(sim, at)
-        at = rest_of(sim, at)
-    }
-    last
-}
-
 // Puts `new`, which is no fork, at the end of a link, in place of the process if there is one.
 // Returns the new link.
 priv fn joined(mut sim: Sim, link: u64, new: u64) -> u64 {
