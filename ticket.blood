@@ -37,6 +37,22 @@ pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
     sim.cal.cancel(EventId { seq: t.serial, slot: t.slot, stop: false })
 }
 
+/// Waits again for something the process was taken away from by an interrupt. Returns `false`
+/// if it is over; the process will not be woken for it and can go on in this step, as a
+/// SimPy process does that yields an event which has been processed. A wait that the process
+/// was not taken away from simply goes on. The ticket of another process is a model error,
+/// and so is waiting after the end.
+pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
+    if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
+    if t.kind == ON_ASK {
+        let ask = sim.asks[t.slot]
+        return ask.serial == t.serial && (ask.state == AskState.Queued || ask.state == AskState.Granted)
+    }
+    if !is_scheduled(sim.cal, t.slot, t.serial) { return false }
+    sim.hold_epochs[t.slot] = sim.lives[t.owner].epoch
+    true
+}
+
 // Whether the running process may use the ticket. Outside a step anyone may.
 priv fn owns(mut sim: Sim, t: Ticket) -> bool {
     if sim.running == NOBODY || sim.running == t.owner { return true }

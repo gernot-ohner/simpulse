@@ -80,14 +80,23 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
     let kind = e.tag % KINDS
     let index = e.tag / KINDS
     if kind == KIND_HELD {
+        // The process may have been interrupted or have ended since it asked.
+        if m.sim.hold_epochs[entry.slot] != m.sim.lives[e.target].epoch { return 0 }
         let ticket = Ticket { kind: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
-        return m.wake(e, kind, e.target, .Held { ticket }, .None)
+        return m.wake(e, e.target, .Held { ticket })
     }
     if kind == KIND_FREED {
         grant_next(mut m.sim, index)
         return 0
     }
-    if kind == KIND_START { return m.wake(e, kind, e.target, .Start, .None) }
+    if kind == KIND_START { return m.wake(e, e.target, .Start) }
+    if kind == KIND_INTERRUPTED {
+        // Every interrupt has an entry, so there is one here.
+        let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
+        if m.sim.lives[e.target].ended { return 0 }
+        detach(mut m.sim, e.target)
+        return m.wake(e, e.target, .Interrupted { cause: blow.cause, by: blow.by })
+    }
     let ask = m.sim.asks[index]
     if ask.state == AskState.Cancelled {
         free_ask(mut m.sim, index)
@@ -95,20 +104,24 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
     }
     m.sim.asks[index].state = .Parked
     m.sim.delivered = index
+    if m.sim.lives[ask.pid].ended {
+        reject_uncollected(mut m.sim, ask.pid)
+        return 0
+    }
     let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
-    m.wake(e, kind, ask.pid, .Granted { resource: ResourceId { index: ask.resource }, ticket }, .Some(ask.resource))
+    m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.resource }, ticket })
 }
 
 // Wakes process `pid`: records it, executes one step and checks what the step left behind.
 // Returns 1, or 0 if there is no such process.
-priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, kind: u64, pid: u64, wake: Wake, resource: Option<u64>) -> u64 {
+priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, pid: u64, wake: Wake) -> u64 {
     // A process spawned through `m.sim` outside a step never reached the model.
     if pid >= m.procs.len() {
         fault(mut m.sim, .UnknownProcess { pid })
         return 0
     }
     m.sim.executed += 1
-    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail: 0 })
+    if m.sim.trace.on { record_wake(mut m.sim, e, pid, wake) }
     let .Some(p) = std.Option.take(mut m.procs[pid]) else { return 1 }
     let born = Vec.new_linear<P>()
     m.sim.running = pid
@@ -122,16 +135,38 @@ priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     }
     // Pids are counted by `Sim.spawn`; a child put into `born` any other way has none.
     if m.procs.len() != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
-    // A unit that was delivered and not collected goes back.
-    if m.sim.delivered != NOTHING {
-        let slot = m.sim.delivered
-        let left = m.sim.asks[slot].resource
-        m.sim.delivered = NOTHING
-        free_ask(mut m.sim, slot)
-        give_back(mut m.sim, left)
-        fault(mut m.sim, .UncollectedGrant { pid, resource: left })
-    }
+    if m.sim.delivered != NOTHING { reject_uncollected(mut m.sim, pid) }
     1
+}
+
+// Takes back the unit that was delivered to process `pid` and not collected.
+priv fn reject_uncollected(mut sim: Sim, pid: u64) {
+    let slot = sim.delivered
+    let resource = sim.asks[slot].resource
+    sim.delivered = NOTHING
+    free_ask(mut sim, slot)
+    give_back(mut sim, resource)
+    fault(mut sim, .UncollectedGrant { pid, resource })
+}
+
+// Writes the trace line of a wake.
+priv fn record_wake(mut sim: Sim, e: Event<f64>, pid: u64, wake: Wake) {
+    let kind = KIND_START
+    let resource: Option<u64> = .None
+    let detail: u64 = 0
+    match wake {
+        .Start => {}
+        .Held { .. } => { kind = KIND_HELD }
+        .Granted { resource: r, .. } => {
+            kind = KIND_GRANTED
+            resource = .Some(r.index)
+        }
+        .Interrupted { by, .. } => {
+            kind = KIND_INTERRUPTED
+            detail = if by is .Some(sender) { sender + 1 } else { 0 }
+        }
+    }
+    sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail })
 }
 
 // For each process, whether it still has a wake coming. Takes everything off the event list
@@ -142,10 +177,18 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
         if ask.state == AskState.Queued || ask.state == AskState.Granted { waiting[ask.pid] = true }
     }
     loop {
-        let .Some(e) = next_entry(mut sim.cal) else { break waiting }
+        let .Some(e) = next_entry(mut sim.cal) else { break }
         let kind = e.event.tag % KINDS
-        if !e.stop && (kind == KIND_START || kind == KIND_HELD) { waiting[e.event.target] = true }
+        if e.stop { continue }
+        let pid = e.event.target
+        if kind == KIND_START || kind == KIND_INTERRUPTED { waiting[pid] = true }
+        if kind == KIND_HELD && sim.hold_epochs[e.slot] == sim.lives[pid].epoch { waiting[pid] = true }
     }
+    // An ended process is never woken again, whatever it left behind.
+    for i in 0..sim.lives.len() {
+        if sim.lives[i].ended { waiting[i] = false }
+    }
+    waiting
 }
 
 /// Ends the simulation: closes every process and reports. Fails with the model's first
@@ -168,7 +211,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, running, error, executed, resources, series, asks, free_asks, next_ask, delivered, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_epochs, blows, running, error, executed, resources, series, asks, free_asks, next_ask, delivered, closing, reclaimed } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }
