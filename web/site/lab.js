@@ -27,7 +27,7 @@ import {
   UNITS,
 } from './settings.js';
 import { erlangC, hasSteadyState, smallestStableServers, staffing, trafficIntensity } from './theory.js';
-import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, overloadSentence, resultSentence } from './words.js';
+import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, OTHER_SETTINGS, overloadSentence, resultSentence } from './words.js';
 
 const RUN_EVERY_MS = 80; // during a drag, runs start this often
 const BUSY_AFTER_MS = 200; // shorter runs finish without a flicker
@@ -37,6 +37,8 @@ const CONFIRM_MS = 2500;
 
 const byId = (id) => document.getElementById(id);
 const setText = (id, text) => { byId(id).textContent = text; };
+/** A sentence whose numbers stay on the same line as their units. */
+const setSentence = (id, text) => setText(id, text.replace(/(\d) (?=(?:s|min|h)\b)/g, '$1\u00a0'));
 const servers = (count) => `${count} ${count === 1 ? 'server' : 'servers'}`;
 
 /** Calls `run` once, `ms` after the last call. */
@@ -107,6 +109,7 @@ function reject(field, message, input) {
   errors.set(field, { message, input });
   showSettings(input);
   schedule();
+  announce();
 }
 
 function chooseScenario(scenario) {
@@ -231,8 +234,8 @@ function showLoad() {
   byId('load-bar').classList.toggle('over', !steady);
   setText(
     'load-about',
-    `Work arriving, as a share of what ${servers(settings.servers)} can do. ` +
-      `Also called traffic intensity, ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}.`,
+    `The work that arrives, as a share of what ${servers(settings.servers)} can handle. ` +
+      `Queueing theory calls the load traffic intensity, ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}.`,
   );
 
   byId('overload').hidden = steady;
@@ -256,9 +259,9 @@ function readField(id) {
   };
   if (id === 'servers' || id === 'seed') {
     const { min, max } = LIMITS[id];
-    const name = id === 'servers' ? 'servers' : 'a seed';
+    const name = id === 'servers' ? 'number of servers' : 'number';
     if (Number.isSafeInteger(value) && within(LIMITS[id])) accept(id, { [id]: value });
-    else reject(id, `Enter ${name} as a whole number from ${limit(min)} to ${limit(max)}.`, id);
+    else reject(id, `Enter a whole ${name} from ${limit(min)} to ${limit(max)}.`, id);
     return;
   }
   const isArrival = id.startsWith('arrival');
@@ -365,7 +368,7 @@ function showBusy({ customers }) {
   byId('results').setAttribute('aria-busy', 'true');
   busyTimer = setTimeout(() => {
     byId('progress').classList.add('running');
-    setText('checked', `Simulating ${formatCount(customers)} customers`);
+    setText('checked', `Simulating ${formatCount(customers)} customers…`);
     byId('checked').className = 'checked';
   }, BUSY_AFTER_MS);
 }
@@ -382,7 +385,7 @@ function showError(message) {
   if (!pinned) baseline = null;
   byId('results').hidden = true;
   byId('run-error').hidden = false;
-  setText('run-error', `The simulation did not run: ${message.replace(/\.$/, '')}. Change a setting to try again.`);
+  setText('run-error', `The simulation did not run: ${message.replace(/\.$/, '')}. Change a setting, or reload the page, to try again.`);
   for (const id of ['mean-wait', 'waited', 'utilisation']) {
     setText(id, '–');
     setText(`${id}-change`, '');
@@ -432,7 +435,7 @@ function showRun() {
   showVerdict(result);
   showStaffing();
   showNumbers(result, theory, compared);
-  showCharts(theory, compared);
+  showCharts(theory, compared, difference);
   showMoment(current.moment);
 }
 
@@ -454,7 +457,7 @@ function showBoard(result, before, difference) {
     const mark = document.createElement('span');
     mark.setAttribute('aria-hidden', 'true');
     mark.textContent = arrow;
-    cell.append(mark, `${arrow && ' '}${word && format === formatPercent ? size.replace('%', ' pts') : size}`);
+    cell.append(mark, `${arrow && ' '}${word && format === formatPercent ? size.replace('%', ' points') : size}`);
     if (word) cell.append(hiddenText(` ${word}`));
   }
   setText('compared', before ? difference : '');
@@ -467,14 +470,21 @@ function hiddenText(text) {
   return span;
 }
 
+/** The run that this one is compared with, by the same name everywhere. */
+const earlierName = () => (pinned ? 'the pinned run' : 'the run before');
+const earlierHeading = () => (pinned ? 'Pinned run' : 'Run before');
+const inBrackets = (difference) => (difference === OTHER_SETTINGS ? '' : ` (${difference})`);
+
 function showComparison(before, difference) {
-  let text = 'Change a setting, and the new run is compared with this one.';
+  let text = 'Change a setting to compare with this run, or pin it to keep comparing with it.';
   if (pinned && !before) {
     text = 'This run is pinned. Every change is now compared with it.';
   } else if (before) {
     const { size, word } = changeIn(current.result.meanWait, before.result.meanWait, duration);
-    const source = pinned ? `with ${difference}, the run you pinned` : `with ${difference}, the run before`;
-    text = word ? `That is ${size} ${word} than ${source}.` : `The average wait is the same as ${source}.`;
+    const source = `in ${earlierName()}${inBrackets(difference)}`;
+    text = word
+      ? `The average wait is ${size} ${word === 'less' ? 'shorter' : 'longer'} than ${source}.`
+      : `The average wait is the same as ${source}.`;
   }
   setText('difference', text);
   byId('pin').disabled = pinned && !before;
@@ -496,16 +506,22 @@ function connectComparison() {
   });
 }
 
+/** The board's short form says so when the results are not those of the settings on the page. */
 function showVerdict({ customers, wakes, ms, oracleMismatches }) {
   const passed = oracleMismatches === 0;
   const verdict = byId('verdict');
   verdict.className = `verdict ${passed ? 'pass' : 'fail'}`;
   const text = document.createElement('span');
   text.textContent = passed
-    ? `All ${formatCount(customers)} waiting times equal the exact Kiefer-Wolfowitz recursion`
-    : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} waiting times differ from the exact Kiefer-Wolfowitz recursion`;
+    ? `All ${formatCount(customers)} simulated waiting times equal an exact calculation`
+    : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} simulated waiting times differ from the exact calculation`;
   verdict.replaceChildren(verdictIcon(passed), text);
-  setText('speed', `${formatCount(customers)} customers, ${formatCount(wakes)} wakes, simulated and checked in ${formatMilliseconds(ms)} ms`);
+  setText('speed', `Your browser took ${formatMilliseconds(ms)} ms to simulate ${formatCount(customers)} customers (${formatCount(wakes)} steps) and check them.`);
+  if (errors.size > 0) {
+    byId('checked').className = 'checked';
+    setText('checked', 'Still showing the last run');
+    return;
+  }
   const short = document.createElement('span');
   short.textContent = passed ? `${formatCount(customers)} waits checked` : 'Check failed';
   byId('checked').className = `checked ${passed ? 'pass' : 'fail'}`;
@@ -539,13 +555,18 @@ function showStaffing() {
   const body = byId('staffing').tBodies[0];
   const focused = body.contains(document.activeElement) ? document.activeElement.dataset.servers : null;
   const rows = staffing(settings, LIMITS.servers.max);
-  const simulated = current && current.unit === unit && current.model.servers === settings.servers ? duration(current.result.meanWait) : '–';
-  setText(
+  const simulated = current && current.unit === unit && current.model.servers === settings.servers;
+  // One unit down the column, so that a shorter wait never has the larger number.
+  const shown = rows.length ? durationUnit(rows[0].meanWait, unit) : unit;
+  const keepsUp = rows.some((row) => row.current);
+  setSentence(
     'staffing-about',
     rows.length
-      ? `With a customer every ${everyText(settings.arrivalRate)} and ${everyText(settings.serviceRate)} to serve each one. Choose a row to try it.`
-      : `More than ${LIMITS.servers.max}, the most this page has: see the note under “Load”.`,
+      ? `For a customer every ${everyText(settings.arrivalRate)}, each taking ${everyText(settings.serviceRate)} to serve` +
+          `${keepsUp ? '' : `, ${servers(settings.servers)} cannot keep up`}. Choose a row to simulate it.`
+      : `More than ${LIMITS.servers.max}, the most this page can simulate. See the note under “Load”.`,
   );
+  byId('staffing').classList.toggle('not-run', !keepsUp);
   byId('staffing').hidden = rows.length === 0;
   body.replaceChildren(...rows.map((row) => {
     const button = document.createElement('button');
@@ -554,9 +575,9 @@ function showStaffing() {
     button.textContent = servers(row.servers);
     button.setAttribute('aria-pressed', String(row.current));
     const line = tableRow(button, [
-      formatDuration(row.meanWait, unit),
+      formatDuration(row.meanWait, unit, shown),
       formatPercent(row.probabilityOfWaiting),
-      row.current ? simulated : '',
+      row.current ? (simulated ? formatDuration(current.result.meanWait, unit, shown) : '–') : '',
     ]);
     line.classList.toggle('current', row.current);
     return line;
@@ -566,12 +587,18 @@ function showStaffing() {
 
 function showNumbers(result, theory, before) {
   const rows = [
-    ['Average wait', 'meanWait', duration, theory.meanWait],
-    ['Had to wait', 'waitedFraction', formatPercent, theory.probabilityOfWaiting],
+    ['Average wait in line', 'meanWait', duration, theory.meanWait],
+    ['Customers who had to wait', 'waitedFraction', formatPercent, theory.probabilityOfWaiting],
     ['Average time from arrival to leaving', 'meanSystemTime', duration, theory.meanSystemTime],
-    ['Servers busy', 'utilisation', formatPercent, theory.utilisation],
-    ['Longest wait', 'maxWait', duration],
+    ['Time servers were busy', 'utilisation', formatPercent, theory.utilisation],
+    ['Longest wait in line', 'maxWait', duration],
   ];
+  setText(
+    'numbers-about',
+    'Both averages include the customers who did not have to wait. ' +
+      (theory.steady ? 'Theory sets no limit to the longest wait.' : 'An overloaded line never settles, so theory has no values for it.'),
+  );
+  setText('numbers-earlier', earlierHeading());
   byId('numbers-table').classList.toggle('alone', !before);
   byId('numbers').replaceChildren(...rows.map(([name, field, format, expected]) =>
     tableRow(name, [
@@ -581,19 +608,21 @@ function showNumbers(result, theory, before) {
     ])));
 }
 
-function showCharts(theory, before) {
+function showCharts(theory, before, difference) {
   const { result, unit } = current;
   const steadyMeanWait = theory.steady ? theory.meanWait : null;
   // One unit for both charts of waits, so that they can be read together.
   const shown = durationUnit(result.meanWait, unit);
   const earlier = before?.result ?? null;
-  charts.waits(result, { unit, shown, baseline: earlier });
-  charts.runningMean(result, { unit, shown, baseline: earlier, steadyMeanWait });
-  setText('waits-summary', waitsSummary(result, unit, shown));
-  setText('in-system-summary', inSystemSummary(result, unit, clockUnit()));
-  setText('running-mean-summary', runningMeanSummary(result, steadyMeanWait, unit));
+  charts.waits(result, { unit, shown, baseline: earlier, earlierName: earlierName() });
+  charts.runningMean(result, { unit, shown, baseline: earlier, earlierName: earlierName(), steadyMeanWait });
+  setSentence('waits-summary', waitsSummary(result, unit, shown));
+  setSentence('in-system-summary', inSystemSummary(result, unit, clockUnit()));
+  setSentence('running-mean-summary', runningMeanSummary(result, steadyMeanWait, unit));
   const offScale = earlier && !shareScale(result, earlier);
-  setText('running-mean-baseline', offScale ? `Baseline: ${duration(earlier.meanWait)}, above this scale` : 'Baseline');
+  const name = before ? `${earlierHeading()}${inBrackets(difference)}` : '';
+  setText('waits-earlier', name);
+  setText('running-mean-earlier', offScale ? `${earlierHeading()}: ${duration(earlier.meanWait)}, above this scale` : name);
   for (const key of document.querySelectorAll('.earlier-key')) key.hidden = !before;
   for (const details of document.querySelectorAll('.chart details')) fillTable(details);
 }
@@ -602,7 +631,7 @@ const clockUnit = () => durationUnit(current.result.endTime, current.unit);
 
 const TABLES = {
   'in-system-figure': ({ result: { inSystem, endTime }, model: { servers }, unit }) => ({
-    headings: ['Time', 'Waiting', 'Being served'],
+    headings: ['Simulated time', 'Customers waiting', 'Customers being served'],
     rows: Array.from(inSystem, (n, i) => [
       formatDuration((endTime * i) / (inSystem.length - 1), unit, clockUnit()),
       formatCount(Math.max(0, n - servers)),
@@ -610,14 +639,14 @@ const TABLES = {
     ]),
   }),
   'waits-figure': ({ result, unit }) => ({
-    headings: ['Time in the line', 'Still waiting'],
+    headings: ['Time since joining the line', 'Customers still waiting'],
     rows: Array.from(stillWaiting(result), (share, i, all = result.waitHistogram.length) => [
       formatDuration((result.histogramMax * i) / all, unit, durationUnit(result.meanWait, unit)),
       formatPercent(share),
     ]),
   }),
   'running-mean-figure': ({ result: { runningMeanWait, customers }, unit }) => ({
-    headings: ['First customers', 'Average wait'],
+    headings: ['Customers counted so far', 'Their average wait'],
     rows: Array.from(runningMeanWait, (mean, i) => [
       formatCount(Math.ceil((customers * (i + 1)) / runningMeanWait.length)),
       formatDuration(mean, unit),
@@ -652,7 +681,8 @@ function fillTable(details) {
 
 /** Spoken once the runs rest, not for every step of a drag. */
 const announce = afterQuiet(QUIET_MS, () => {
-  if (!current || errors.size) return;
+  if (errors.size) return setText('announce', [...errors.values()].map(({ message }) => message).join(' '));
+  if (!current) return;
   setText('announce', `${byId('sentence').textContent} ${baseline ? byId('difference').textContent : ''} ${byId('verdict').textContent}.`);
 });
 
@@ -672,13 +702,19 @@ function showMoment(index) {
   const line = waiting === 0 ? 'Nobody is waiting' : `${formatCount(waiting)} ${waiting === 1 ? 'customer is' : 'customers are'} waiting`;
   const beyond = hidden > 0 ? ` (${formatCount(hidden)} more than fit in the picture)` : '';
   const busiest = index === indexOfMaximum(result.inSystem) ? 'The busiest moment. ' : '';
-  const caption = `${busiest}${line}${beyond}; ${serving} of ${servers(model.servers)} busy.`;
+  const caption = `${busiest}${line}${beyond}, and ${busyWords(serving, model.servers)}.`;
   setText('moment-caption', caption);
-  setText('moment-time', `${time} of ${formatDuration(result.endTime, unit, shown)}`);
+  setText('moment-time', `After ${time} of ${formatDuration(result.endTime, unit, shown)}`);
   byId('moment').value = index;
   byId('moment').setAttribute('aria-valuetext', `After ${time}. ${caption}`);
   fillTrack(byId('moment'));
   charts.inSystem(result, { unit, shown, servers: model.servers, moment: index });
+}
+
+function busyWords(serving, all) {
+  if (all === 1) return `the server is ${serving ? 'busy' : 'free'}`;
+  if (serving === all) return `all ${all} servers are busy`;
+  return `${serving || 'none'} of the ${all} servers ${serving > 1 ? 'are' : 'is'} busy`;
 }
 
 let playing = null;

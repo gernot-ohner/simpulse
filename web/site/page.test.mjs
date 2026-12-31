@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { linearScale, nearestIndex, referenceLabelY, runningMeanSummary, stillWaiting, tickLabels, ticksCovering, ticksUpTo, tickStep, valueAt } from './charts.js';
+import { inSystemSummary, linearScale, nearestIndex, referenceLabelY, runningMeanSummary, stillWaiting, tickLabels, ticksCovering, ticksUpTo, tickStep, valueAt, waitsSummary } from './charts.js';
 import { formatPercent } from './format.js';
 import { lineCapacity, pointInLine } from './lane.js';
 import { BINS, loadEngine, POINTS } from './mock-engine.js';
@@ -125,6 +125,13 @@ test('the running average says what it is the average of', () => {
   assert.match(overloaded, /^Each point is the average wait of all customers up to that one\. After 2,000 customers it is \S+ \S+\. In an overloaded queue it never settles\.$/);
 });
 
+test('the other chart summaries name what they count', () => {
+  const waits = (waitedFraction) => waitsSummary({ waitHistogram: Float64Array.of(70, 21, 9), waitedFraction, customers: 100, histogramMax: 30 }, 'min', 'min');
+  assert.equal(waits(0.6), '40.0% of customers did not wait at all. 9.0% waited 20.0 min or longer.');
+  assert.equal(waits(1), 'Every customer had to wait. 9.0% waited 20.0 min or longer.');
+  assert.match(inSystemSummary({ inSystem: [0, 5, 0], endTime: 10 }, 'min', 'min'), /^The most customers seen at once was 5, waiting or being served, after 5\.00 min\. The chart looks at 3 evenly spaced moments, /);
+});
+
 test('a link carries the settings exactly', () => {
   assert.equal(toQuery(DEFAULTS), '?scenario=clinic&servers=3&arrivals=10&served=4&per=hour&customers=10000&seed=1');
   const own = { servers: 4, arrivalRate: everyToRate(35, 's', 'min'), serviceRate: everyToRate(7, 'min', 'min'), unit: 'min', customers: 1000, seed: 42 };
@@ -167,11 +174,11 @@ test('durations use the unit a person would', () => {
 
 test('the result as a sentence', () => {
   const sentence = (result, steady = true) => resultSentence(result, 'min', steady);
-  assert.equal(sentence({ meanWait: 1.46, waitedFraction: 0.727 }), 'A customer waits 1.5 min on average; 73% have to wait at all.');
-  assert.equal(sentence({ meanWait: 0, waitedFraction: 0 }), 'Nobody has to wait: a server is always free.');
-  assert.equal(sentence({ meanWait: 0.001, waitedFraction: 0.002 }), 'A customer waits less than 0.1 s on average; fewer than 1% have to wait at all.');
-  assert.equal(sentence({ meanWait: 3, waitedFraction: 1 }), 'A customer waits 3 min on average; everyone has to wait.');
-  assert.equal(sentence({ meanWait: 2646, waitedFraction: 0.998 }, false), 'A customer waited 44 h on average in this run. A longer run would make it longer still.');
+  assert.equal(sentence({ meanWait: 1.46, waitedFraction: 0.727 }), 'Customers waited 1.5 min on average. 73% had to wait.');
+  assert.equal(sentence({ meanWait: 0, waitedFraction: 0 }), 'Nobody had to wait: a server was always free.');
+  assert.equal(sentence({ meanWait: 0.001, waitedFraction: 0.002 }), 'Customers waited less than 0.1 s on average. Fewer than 1% had to wait.');
+  assert.equal(sentence({ meanWait: 3, waitedFraction: 1 }), 'Customers waited 3 min on average. Everyone had to wait.');
+  assert.equal(sentence({ meanWait: 2646, waitedFraction: 0.998 }, false), 'Customers waited 44 h on average. The line never settles, so a longer run gives a longer average wait.');
 });
 
 test('a change has a direction, a size and words for it', () => {
@@ -541,15 +548,20 @@ browserTest('the page loads, runs and shows every result without errors or outsi
     assert.match(await page.text('mean-wait'), /^[\d.,]+ min$/);
     for (const id of ['waited', 'utilisation']) assert.match(await page.text(id), /^[<>]?[\d.]+%$/, id);
     assert.equal(await page.evaluate(`document.querySelectorAll('#numbers tr').length`), 5);
-    assert.equal(await page.text('verdict'), 'All 10,000 waiting times equal the exact Kiefer-Wolfowitz recursion');
-    assert.match(await page.text('speed'), /^10,000 customers, [\d,]+ wakes, simulated and checked in [\d.,]+ ms$/);
+    assert.equal(await page.text('verdict'), 'All 10,000 simulated waiting times equal an exact calculation');
+    assert.match(await page.text('speed'), /^Your browser took [\d.,]+ ms to simulate 10,000 customers \([\d,]+ steps\) and check them\.$/);
     assert.equal(await page.text('checked'), '10,000 waits checked');
-    assert.equal(await page.text('sentence'), `A customer waits ${Math.round(parseFloat(await page.text('mean-wait')))} min on average; ${Math.round(parseFloat(await page.text('waited')))}% have to wait at all.`);
+    assert.equal(await page.text('sentence'), `Customers waited ${Math.round(parseFloat(await page.text('mean-wait')))} min on average. ${Math.round(parseFloat(await page.text('waited')))}% had to wait.`);
     assert.equal(await page.evaluate(`document.querySelectorAll('#waits .line').length`), 1);
     assert.equal(await page.evaluate(`document.querySelectorAll('#in-system .line').length`), 2);
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .line').length`), 1);
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .reference').length`), 1);
     assert.equal(await page.evaluate(`document.getElementById('running-mean-summary').previousElementSibling.textContent`), 'The average wait as customers add up');
+    for (const id of ['waits-summary', 'in-system-summary', 'running-mean-summary', 'staffing-about']) {
+      const text = await page.text(id);
+      assert.match(text, /\d\u00a0(s|min|h)\b/, id);
+      assert.doesNotMatch(text, /\d (s|min|h)\b/, `${id}: a number can lose its unit at the end of a line`);
+    }
     assert.match(await page.text('running-mean-summary'), /^Each point is the average wait of all customers up to that one\. After 10,000 customers it is /);
     assert.equal(await page.evaluate(`document.getElementById('mock-note').hidden`), engineFile !== 'mock-engine.js');
     assert.deepEqual(page.requests.filter((url) => !url.startsWith(site) && !url.startsWith('data:')), []);
@@ -586,9 +598,12 @@ browserTest('an overloaded queue: how fast the line grows, a way out, no theory'
     await page.evaluate(`[...document.querySelectorAll('#presets button')].at(-1).click()`);
     await page.settled();
     assert.equal(await page.text('overload-text'), 'Customers arrive faster than 2 servers can serve them, so the line grows by about 6 customers per hour and never settles.');
-    assert.match(await page.text('sentence'), /A longer run would make it longer still\.$/);
+    assert.match(await page.text('sentence'), /^Customers waited .* on average\. The line never settles, so a longer run gives a longer average wait\.$/);
     assert.equal(await page.evaluate(`document.querySelector('#numbers tr td:nth-of-type(2)').textContent`), '–');
     assert.equal(await page.evaluate(`document.querySelectorAll('.reference').length`), 0);
+    assert.match(await page.text('numbers-about'), /An overloaded line never settles, so theory has no values for it\.$/);
+    assert.match(await page.text('staffing-about'), /, 2 servers cannot keep up\. /);
+    assert.equal(await page.evaluate(`document.querySelector('#staffing thead th:nth-child(4)').offsetParent`), null, 'no empty column for a run that no row has');
     assert.match(await page.text('moment-caption'), /more than fit in the picture/);
     assert.equal(await page.text('overload-fix'), 'Use 3 servers');
     await page.evaluate(`document.getElementById('overload-fix').click()`);
@@ -602,12 +617,15 @@ browserTest('an unusable setting is explained and does not run', () =>
   withPage('/', {}, async (page) => {
     await page.settled();
     await page.set('servers', 40);
-    assert.equal(await page.text('servers-error'), 'Enter servers as a whole number from 1 to 30.');
+    assert.equal(await page.text('servers-error'), 'Enter a whole number of servers from 1 to 30.');
+    assert.equal(await page.text('checked'), 'Still showing the last run');
     await sleep(400);
+    assert.equal(await page.text('announce'), 'Enter a whole number of servers from 1 to 30.', 'the message is spoken');
     assert.equal(await page.evaluate(`document.getElementById('results').classList.contains('stale')`), true);
     await page.set('servers', 5);
     await page.settled();
     assert.equal(await page.evaluate(`document.getElementById('servers-error').hidden`), true);
+    assert.equal(await page.text('checked'), '10,000 waits checked');
   }));
 
 browserTest('a newer request replaces an older one, and the page stays responsive', () =>
@@ -732,13 +750,15 @@ browserTest('the run before is the baseline, until one is pinned, until it is cl
     const first = await page.text('mean-wait');
     await click('[data-step="1"]');
     assert.match(await page.text('mean-wait-change'), /^▼ [\d.]+ (min|s) less$/);
-    assert.match(await page.text('waited-change'), /^▼ [\d.]+ pts less$/);
+    assert.match(await page.text('waited-change'), /^▼ [\d.]+ points less$/);
     assert.equal(await page.text('compared'), '3 servers');
-    assert.match(await page.text('difference'), /^That is [\d.]+ min less than with 3 servers, the run before\.$/);
+    assert.match(await page.text('difference'), /^The average wait is [\d.]+ min shorter than in the run before \(3 servers\)\.$/);
     assert.equal(await page.evaluate(`document.querySelectorAll('#waits .line.earlier').length`), 1);
     // A baseline many times higher would leave the plot or flatten this run, so it is only named.
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .line.earlier').length`), 0);
-    assert.equal(await page.text('running-mean-baseline'), `Baseline: ${first}, above this scale`);
+    assert.equal(await page.text('running-mean-earlier'), `Run before: ${first}, above this scale`);
+    assert.equal(await page.text('waits-earlier'), 'Run before (3 servers)');
+    assert.equal(await page.text('numbers-earlier'), 'Run before');
     assert.equal(await page.evaluate(`document.querySelector('#numbers tr td:nth-of-type(3)').textContent`), first);
     await click('[data-step="1"]');
     assert.equal(await page.text('compared'), '4 servers');
@@ -749,7 +769,9 @@ browserTest('the run before is the baseline, until one is pinned, until it is cl
     await click('[data-step="1"]');
     await click('[data-step="1"]');
     assert.equal(await page.text('compared'), '5 servers');
-    assert.match(await page.text('difference'), /, the run you pinned\.$/);
+    assert.match(await page.text('difference'), / than in the pinned run \(5 servers\)\.$/);
+    assert.equal(await page.text('waits-earlier'), 'Pinned run (5 servers)');
+    assert.equal(await page.text('numbers-earlier'), 'Pinned run');
     await click('#clear-baseline');
     assert.equal(await page.text('compared'), '');
     assert.equal(await page.text('mean-wait-change'), '');
@@ -758,7 +780,7 @@ browserTest('the run before is the baseline, until one is pinned, until it is cl
     assert.equal(await page.text('compared'), '7 servers');
     await click('#new-seed');
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .line.earlier').length`), 1);
-    assert.equal(await page.text('running-mean-baseline'), 'Baseline');
+    assert.equal(await page.text('running-mean-earlier'), 'Run before (seed 1)');
     assert.deepEqual(page.problems, []);
   }));
 
@@ -804,6 +826,68 @@ browserTest('the address carries the settings, and a link brings them back', asy
     assert.equal(await page.value('servers'), '4');
     assert.equal(await page.evaluate(`document.getElementById('link-note').hidden`), true);
   });
+});
+
+// What a first-time visitor reads has to stand on its own. The three states show every kind of text.
+browserTest('no text assumes that the reader knows what a number or a word stands for', () =>
+  withPage('/', {}, async (page) => {
+    await page.settled();
+    const states = {
+      default: '0',
+      compared: `document.querySelector('[data-step="1"]').click()`,
+      pinned: `(document.getElementById('pin').click(), document.querySelector('[data-step="1"]').click())`,
+      overloaded: `[...document.querySelectorAll('#presets button')].at(-1).click()`,
+    };
+    for (const [state, action] of Object.entries(states)) {
+      await page.evaluate(action);
+      await page.settled();
+      const { blocks, headings } = await page.evaluate(`(() => {
+        document.querySelectorAll('details').forEach((d) => { d.open = true; });
+        const all = [...document.querySelectorAll('h1, h2, p, dt, th, li, summary, legend, label, button, svg text, .tip')];
+        const labels = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label'));
+        return {
+          blocks: [...all.filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()), ...labels].filter(Boolean),
+          headings: [...document.querySelectorAll('h1, h2, dt, th, summary')].map((e) => e.textContent.trim()),
+        };
+      })()`);
+      for (const text of blocks) {
+        for (const sentence of text.split(/(?<=\.)\s+/)) {
+          // An average is of the wait or of the time, and the sentence has to say so.
+          if (/\baverage\b/i.test(sentence)) assert.match(sentence, /average (wait|time)|waited .* on average/i, `${state}: the average of what? "${sentence}"`);
+        }
+        assert.doesNotMatch(text, /\bbaseline\b|\bpts\b|\bwakes\b| — | · /i, `${state}: "${text}"`);
+      }
+      for (const heading of headings) {
+        assert.doesNotMatch(heading, /Kiefer|Erlang|M\/M|traffic intensity|recursion/, `${state}: a term before its explanation in "${heading}"`);
+      }
+    }
+  }));
+
+browserTest('waits in the staffing table share one unit, so that they can be compared', () =>
+  withPage('/?scenario=callcentre', {}, async (page) => {
+    await page.settled();
+    for (const count of [10, 12, 9]) {
+      await page.set('servers', count);
+      await page.settled();
+      const units = await page.evaluate(`[...document.querySelectorAll('#staffing tbody tr')].flatMap((row) => [row.cells[1], row.cells[3]]).map((cell) => cell.textContent.split(' ')[1]).filter(Boolean)`);
+      assert.equal(new Set(units).size, 1, `${count} servers: ${units}`);
+    }
+  }));
+
+browserTest('the average wait stands out on the board, and the column has one right edge', async () => {
+  for (const [width, height] of [[375, 812], [800, 1000], [1280, 800]]) {
+    await withPage('/', { width, height }, async (page) => {
+      await page.settled();
+      await page.evaluate(`document.querySelector('[data-step="1"]').click()`);
+      await page.settled();
+      const sizes = await page.evaluate(`['mean-wait', 'waited', 'utilisation'].map((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize))`);
+      assert.ok(sizes[0] > Math.max(sizes[1], sizes[2]), `${width}: ${sizes}`);
+      const edges = await page.evaluate(`['.proof', '#staffing', '#in-system', '#numbers-table'].map((q) => document.querySelector(q).getBoundingClientRect().right)`);
+      assert.ok(Math.max(...edges) - Math.min(...edges) < 1, `${width}: right edges ${edges}`);
+      const slider = await page.evaluate(`document.getElementById('moment').offsetWidth`);
+      assert.ok(slider >= 300, `${width}: the moment slider is ${slider} px long`);
+    });
+  }
 });
 
 browserTest('a link with garbage still gives a working page, and says so', () =>
@@ -860,7 +944,7 @@ browserTest('a million customers, several times over, in the worker', () =>
     await page.settled();
     for (let run = 0; run < 6; run++) {
       const verdict = await page.text('verdict');
-      assert.equal(verdict, 'All 1,000,000 waiting times equal the exact Kiefer-Wolfowitz recursion');
+      assert.equal(verdict, 'All 1,000,000 simulated waiting times equal an exact calculation');
       await page.evaluate(`document.getElementById('new-seed').click()`);
       await page.settled();
     }
@@ -892,7 +976,7 @@ browserTest('the moment slider and the play button move the picture', () =>
   withPage('/', {}, async (page) => {
     await page.settled();
     await page.set('moment', 239);
-    assert.equal(await page.text('moment-caption'), 'Nobody is waiting; 0 of 3 servers busy.');
+    assert.equal(await page.text('moment-caption'), 'Nobody is waiting, and none of the 3 servers is busy.');
     await page.evaluate(`document.getElementById('play').click()`);
     await page.until(`document.getElementById('moment').valueAsNumber > 5`);
     await page.evaluate(`document.getElementById('play').click()`);
