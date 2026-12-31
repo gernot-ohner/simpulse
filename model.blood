@@ -121,7 +121,7 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
 // The ask in slot `index` has got what it wanted.
 priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64) -> u64 {
     let ask = m.sim.asks[index]
-    if ask.kind != AskKind.Unit { return m.execute_result(e, index, ask) }
+    if ask.kind != AskKind.Unit { return m.execute_result(e, index) }
     let in_group = ask.link % 2 == 1
     if in_group { tell_conditions(mut m.sim, ask.link) }
     if ask.state == AskState.Cancelled {
@@ -162,8 +162,11 @@ priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<
 }
 
 // The same for an operation on a container or a store. Unlike a unit, it does not wake a
-// process that does not listen.
-priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64, ask: Ask) -> u64 {
+// process that does not listen. Out of line, because inside `execute` it would make every other
+// event slower.
+@inline(never)
+priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64) -> u64 {
+    let ask = m.sim.asks[index]
     // In SimPy too, the queue on the other side comes before the process.
     if ask.kind == AskKind.Fill || ask.kind == AskKind.Draw {
         after_container_ask(mut m.sim, ask)
