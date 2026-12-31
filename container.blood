@@ -30,7 +30,7 @@ pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId
 
 /// Puts `amount` into container `c` as soon as there is room, SimPy's `container.put`, for
 /// process `pid`, which must be the running process. It is woken with `Wake.Filled`. An
-/// amount that is not greater than 0 is a model error.
+/// amount that is not greater than 0, or that is infinite, is a model error.
 ///
 /// Fills are served in the order in which they were asked for. One that does not fit blocks
 /// all behind it, and one larger than the capacity does so for ever.
@@ -67,11 +67,12 @@ pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 /// What container `c` holds.
 pub fn Sim.level(sim: Sim, c: ContainerId) -> f64 { sim.containers[c.index].level }
 
-// Whether process `pid` can ask for `amount` to be moved. Not a number is refused too, which
-// SimPy accepts and then never serves.
+// Whether process `pid` can ask for `amount` to be moved. SimPy accepts two amounts that this
+// refuses. It never serves one that is not a number. An infinite one can leave the level not a
+// number (inf - inf), and then the container serves nobody any more.
 priv fn may_move(mut sim: Sim, amount: f64, pid: u64) -> bool {
     if !may_wait(mut sim, pid) { return false }
-    if amount > 0.0 { return true }
+    if amount > 0.0 && amount < std.f64.INFINITY { return true }
     fault(mut sim, .BadAmount { pid })
     false
 }

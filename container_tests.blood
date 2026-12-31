@@ -525,12 +525,29 @@ test "the kernel copies no buffer while processes fill and draw" {
     assert bucket_chain_within_copy_budget() == 2200
 }
 
-// An infinite container that is full: SimPy computes the room as inf - inf, which is not a
-// number, and serves no fill.
-test "infinite amounts follow the arithmetic of SimPy" {
+// In SimPy an infinite amount can leave the level not a number, and then the container never serves
+// anybody again. Here the amount is refused before that.
+test "an infinite amount is a model error and does not change the level" {
     let inf = std.f64.INFINITY
-    assert tank_log(inf, 0.0, [[.Fill { amount: inf }, .Draw { amount: inf }, .Look]])? == "p0 filled inf@0.0; p0 drew NaN@0.0; p0 level NaN@0.0; "
-    assert tank_log(inf, inf, [[.Fill { amount: 1.0 }]])? == ""
+    let crews: Vec<Vec<Chore>> = [[.Fill { amount: inf }], [.Draw { amount: inf }], [.Fill { amount: inf }, .Draw { amount: inf }]]
+    for chores in crews {
+        for level in [2.0f64, inf] {
+            let m = tank_model(inf, level, [chores.clone(), [.Rest { time: 1.0 }, .Look]])
+            m.run()
+            assert m.sim.level(ContainerId { index: 0 }) == level
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.BadAmount { pid: 0 })
+        }
+    }
+}
+
+// The level can be infinite from the start or by adding up, and stays so. SimPy computes the room
+// for another fill as inf - inf, which is not a number, and lets it wait; so does this.
+test "an infinite level serves every draw and no fill" {
+    let inf = std.f64.INFINITY
+    assert tank_log(inf, inf, [[.Fill { amount: 1.0 }], [.Draw { amount: 1e308 }]])? == "p1 drew inf@0.0; "
+    let most = std.f64.MAX
+    assert tank_log(inf, 0.0, [[.Fill { amount: most }, .Fill { amount: most }, .Draw { amount: most }, .Fill { amount: 1.0 }]])? == "p0 filled 1.7976931348623157e308@0.0; p0 filled inf@0.0; p0 drew inf@0.0; "
 }
 
 test "the smallest amount there is can be moved" {
