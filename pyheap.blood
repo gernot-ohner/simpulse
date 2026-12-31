@@ -3,18 +3,21 @@ namespace simpulse
 /// An entry of a `PyHeap`: SimPy's `PriorityItem`.
 @derive(Copy, Eq, Show)
 pub struct PyHeap.Entry<T: std.Copy + std.Storable> {
+    /// Smaller comes out first.
     pub priority: f64,
+    /// What was pushed.
     pub item: T,
 }
 
-/// A binary heap that moves its entries exactly as CPython's `heapq` does, so that entries of
-/// equal priority come out in the same order as there. That is neither the order of arrival
-/// nor its reverse: five equal entries a b c d e leave as a c e b d. SimPy's `PriorityStore`
-/// keeps its items in such a heap. `std.BinaryHeap` and `Calendar` do not have this order.
+/// The heap inside a priority store, public for tests and rarely of use to a model: it moves its
+/// entries exactly as CPython's `heapq` does, so that entries of equal priority come out in the
+/// same order as there. That is neither the order of arrival nor its reverse: five equal entries a
+/// b c d e leave as a c e b d. SimPy's `PriorityStore` keeps its items in such a heap.
+/// `std.BinaryHeap` and `Calendar` do not have this order.
 ///
-/// Entries are compared by `<` on the priority and in no other way. A priority should not be
-/// NaN: `<` is false for it on both sides, so that it blocks the way of other entries, and the
-/// smallest entry is then not always the first. The order is still the one of CPython.
+/// Entries are compared by `<` on the priority and in no other way. A priority should not be NaN:
+/// `<` is false for it on both sides, so that it blocks the way of other entries, and the smallest
+/// entry is then not always the first. The order is still the one of CPython.
 pub struct PyHeap<T: std.Copy + std.Storable> {
     // The children of entry p are the entries 2p + 1 and 2p + 2.
     priv entries: Vec<PyHeap.Entry<T>>,

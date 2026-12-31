@@ -48,17 +48,24 @@ impl std.Ord for Rank {
     fn unordered(x: Rank) -> bool { false }
 }
 
-/// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource`. Processes
-/// ask for its units with `sim.request_with`. A resource without units is a model error.
+/// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource(env, capacity)`.
+/// Processes ask for its units with `sim.request_with`. A resource without units is a model error.
 pub fn Sim.add_priority_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, false) }
 
 /// Adds a resource whose better requests take units away from worse users, SimPy's
-/// `PreemptiveResource`. A resource without units is a model error.
+/// `PreemptiveResource(env, capacity)`. Processes ask for its units with `sim.request_with`, and
+/// one that loses its unit is woken with `Wake.Preempted`. A resource without units is a model
+/// error.
 pub fn Sim.add_preemptive_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, true) }
 
-/// Asks for a unit of a resource with priorities. A smaller number is a better priority.
-/// `Sim.request` is the same with priority 0 and `preempt`. For any other resource it is a
-/// model error.
+/// Asks for a unit of a resource with priorities, SimPy's `r.request(priority=.., preempt=..)`. A
+/// smaller number is a better priority. Otherwise like `Sim.request`, which on such a resource is
+/// the same with priority 0 and `preempt`. For any other resource it is a model error.
+///
+/// On a preemptive resource with no free unit, a request with `preempt` takes one from a user with
+/// a greater number. A user with an equal number keeps its unit, unless it asked at the same
+/// moment without `preempt`. A request without `preempt` only waits in line, and its user can
+/// still lose the unit to others.
 pub fn Sim.request_with(mut sim: Sim, r: ResourceId, pid: u64, priority: i64, preempt: bool) -> Ticket {
     if !may_wait(mut sim, pid) || !has_resource(mut sim, r.index) { return void_ticket(pid) }
     let at = sim.resources[r.index].ranked

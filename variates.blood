@@ -1,6 +1,7 @@
 namespace simpulse
 
-/// The parameters passed to one of the constructors of `Dist` do not make a distribution.
+/// Why there is no such distribution: the parameters passed to one of the constructors of `Dist`
+/// do not make one.
 @derive(Copy, Eq, Show)
 pub enum DistError {
     /// A constant or a mean that is not finite, or an exponential or Erlang mean that is not
@@ -42,17 +43,18 @@ priv enum Law {
     Empirical { values: Vec<f64> },
 }
 
-/// A probability distribution of numbers, for `RngStream.draw`. The constructors check the
-/// parameters, so that a `Dist` can always be drawn from.
+/// A probability distribution of numbers, for `RngStream.draw`: `simpulse.Dist.exponential(2.0)?`.
+/// The constructors check the parameters and fail with `DistError`, so that a `Dist` can always be
+/// drawn from. `gap.clone()` gives a second one to another process or run.
 ///
-/// Variates are made by inversion: one number u of the stream, from 0 to 1, becomes the
-/// quantile of u, the x with probability u of a value up to x. So every variate takes exactly
-/// one number, whatever the distribution, and a greater number gives a variate that is at
-/// least as great. That keeps streams in step when two models are compared on the same
-/// numbers, and makes antithetic numbers give opposite variates.
+/// Variates are made by inversion: one number u of the stream, from 0 to 1, becomes the quantile
+/// of u, the x with probability u of a value up to x. So every variate takes exactly one number,
+/// whatever the distribution, and a greater number gives a variate that is at least as great. That
+/// keeps streams in step when two models are compared on the same numbers, and makes antithetic
+/// numbers give opposite variates.
 ///
-/// The numbers of the generator are 1/4294967088 apart, and so the quantiles beyond 2.3e-10
-/// at either end are never drawn: no exponential variate is more than 22.2 times the mean.
+/// The numbers of the generator are 1/4294967088 apart, and so the quantiles beyond 2.3e-10 at
+/// either end are never drawn: no exponential variate is more than 22.2 times the mean.
 @derive(Eq, Show)
 pub struct Dist { priv law: Law }
 
@@ -74,7 +76,7 @@ pub fn Dist.constant(value: f64) -> Dist fails { DistError } {
     Dist { law: .Constant(value) }
 }
 
-/// Any value from `low` to `high`, all equally likely.
+/// Any value from `low` to `high`, all equally likely, Python's `random.uniform(low, high)`.
 pub fn Dist.uniform(low: f64, high: f64) -> Dist fails { DistError } {
     Dist { law: .Uniform { low, high, width: width_of(low, high)? } }
 }
@@ -86,35 +88,40 @@ priv fn width_of(low: f64, high: f64) -> f64 fails { DistError } {
     high - low
 }
 
-/// The exponential distribution with this mean.
+/// The exponential distribution with this mean, for times between random arrivals. Python's
+/// `random.expovariate(rate)` takes the rate, which is `1 / mean`. Fails if the mean is not
+/// positive and finite.
 pub fn Dist.exponential(mean: f64) -> Dist fails { DistError } {
     if !positive(mean) { fail .BadMean }
     finite_dist(.Exponential(mean))?
 }
 
-/// The triangular distribution from `low` to `high` with its peak at `mode`, which may be one
-/// of the two.
+/// The triangular distribution from `low` to `high` with its peak at `mode`, which may be one of
+/// the two. Python's `random.triangular` has the mode last.
 pub fn Dist.triangular(low: f64, mode: f64, high: f64) -> Dist fails { DistError } {
     let width = width_of(low, high)?
     if !(mode >= low && mode <= high) { fail .BadMode }
     Dist { law: .Triangular { low, mode, high, width, cut: (mode - low) / width } }
 }
 
-/// The Weibull distribution with P(X > x) = exp(-(x / scale)^shape).
+/// The Weibull distribution with P(X > x) = exp(-(x / scale)^shape). Python's
+/// `random.weibullvariate` has the scale first.
 pub fn Dist.weibull(shape: f64, scale: f64) -> Dist fails { DistError } {
     if !shape_allowed(shape) { fail .BadShape }
     if !positive(scale) { fail .BadScale }
     finite_dist(.Weibull { root: Root.of(shape), scale })?
 }
 
-/// The normal distribution. A deviation of 0 is allowed and gives always the mean.
+/// The normal distribution, Python's `random.gauss(mean, deviation)`. A deviation of 0 is allowed
+/// and gives always the mean. It can be negative, which `sim.hold` refuses.
 pub fn Dist.normal(mean: f64, deviation: f64) -> Dist fails { DistError } {
     check_normal(mean, deviation)?
     finite_dist(.Normal { mean, deviation })?
 }
 
 /// The distribution of exp(X), where X is normal with mean `log_mean` and standard deviation
-/// `log_deviation`. Those are not the mean and the deviation of the variates themselves.
+/// `log_deviation`, Python's `random.lognormvariate`. Those are not the mean and the deviation of
+/// the variates themselves.
 pub fn Dist.lognormal(log_mean: f64, log_deviation: f64) -> Dist fails { DistError } {
     check_normal(log_mean, log_deviation)?
     finite_dist(.Lognormal { mean: log_mean, deviation: log_deviation })?
@@ -132,7 +139,8 @@ pub fn Dist.erlang(stages: u64, stage_mean: f64) -> Dist fails { DistError } {
     finite_dist(.Gamma { gamma: Gamma.of(stages.to_f64()), scale: stage_mean })?
 }
 
-/// The gamma distribution with mean `shape * scale` and variance `shape * scale^2`.
+/// The gamma distribution with mean `shape * scale` and variance `shape * scale^2`, Python's
+/// `random.gammavariate(shape, scale)`.
 pub fn Dist.gamma(shape: f64, scale: f64) -> Dist fails { DistError } {
     if !shape_allowed(shape) { fail .BadShape }
     if !positive(scale) { fail .BadScale }
@@ -141,8 +149,9 @@ pub fn Dist.gamma(shape: f64, scale: f64) -> Dist fails { DistError } {
 
 priv fn shape_allowed(shape: f64) -> bool { shape >= 0.01 && shape <= 1000000.0 }
 
-/// The value `values[i]` with a probability in proportion to `weights[i]`. The values may come
-/// in any order; the quantile goes through them from the least to the greatest.
+/// The value `values[i]` with a probability in proportion to `weights[i]`, Python's
+/// `random.choices(values, weights)`. The values may come in any order; the quantile goes through
+/// them from the least to the greatest.
 pub fn Dist.discrete(values: Vec<f64>, weights: Vec<f64>) -> Dist fails { DistError } {
     if values.is_empty() || !all_finite(values) { fail .BadValues }
     if weights.len() != values.len() { fail .BadWeights }
@@ -186,8 +195,9 @@ priv fn all_finite(xs: Vec<f64>) -> bool {
 
 priv fn ascending(a: f64, b: f64) -> Ordering { if a < b { .Less } else if b < a { .Greater } else { .Equal } }
 
-/// The next variate of the distribution: the quantile of the stream's next number. On a tape of
-/// variates it is the next number of the tape as it stands.
+/// Draws the next random number of a distribution, such as a service time:
+/// `services.draw(service)`. It is the quantile of the stream's next number. On a tape of variates
+/// it is the next number of the tape as it stands.
 pub fn RngStream.draw(mut s: RngStream, d: Dist) -> f64 {
     let u = s.next()
     if s.source == .Variates { u } else { d.quantile(u) }

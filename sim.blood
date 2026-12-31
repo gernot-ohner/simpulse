@@ -1,18 +1,23 @@
 namespace simpulse
 
-/// Why a process is woken.
+/// Why a process is woken: what a `yield` returns or raises in SimPy. `if wake is .Granted { .. }
+/// { .. }` asks for one kind; a process that waits for several things of one kind compares the
+/// ticket in the wake with those it has kept.
 @derive(Copy, Eq, Show)
 pub enum Wake {
-    /// It was spawned.
+    /// It was spawned, and this is its first step.
     Start,
-    /// A hold it asked for is over. The ticket is the one that `sim.hold` returned.
+    /// A hold it asked for is over, SimPy's `env.timeout`. The ticket is the one that `sim.hold`
+    /// returned.
     Held { ticket: Ticket },
-    /// A unit it requested is ready: `sim.collect()` hands it over. The ticket is the one
-    /// that `sim.request` returned.
+    /// A unit it requested is ready. It has to take it in this step with `sim.collect()`, or the
+    /// run ends with `ModelError.UncollectedGrant`. The ticket is the one that `sim.request`
+    /// returned.
     Granted { resource: ResourceId, ticket: Ticket },
-    /// It was interrupted with `sim.interrupt`. `by` is the process that did it, or `.None`
-    /// if the interrupt came from outside a step. The process no longer waits for its holds;
-    /// its requests stay in their queues.
+    /// It was interrupted with `sim.interrupt`, SimPy's `simpy.Interrupt`. `by` is the process
+    /// that did it, or `.None` if the interrupt came from outside a step. The process no longer
+    /// waits for anything but its requests, which stay in their queues; `sim.rejoin` waits for the
+    /// rest again. A hold that was interrupted does not wake it, so it need not be cancelled.
     Interrupted { cause: f64, by: Option<u64> },
     /// A signal it waits for was fired with `value`. The ticket is the one that `sim.wait`
     /// returned.
@@ -23,10 +28,11 @@ pub enum Wake {
     /// A condition it waits for is met. The ticket is the one that `sim.any_of` or
     /// `sim.all_of` returned.
     Met { ticket: Ticket },
-    /// Process `by` has taken away its unit of `resource`, which it was granted at time
-    /// `since`. Otherwise like `Interrupted`. If the process has collected the unit, it still
-    /// has the `Unit` in its state and gives it to `sim.release`, which frees nothing then. If
-    /// it has not, it gives the request up with `sim.leave`.
+    /// Process `by` has taken away its unit of `resource`, which it was granted at time `since`:
+    /// SimPy's `simpy.Interrupt` with a `Preempted` as its cause. Otherwise like `Interrupted`. If
+    /// the process has collected the unit, it still has the `Unit` in its state and gives it to
+    /// `sim.release`, which frees nothing then; in the same step it can request another. If it has
+    /// not, it gives the request up with `sim.leave`.
     Preempted { resource: ResourceId, by: u64, since: f64 },
     /// The amount it wanted to put in is in the container (`sim.fill`).
     Filled { container: ContainerId, ticket: Ticket },
@@ -38,16 +44,18 @@ pub enum Wake {
     Got { store: StoreId, item: Item, ticket: Ticket },
 }
 
-/// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
-/// ends the run, and comes out of `Model.finish`.
+/// A mistake in a model, where SimPy raises an exception or goes on in silence. Nothing on a
+/// `Model` or a `Sim` fails when it is made: the first mistake is kept, ends the run, and comes
+/// out of `Model.finish`.
 @derive(Copy, Eq, Show)
 pub enum ModelError {
     /// Process `pid` asked to hold for a negative or non-finite time.
     BadDelay { pid: u64 },
-    /// Process `pid` was granted a unit of `resource` and did not collect it. The unit went
-    /// back to the resource. If an interrupt took the process away from the condition that had
-    /// the unit, this comes when the process ends without it, or the model does and the
-    /// process waits for nothing that could bring it back.
+    /// Process `pid` was granted a unit of `resource` and did not collect it with `sim.collect()`
+    /// in the step that brought the grant. Often a request that was abandoned without `sim.leave`.
+    /// The unit went back to the resource. If an interrupt took the process away from the
+    /// condition that had the unit, this comes when the process ends without it, or the model does
+    /// and the process waits for nothing that could bring it back.
     UncollectedGrant { pid: u64, resource: u64 },
     /// A resource with no units or a store without room was asked for.
     BadCapacity,
@@ -92,15 +100,21 @@ pub enum ModelError {
     BadSpawn { pid: u64 },
 }
 
-/// Names a series of numbers that the simulation state holds for a model.
+/// Names a list of numbers that the simulation state keeps, as `sim.add_series` returns it.
 @derive(Copy, Eq, Show)
-pub struct SeriesId { pub index: u64 }
+pub struct SeriesId {
+    /// How many series the model had when this one was added.
+    pub index: u64,
+}
 
-/// A number a model noted with `Sim.observe`, and when.
+/// A number that a model noted with `sim.observe`, and when.
 @derive(Copy, Eq, Show)
 pub struct Observation {
+    /// The simulated time at which it was noted.
     pub time: f64,
+    /// What it is about; the model chooses the keys.
     pub key: u64,
+    /// The number.
     pub value: f64,
 }
 
@@ -130,12 +144,23 @@ priv const NOBODY: u64 = std.u64.MAX
 // Stands for no slot, for example in `Sim.delivered` when the current wake brings no unit.
 priv const NOTHING: u64 = std.u64.MAX
 
-/// The simulation state a process works with: the clock, the event list, the resources and
-/// the trace. A process receives it as a `mut` parameter each time it is woken.
+/// The simulation state, SimPy's `env` as a process sees it: the clock, the resources and every
+/// call that waits. A step receives it as `mut sim`; outside the steps it is `m.sim` of a `Model`.
+///
+/// No call here blocks. One that waits returns a `Ticket` at once, and the process is woken with a
+/// `Wake` in a later step. Inside a step the `pid` it takes must be that of the running process.
+///
+/// A process can wait for several things at once without a condition. The first to happen wakes
+/// it, and it should give up the others then (`sim.cancel`, `sim.leave`), because they still come
+/// and would wake it in a later state. If it still wants them it does nothing, and keeps its
+/// places in line.
+///
+/// Calls that only read, such as `sim.queue_len` and `sim.level`, take `mut sim` because a
+/// resource that the model does not have is a model error. They change nothing else.
 pub linear struct Sim {
-    /// Records each wake once it has been started with `trace.start()`.
+    /// Records each wake once it has been started with `sim.trace.start()`.
     pub trace: Trace<f64>,
-    /// What the model has noted with `observe`, in order.
+    /// What the model has noted with `sim.observe`, in order.
     pub observations: Vec<Observation>,
     priv cal: Calendar<f64>,
     priv spawned: u64,
@@ -224,15 +249,17 @@ priv fn new_sim() -> Sim {
     Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, parked: 0, signals: [], signal_count: 0, signal_pages: no_pages(), telling: NOTHING, ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, room: PER_PAGE, far: [], gone: [] }
 }
 
-/// The current simulated time.
+/// The current simulated time, SimPy's `env.now`. It starts at 0, in whatever unit the model uses.
 pub fn Sim.now(sim: Sim) -> f64 { sim.cal.now }
 
-/// Wakes process `pid`, which must be the running process, with `Wake.Held` after `delay`. A
-/// negative or non-finite delay is a model error: nothing is scheduled and the run ends with
+/// Waits for a time, SimPy's `yield env.timeout(delay)`: process `pid`, which must be the running
+/// process, is woken with `Wake.Held` after `delay`. A delay of 0 is allowed. A negative or
+/// non-finite delay is a model error: nothing is scheduled and the run ends with
 /// `ModelError.BadDelay`.
 ///
-/// The ticket is in the wake too, so a process that waits for several things can tell which
-/// of them happened. `sim.cancel` gives the hold up.
+/// It is also the time limit for another wait; `sim.request` shows how. The ticket is in the wake
+/// too, so a process that waits for several things can tell which of them happened. `sim.cancel`
+/// gives the hold up.
 pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     let id = sim.cal.schedule(delay, .Normal, pid, KIND_HELD) catch {
@@ -267,16 +294,21 @@ priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
     true
 }
 
-/// Creates a process from inside a running one. The new process goes into `born`, the list
-/// the running process was given, and starts at the current time, before the normal events
-/// of that time. Returns its pid.
+/// Creates a process from inside a step, SimPy's `env.process(..)`, and returns its pid:
+/// `sim.spawn(mut born, move Bank.Customer { clerk, service })`. `born` is the list that `step`
+/// was given. The new process starts at the current time, before the normal events of that time.
+/// Before the run, use `Model.spawn`.
 @inline(always)
 pub fn Sim.spawn<P: ?Discard>(mut sim: Sim, mut born: Vec<P>, move p: P) -> u64 {
     born.push_linear(move p)
     admit(mut sim)
 }
 
-/// Notes `value` under `key` at the current time.
+/// Notes a number for the statistics, `value` under `key`, at the current time; a SimPy program
+/// appends to a list instead. The model chooses a key for each quantity: `const WAIT: u64 = 0`.
+/// After the run, `report.tally(key, from)` or `report.time_weighted(key, initial, from)` reads
+/// what is under it. To count something, note any number each time it happens and take
+/// `report.tally(key, from).count()`.
 pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
     sim.observations.push(Observation { time: sim.cal.now, key, value })
 }
@@ -302,10 +334,10 @@ priv fn fault(mut sim: Sim, e: ModelError) {
     if sim.error is .None { sim.error = .Some(e) }
 }
 
-/// Gives the simulation state a series of numbers to hold: arrival times, service times, a
-/// routing table. Lists belong here and not in the state of a process. A state is taken
-/// apart with `match move` on every wake, and Blood 0.0.28 then copies every owned field
-/// except the one bound last in the pattern (see `spike/copies`).
+/// Keeps a list of numbers that processes read with `sim.series_value`: arrival times, service
+/// times, a routing table. Lists belong here and not in the state of a process: a state is taken
+/// apart with `match move` on every wake, and Blood 0.0.28 then copies every owned field except
+/// the one bound last in the pattern.
 pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
     sim.series.push(values)
     SeriesId { index: sim.series.len() - 1 }
@@ -314,7 +346,8 @@ pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
 /// The number of values in series `s`.
 pub fn Sim.series_len(sim: Sim, s: SeriesId) -> u64 { sim.series[s.index].len() }
 
-/// Value number `i` of series `s`. A position past the end is a model error and gives 0.
+/// Value number `i` of series `s`, counted from 0. A position past the end is a model error and
+/// gives 0.
 pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
     if i >= sim.series[s.index].len() {
         fault(mut sim, .OutOfSeries { series: s.index, index: i })

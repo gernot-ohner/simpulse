@@ -3,12 +3,12 @@ namespace simpulse
 // Collectors: plain values that a model, a test or an analysis of a report can own. They are
 // copied like numbers and never touch the heap.
 
-/// Count, mean, variance and extremes of a list of numbers, each number given once with
-/// `add`. For what is seen customer by customer: waiting times, sizes. A quantity that lasts,
-/// like the length of a queue, belongs in a `TimeWeighted`.
+/// Count, mean, variance and extremes of a list of numbers, each number given once with `add`. For
+/// what is seen customer by customer: waiting times, sizes. `Report.tally` makes one from what a
+/// model noted. A quantity that lasts, like the length of a queue, belongs in a `TimeWeighted`.
 ///
-/// Mean and variance follow Welford's method, applied to the differences from the first
-/// number: small differences between large numbers survive. A NaN makes every moment NaN.
+/// Mean and variance follow Welford's method, applied to the differences from the first number:
+/// small differences between large numbers survive. A NaN makes every moment NaN.
 @derive(Copy, Eq, Show)
 pub struct Tally {
     priv n: u64,
@@ -23,6 +23,7 @@ pub struct Tally {
     priv high: f64,
 }
 
+/// A tally without numbers.
 pub fn Tally.new() -> Tally { Tally { n: 0, origin: 0.0, offset: 0.0, spread: 0.0, low: 0.0, high: 0.0 } }
 
 /// The tally of `values`, added in order.
@@ -32,6 +33,7 @@ pub fn Tally.from_values(values: [f64]) -> Tally {
     t
 }
 
+/// Adds one number.
 pub fn Tally.add(mut t: Tally, x: f64) {
     t.n += 1
     if t.n == 1 {
@@ -67,6 +69,7 @@ pub fn Tally.merge(mut t: Tally, other: Tally) {
 /// Forgets everything: the end of a warm-up.
 pub fn Tally.reset(mut t: Tally) { t = Tally.new() }
 
+/// How many numbers have been added.
 pub fn Tally.count(t: Tally) -> u64 { t.n }
 
 /// The mean, or `.None` if there are no numbers.
@@ -80,17 +83,21 @@ pub fn Tally.mean(t: Tally) -> Option<f64> { if t.n == 0 { .None } else { .Some(
 /// one number for each replication and `Tally.estimate`.
 pub fn Tally.variance(t: Tally) -> Option<f64> { if t.n < 2 { .None } else { .Some(t.spread / (t.n - 1).to_f64()) } }
 
-/// The square root of the variance.
+/// The square root of the sample variance, or `.None` if there are fewer than two numbers.
 pub fn Tally.std_dev(t: Tally) -> Option<f64> { t.variance().map({ move v => std.f64.sqrt(v) }) }
 
+/// The smallest number, or `.None` if there are no numbers.
 pub fn Tally.min(t: Tally) -> Option<f64> { if t.n == 0 { .None } else { .Some(t.low) } }
 
+/// The largest number, or `.None` if there are no numbers.
 pub fn Tally.max(t: Tally) -> Option<f64> { if t.n == 0 { .None } else { .Some(t.high) } }
 
 /// A collector was given a time that is earlier than the last one it knows, or not finite.
 @derive(Copy, Eq, Show)
 pub struct BadTime {
+    /// The time that was given.
     pub time: f64,
+    /// The latest time that the collector knew.
     pub last: f64,
 }
 
@@ -188,7 +195,9 @@ priv fn check_time(last: f64, now: f64) fails { BadTime } {
     if !(now >= last) || !std.f64.is_finite(now) { fail BadTime { time: now, last } }
 }
 
-/// Counts things that happen: customers served, customers lost.
+/// Counts things that happen, such as customers lost, for a rate per unit of time. It is a plain
+/// value; a process cannot share one with others, so a model notes each event with `sim.observe`
+/// instead, and `report.tally(key, from).count()` counts them after the run.
 @derive(Copy, Eq, Show)
 pub struct Counter {
     priv start: f64,
@@ -198,10 +207,13 @@ pub struct Counter {
 /// A counter that starts from zero at time `now`.
 pub fn Counter.new(now: f64) -> Counter { Counter { start: now, n: 0 } }
 
+/// Counts one more.
 pub fn Counter.increment(mut c: Counter) { c.n += 1 }
 
+/// Counts `k` more.
 pub fn Counter.add(mut c: Counter, k: u64) { c.n += k }
 
+/// How many have been counted since the start or the last `reset`.
 pub fn Counter.count(c: Counter) -> u64 { c.n }
 
 /// The count per unit of time up to `now`, or `.None` if no time has passed.
@@ -216,8 +228,9 @@ pub fn Counter.reset(mut c: Counter, now: f64) fails { BadTime } {
     c = Counter.new(now)
 }
 
-/// The tally of what the model noted under `key` from time `from` on. What it noted earlier
-/// belongs to the warm-up.
+/// Count, mean and extremes of what the model noted under `key` with `sim.observe`, from time
+/// `from` on: `report.tally(WAIT, 0.0).mean()`. What it noted earlier belongs to the warm-up; 0.0
+/// takes everything.
 pub fn Report.tally(r: Report, key: u64, from: f64) -> Tally {
     let t = Tally.new()
     for o in r.observations {
@@ -226,9 +239,11 @@ pub fn Report.tally(r: Report, key: u64, from: f64) -> Tally {
     t
 }
 
-/// Integrates a quantity that the model noted under `key` each time it changed, from time
-/// `from` to the end of the run. `initial` is its value at time 0. Fails if the run ended
-/// before `from`.
+/// The average over time of a quantity that the model noted under `key` with `sim.observe` each
+/// time it changed, such as the length of a queue: `report.time_weighted(QUEUE, 0.0,
+/// 0.0)?.mean()`. It counts from time `from` to the end of the run. `initial` is its value at time
+/// 0. If it was noted several times at one moment, only the last value counts. Fails if the run
+/// ended before `from`.
 pub fn Report.time_weighted(r: Report, key: u64, initial: f64, from: f64) -> TimeWeighted fails { BadTime } {
     let w = TimeWeighted.new(0.0, initial)
     let warm = false

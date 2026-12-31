@@ -1,5 +1,9 @@
-/// simpulse: a discrete-event simulation library.
+/// simpulse: a discrete-event simulation library, after SimPy.
 ///
-/// The kernel is an event-scheduling core (`Calendar`), generic over its time type (`Time`).
+/// Start with `Model` (SimPy's `Environment`), which has a complete example, then `Process` (a
+/// process function), `Sim` (what `env` is inside a process) and `Wake` (what a `yield` returns).
+/// `Experiment` runs replications and makes confidence intervals.
+///
+/// Underneath is an event-scheduling core (`Calendar`), generic over its time type (`Time`).
 /// `Reference` is a deliberately naive second implementation that the tests compare it with.
 namespace simpulse

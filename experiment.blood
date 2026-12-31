@@ -4,19 +4,22 @@ namespace simpulse
 // its output measures. Experiment.run works through the replications in turn;
 // Experiment.run_parallel in parallel.blood gives them to worker tasks.
 
-/// What an experiment consists of, apart from the model.
+/// Independent replications of a model, to get confidence intervals; SimPy leaves this to the
+/// program. It says how many, how long and from which seed, and `Experiment.run` runs them:
+/// `simpulse.Experiment { replications: 20, warm_up: 100.0, stop_time: 1100.0, seed:
+/// simpulse.RngState.default() }`. All fields but `replications` and `seed` have defaults.
 @derive(Eq, Show)
 pub struct Experiment {
     /// How many replications. An interval takes at least two.
     pub replications: u64,
-    /// What a model notes before this time does not count in its measures.
+    /// What a model notes before this time does not count in its measures. The default is 0.
     pub warm_up: f64 = 0.0,
-    /// The time at which a replication stops. Leave it out for a model that comes to an end by
-    /// itself, for example after a number of customers.
+    /// The time at which a replication stops. The default is never: leave it out for a model that
+    /// comes to an end by itself, for example after a number of customers.
     pub stop_time: f64 = std.f64.INFINITY,
     /// The seed of all random numbers. `RngState.default()` will do.
     pub seed: RngState,
-    /// The confidence level of the estimates.
+    /// The confidence level of the estimates. The default is 0.95.
     pub level: f64 = 0.95,
 }
 
@@ -26,13 +29,22 @@ pub struct Experiment {
 pub struct Replication {
     /// Counted from 0.
     pub index: u64,
+    /// `Experiment.warm_up`: what is noted earlier does not count.
     pub warm_up: f64,
+    /// `Experiment.stop_time`: where `Replication.run` stops.
     pub stop_time: f64,
     priv seed: RngState,
 }
 
-/// The numbers a replication yields, each with its name. A model has a struct of its own for
-/// them and implements this trait for it.
+/// The numbers a replication yields, each with its name. A model has a struct of its own for them
+/// and implements this trait for it:
+///
+///     @derive(Copy)
+///     struct Day { wait: f64 }
+///
+///     impl simpulse.Measures for Day {
+///         fn list(d: Day) -> Vec<simpulse.Measure> { [simpulse.Measure { name: "mean wait", value: d.wait }] }
+///     }
 pub trait Measures {
     /// The measures, always the same ones in the same order.
     fn list(m: Self) -> Vec<Measure>;
@@ -41,7 +53,9 @@ pub trait Measures {
 /// An output measure of a replication: "mean wait", 1.27.
 @derive(Eq, Show)
 pub struct Measure {
+    /// What `Results.estimate` finds it by.
     pub name: str,
+    /// The number that this replication gave.
     pub value: f64,
 }
 
@@ -57,7 +71,9 @@ pub struct Results<R> {
 
 /// The confidence interval of one measure, or why there is none.
 pub struct MeasureEstimate {
+    /// The name of the measure.
     pub name: str,
+    /// The interval, or why there is none.
     pub estimate: Result<Estimate, EstimateError>,
 }
 
@@ -87,18 +103,20 @@ pub fn Experiment.replication(e: Experiment, index: u64) -> Replication {
     Replication { index, warm_up: e.warm_up, stop_time: e.stop_time, seed: e.seed }
 }
 
-/// Stream `n` of the experiment, at the start of the numbers that belong to this replication.
-/// Give each source of randomness in a model a number of its own.
+/// Stream `n` of the experiment, at the start of the numbers that belong to this replication. Give
+/// each source of randomness in a model a number of its own.
 ///
-/// The replications share no random numbers. Two experiments with the same seed do, which is
-/// how two systems are compared (`compare_paired`).
+/// The replications share no random numbers. Two experiments with the same seed do, which is how
+/// two systems are compared (`compare_paired`). In replication 0, streams 0, 1, 2 are those that
+/// `RngStreams.seeded` opens first with the same seed.
 pub fn Replication.stream(r: Replication, n: u64) -> RngStream {
     let s = RngStream.nth(r.seed, n)
     s.reset_to_substream(r.index)
     s
 }
 
-/// Runs the model up to the stop time, or if there is none until nothing is left to happen.
+/// Runs the model up to the stop time, or if there is none until nothing is left to happen:
+/// `r.run(mut m)`, in place of `m.run()`.
 pub fn Replication.run<P: Process + std.Storable + ?Discard>(r: Replication, mut m: Model<P>) {
     let _ = if std.f64.is_finite(r.stop_time) {
         m.run_until(r.stop_time)
@@ -108,26 +126,39 @@ pub fn Replication.run<P: Process + std.Storable + ?Discard>(r: Replication, mut
 }
 
 /// The mean of what the model noted under `key` after the warm-up, one number for each time it
-/// noted something. NaN if there is nothing.
+/// noted something. NaN if there is nothing. For a count, use `report.tally(key,
+/// r.warm_up).count()`.
 pub fn Replication.mean(r: Replication, report: Report, key: u64) -> f64 {
     report.tally(key, r.warm_up).mean() ?? std.f64.NAN
 }
 
 /// The average over time, from the end of the warm-up to the end of the run, of a quantity that
-/// the model noted under `key` each time it changed. `initial` is its value at time 0. NaN if
-/// the run did not get past the warm-up.
+/// the model noted under `key` each time it changed, such as the length of a queue. `initial` is
+/// its value at time 0. If it was noted several times at one moment, only the last value counts.
+/// NaN if the run did not get past the warm-up.
 pub fn Replication.time_mean(r: Replication, report: Report, key: u64, initial: f64) -> f64 {
     let .Ok(w) = try report.time_weighted(key, initial, r.warm_up) else { return std.f64.NAN }
     w.mean() ?? std.f64.NAN
 }
 
-/// Runs the replications one after another. `one` builds the model, runs it and returns the
-/// measures:
+/// Runs the replications one after another and estimates every measure. `one` builds the model,
+/// runs it and returns the measures. With the model that `simpulse.Model` shows:
 ///
-///     let results = experiment.run() { r => try queue(r) }?
+///     fn one_day(r: simpulse.Replication, gap: simpulse.Dist, service: simpulse.Dist) -> Day fails { simpulse.ModelError } {
+///         let m = simpulse.Model.new<Bank>()
+///         let clerk = m.sim.add_resource(1)
+///         m.spawn(move Bank.Source { clerk, left: 1000, gap: gap.clone(), gaps: r.stream(0), service: service.clone(), services: r.stream(1) })
+///         r.run(mut m)
+///         let report = simpulse.Model.finish(move m)?
+///         Day { wait: r.mean(report, WAIT) }
+///     }
 ///
-/// where `queue` is a function that takes a `Replication` and fails with an error of its own.
-/// The first replication that fails ends the experiment.
+///     let results = experiment.run() { r => try one_day(r, gap, service) }?
+///     let wait = results.estimate("mean wait")?
+///
+/// `Day` is a struct that implements `Measures`. `one_day` can fail with one type of error only,
+/// because `try` takes no more, so make the distributions before. The first replication that fails
+/// ends the experiment.
 pub fn Experiment.run<R: Measures, E: std.Show>(e: Experiment, one: |Replication| -> Result<R, E>) -> Results<R> fails { ExperimentError } {
     check_experiment(e)?
     let records = Vec.with_capacity<R>(e.replications)
@@ -169,7 +200,8 @@ priv fn summarize<R: Measures>(e: Experiment, move records: Vec<R>) -> Results<R
     Results { records, estimates, level: e.level }
 }
 
-/// The confidence interval for the expected value of the measure with this name.
+/// The confidence interval for the expected value of the measure with this name. Fails if there is
+/// no such measure, or no interval for it.
 pub fn Results.estimate<R>(r: Results<R>, name: str) -> Estimate fails { EstimateError } {
     for e in r.estimates {
         if e.name == name { return e.estimate? }
@@ -177,8 +209,8 @@ pub fn Results.estimate<R>(r: Results<R>, name: str) -> Estimate fails { Estimat
     fail .NoSuchMeasure
 }
 
-/// The estimates as text, a line for each measure. Numbers are rounded to two digits of the
-/// half-width.
+/// The estimates as text, a line for each measure, with a newline after each. Numbers are rounded
+/// to two digits of the half-width.
 pub fn Results.table<R>(r: Results<R>) -> str {
     let level = r.level
     let rows: Vec<Vec<str>> = [["measure", "mean", "half-width", "interval at level $level"]]
