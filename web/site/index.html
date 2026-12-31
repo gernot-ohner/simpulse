@@ -45,79 +45,29 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
       <!-- end of part -->
     </div>
   </div>
-  <figure class="example">
-    <figcaption>Two customers share one counter, each served for 3.</figcaption>
-    <pre class="excerpt"><code><span>linear enum</span> Customer {
-    Arriving { counter: simpulse.ResourceId },
-    Waiting,
-    Served { unit: simpulse.Unit },
-    Gone,
-}
-
-<span>let</span> m = simpulse.Model.new&lt;Customer&gt;()
-<span>let</span> counter = m.sim.add_resource(<b>1</b>)
-m.spawn(Customer.Arriving { counter })
-m.spawn(Customer.Arriving { counter })
-m.run()</code></pre>
-    <div class="output-block">
-      <p class="output-label">Output</p>
-      <samp aria-label="Simulation output">customer 0 served at 0.0
-customer 1 served at 3.0</samp>
+  <figure class="replay hero-replay">
+    <div class="replay-head">
+      <p class="replay-title">480 customers, 3 servers vs 4 servers.</p>
+      <p class="replay-sub">Both runs share the same arrivals. Adding a fourth server cuts the average wait by 84%. Small squares are waiting customers; large squares are servers.</p>
     </div>
-    <details>
-      <summary>Show the full Blood model</summary>
-      <pre tabindex="0" role="region" aria-label="A two-customer simulation model"><code>linear enum Customer {
-    Arriving { counter: simpulse.ResourceId },
-    Waiting,
-    Served { unit: simpulse.Unit },
-    Gone,
-}
-
-impl simpulse.Process for Customer {
-    fn step(move c: Customer, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec&lt;Customer&gt;) -&gt; Customer {
-        match move c {
-            .Arriving { counter } =&gt; {
-                sim.request(counter, pid)
-                Customer.Waiting
-            }
-            .Waiting =&gt; match sim.collect() {
-                .Some(unit) =&gt; {
-                    sim.observe(pid, sim.now())
-                    sim.hold(pid, 3.0)
-                    Customer.Served { unit }
-                }
-                .None =&gt; Customer.Waiting
-            },
-            .Served { unit } =&gt; {
-                sim.release(move unit)
-                sim.end(pid, 0.0)
-                Customer.Gone
-            }
-            .Gone =&gt; Customer.Gone
-        }
-    }
-
-    fn close(move c: Customer, pid: u64, mut sim: simpulse.Sim) {
-        match move c {
-            .Served { unit } =&gt; sim.release(move unit),
-            .Arriving { .. } =&gt; {}
-            .Waiting =&gt; {}
-            .Gone =&gt; {}
-        }
-    }
-}
-
-let m = simpulse.Model.new&lt;Customer&gt;()
-let counter = m.sim.add_resource(1)
-m.spawn(Customer.Arriving { counter })
-m.spawn(Customer.Arriving { counter })
-m.run()
-let report = simpulse.Model.finish(move m)?
-let out = ""
-for o in report.observations {
-    out.push("customer ${o.key} served at ${o.value}\n")
-}</code></pre>
-    </details>
+    <!-- Recorded engine output for the two runs. Tested against lane.js. -->
+    <div class="views">
+      <div class="view"><p class="with">With 3 servers</p><div class="lane" data-servers="3"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M208.25 9.75h4m-2 -2v4M208.25 29.25h4m-2 -2v4M208.25 48.75h4m-2 -2v4M208.25 68.25h4m-2 -2v4M188.75 9.75h4m-2 -2v4M188.75 29.25h4m-2 -2v4M188.75 48.75h4m-2 -2v4M188.75 68.25h4m-2 -2v4M169.25 9.75h4m-2 -2v4M169.25 29.25h4m-2 -2v4M169.25 48.75h4m-2 -2v4M169.25 68.25h4m-2 -2v4M149.75 9.75h4m-2 -2v4M149.75 29.25h4m-2 -2v4M149.75 48.75h4m-2 -2v4M149.75 68.25h4m-2 -2v4M130.25 9.75h4m-2 -2v4M130.25 29.25h4m-2 -2v4M130.25 48.75h4m-2 -2v4M130.25 68.25h4m-2 -2v4M110.75 9.75h4m-2 -2v4M110.75 29.25h4m-2 -2v4M110.75 48.75h4m-2 -2v4M110.75 68.25h4m-2 -2v4M91.25 9.75h4m-2 -2v4M91.25 29.25h4m-2 -2v4M91.25 48.75h4m-2 -2v4M91.25 68.25h4m-2 -2v4M71.75 9.75h4m-2 -2v4M71.75 29.25h4m-2 -2v4M71.75 48.75h4m-2 -2v4M71.75 68.25h4m-2 -2v4M52.25 9.75h4m-2 -2v4M52.25 29.25h4m-2 -2v4M52.25 48.75h4m-2 -2v4M52.25 68.25h4m-2 -2v4M32.75 9.75h4m-2 -2v4M32.75 29.25h4m-2 -2v4M32.75 48.75h4m-2 -2v4M32.75 68.25h4m-2 -2v4M13.25 9.75h4m-2 -2v4M13.25 29.25h4m-2 -2v4M13.25 48.75h4m-2 -2v4M13.25 68.25h4m-2 -2v4"></path><rect class="customer" x="204.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="204.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="126.25" y="3.75" width="12" height="12"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="60.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
+      <div class="view"><p class="with">With 4 servers</p><div class="lane" data-servers="4"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M182.25 9.75h4m-2 -2v4M182.25 29.25h4m-2 -2v4M182.25 48.75h4m-2 -2v4M182.25 68.25h4m-2 -2v4M162.75 9.75h4m-2 -2v4M162.75 29.25h4m-2 -2v4M162.75 48.75h4m-2 -2v4M162.75 68.25h4m-2 -2v4M143.25 9.75h4m-2 -2v4M143.25 29.25h4m-2 -2v4M143.25 48.75h4m-2 -2v4M143.25 68.25h4m-2 -2v4M123.75 9.75h4m-2 -2v4M123.75 29.25h4m-2 -2v4M123.75 48.75h4m-2 -2v4M123.75 68.25h4m-2 -2v4M104.25 9.75h4m-2 -2v4M104.25 29.25h4m-2 -2v4M104.25 48.75h4m-2 -2v4M104.25 68.25h4m-2 -2v4M84.75 9.75h4m-2 -2v4M84.75 29.25h4m-2 -2v4M84.75 48.75h4m-2 -2v4M84.75 68.25h4m-2 -2v4M65.25 9.75h4m-2 -2v4M65.25 29.25h4m-2 -2v4M65.25 48.75h4m-2 -2v4M65.25 68.25h4m-2 -2v4M45.75 9.75h4m-2 -2v4M45.75 29.25h4m-2 -2v4M45.75 48.75h4m-2 -2v4M45.75 68.25h4m-2 -2v4M26.25 9.75h4m-2 -2v4M26.25 29.25h4m-2 -2v4M26.25 48.75h4m-2 -2v4M26.25 68.25h4m-2 -2v4"></path><rect class="server running" x="210.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="60.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 0.155" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
+    </div>
+    <figcaption>
+      <dl class="given">
+        <div><dt>Mean arrival gap</dt><dd>1 h</dd></div>
+        <div><dt>Mean service time</dt><dd>2.5 h</dd></div>
+        <div><dt>Seed</dt><dd>897</dd></div>
+      </dl>
+      <div class="replay-control"><span id="replay-moment">Longest queue at 376 h</span><button type="button" id="play-replay" hidden>Play both</button></div>
+      <p id="replay-source">Recorded simpulse runs.</p>
+      <details class="seed-note">
+        <summary>How much does the seed matter?</summary>
+        <p>We ran the three-server queue 2,000 times with different seeds. The average wait fell below 1.5&nbsp;h in the lowest tenth of runs and rose above 5.3&nbsp;h in the highest tenth.</p>
+      </details>
+    </figcaption>
   </figure>
   <!-- part: install -->
   <!-- end of part -->
@@ -171,6 +121,7 @@ for o in report.observations {
       <p>The full SimPy-to-simpulse table, porting guide and examples will be available with the first release.</p>
       <!-- end of part -->
       <p>Once you’ve added simpulse, list every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
+      <p><a href="lab.html">Open the live queue lab</a></p>
     </div>
     <div class="notes">
       <details>
@@ -188,34 +139,6 @@ for o in report.observations {
         <p>To cross-check a ported model against SimPy event for event, feed both runs the same recorded random draws and compare their traces.</p>
       </details>
     </div>
-  </section>
-
-  <section class="demo" aria-labelledby="demo-heading">
-    <div>
-      <h2 id="demo-heading">One queue, two runs.</h2>
-      <p>Both runs use the same 480 customers. With four servers instead of three, the average wait drops by 84%. Each small square is a waiting customer. A large square marks a server and fills when it’s busy.</p>
-      <details>
-        <summary>How much does the seed matter?</summary>
-        <p>We ran the three-server queue 2,000 times with different seeds. The average wait fell below 1.5&nbsp;h in the lowest tenth of runs and rose above 5.3&nbsp;h in the highest tenth.</p>
-      </details>
-      <p><a href="lab.html">Open the live queue lab</a></p>
-    </div>
-    <figure class="replay">
-      <!-- Recorded engine output for the two runs. Tested against lane.js. -->
-      <div class="views">
-        <div class="view"><p class="with">With 3 servers</p><div class="lane" data-servers="3"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M208.25 9.75h4m-2 -2v4M208.25 29.25h4m-2 -2v4M208.25 48.75h4m-2 -2v4M208.25 68.25h4m-2 -2v4M188.75 9.75h4m-2 -2v4M188.75 29.25h4m-2 -2v4M188.75 48.75h4m-2 -2v4M188.75 68.25h4m-2 -2v4M169.25 9.75h4m-2 -2v4M169.25 29.25h4m-2 -2v4M169.25 48.75h4m-2 -2v4M169.25 68.25h4m-2 -2v4M149.75 9.75h4m-2 -2v4M149.75 29.25h4m-2 -2v4M149.75 48.75h4m-2 -2v4M149.75 68.25h4m-2 -2v4M130.25 9.75h4m-2 -2v4M130.25 29.25h4m-2 -2v4M130.25 48.75h4m-2 -2v4M130.25 68.25h4m-2 -2v4M110.75 9.75h4m-2 -2v4M110.75 29.25h4m-2 -2v4M110.75 48.75h4m-2 -2v4M110.75 68.25h4m-2 -2v4M91.25 9.75h4m-2 -2v4M91.25 29.25h4m-2 -2v4M91.25 48.75h4m-2 -2v4M91.25 68.25h4m-2 -2v4M71.75 9.75h4m-2 -2v4M71.75 29.25h4m-2 -2v4M71.75 48.75h4m-2 -2v4M71.75 68.25h4m-2 -2v4M52.25 9.75h4m-2 -2v4M52.25 29.25h4m-2 -2v4M52.25 48.75h4m-2 -2v4M52.25 68.25h4m-2 -2v4M32.75 9.75h4m-2 -2v4M32.75 29.25h4m-2 -2v4M32.75 48.75h4m-2 -2v4M32.75 68.25h4m-2 -2v4M13.25 9.75h4m-2 -2v4M13.25 29.25h4m-2 -2v4M13.25 48.75h4m-2 -2v4M13.25 68.25h4m-2 -2v4"></path><rect class="customer" x="204.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="204.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="126.25" y="3.75" width="12" height="12"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="60.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
-        <div class="view"><p class="with">With 4 servers</p><div class="lane" data-servers="4"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M182.25 9.75h4m-2 -2v4M182.25 29.25h4m-2 -2v4M182.25 48.75h4m-2 -2v4M182.25 68.25h4m-2 -2v4M162.75 9.75h4m-2 -2v4M162.75 29.25h4m-2 -2v4M162.75 48.75h4m-2 -2v4M162.75 68.25h4m-2 -2v4M143.25 9.75h4m-2 -2v4M143.25 29.25h4m-2 -2v4M143.25 48.75h4m-2 -2v4M143.25 68.25h4m-2 -2v4M123.75 9.75h4m-2 -2v4M123.75 29.25h4m-2 -2v4M123.75 48.75h4m-2 -2v4M123.75 68.25h4m-2 -2v4M104.25 9.75h4m-2 -2v4M104.25 29.25h4m-2 -2v4M104.25 48.75h4m-2 -2v4M104.25 68.25h4m-2 -2v4M84.75 9.75h4m-2 -2v4M84.75 29.25h4m-2 -2v4M84.75 48.75h4m-2 -2v4M84.75 68.25h4m-2 -2v4M65.25 9.75h4m-2 -2v4M65.25 29.25h4m-2 -2v4M65.25 48.75h4m-2 -2v4M65.25 68.25h4m-2 -2v4M45.75 9.75h4m-2 -2v4M45.75 29.25h4m-2 -2v4M45.75 48.75h4m-2 -2v4M45.75 68.25h4m-2 -2v4M26.25 9.75h4m-2 -2v4M26.25 29.25h4m-2 -2v4M26.25 48.75h4m-2 -2v4M26.25 68.25h4m-2 -2v4"></path><rect class="server running" x="210.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="60.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 0.155" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
-      </div>
-      <figcaption>
-        <dl class="given">
-          <div><dt>Mean arrival gap</dt><dd>1 h</dd></div>
-          <div><dt>Mean service time</dt><dd>2.5 h</dd></div>
-          <div><dt>Seed</dt><dd>897</dd></div>
-        </dl>
-        <div class="replay-control"><span id="replay-moment">Longest queue at 376 h</span><button type="button" id="play-replay" hidden>Play both</button></div>
-        <p id="replay-source">Recorded simpulse runs.</p>
-      </figcaption>
-    </figure>
   </section>
 </main>
 
