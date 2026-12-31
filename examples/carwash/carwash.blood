@@ -1,0 +1,115 @@
+/// The "Carwash" example of SimPy 4.1.2, ported: cars wait for one of two machines, start a
+/// washing process and wait for it to end.
+namespace carwash
+
+priv const MACHINES: u64 = 2
+priv const WASH_TIME: f64 = 5.0
+priv const FIRST_CARS: u64 = 4
+
+@derive(Copy)
+pub struct Carwash { machine: simpulse.ResourceId, tape: porting.Tape }
+
+pub linear enum Actor {
+    /// Has created `cars` cars.
+    Setup { wash: Carwash, cars: u64 },
+    Arriving { wash: Carwash, car: u64 },
+    Queued { wash: Carwash, car: u64 },
+    /// Waits for the end of the washing process it started.
+    InMachine { car: u64, machine: simpulse.Unit },
+    /// The washing process of `car`, before and during the wash.
+    WashStarting { wash: Carwash, car: u64 },
+    Washing { wash: Carwash, car: u64 },
+    Gone,
+}
+
+// The lines printed. An observation has the key LINES * car + line.
+priv const LINES: u64 = 4
+priv const ARRIVES: u64 = 0
+priv const ENTERS: u64 = 1
+priv const REMOVED: u64 = 2
+priv const LEAVES: u64 = 3
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Setup { wash, cars } => {
+                let next = if wake == simpulse.Wake.Start { FIRST_CARS } else { cars + 1 }
+                for car in cars..next {
+                    sim.spawn(mut born, Actor.Arriving { wash, car })
+                }
+                sim.hold(pid, wash.tape.draw(mut sim))
+                Actor.Setup { wash, cars: next }
+            }
+            .Arriving { wash, car } => {
+                sim.observe(LINES * car + ARRIVES, 0.0)
+                sim.request(wash.machine, pid)
+                Actor.Queued { wash, car }
+            }
+            .Queued { wash, car } => match sim.collect() {
+                .Some(machine) => {
+                    sim.observe(LINES * car + ENTERS, 0.0)
+                    let washing = sim.spawn(mut born, Actor.WashStarting { wash, car })
+                    sim.await_end(washing, pid)
+                    Actor.InMachine { car, machine }
+                }
+                .None => Actor.Queued { wash, car }
+            },
+            .InMachine { car, machine } => {
+                sim.observe(LINES * car + LEAVES, 0.0)
+                sim.release(move machine)
+                Actor.Gone
+            }
+            .WashStarting { wash, car } => {
+                sim.hold(pid, WASH_TIME)
+                Actor.Washing { wash, car }
+            }
+            .Washing { wash, car } => {
+                sim.observe(LINES * car + REMOVED, wash.tape.draw(mut sim))
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .InMachine { machine, .. } => sim.release(move machine),
+            .Setup { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .WashStarting { .. } => {}
+            .Washing { .. } => {}
+            .Gone => {}
+        }
+    }
+}
+
+/// Runs the model on the draws of a SimPy run and returns what SimPy printed.
+pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, move draws)
+    let machine = m.sim.add_resource(MACHINES)
+    m.spawn(Actor.Setup { wash: Carwash { machine, tape }, cars: 0 })
+    m.run_until(until)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let report = simpulse.Model.finish(move m)?
+    used?
+    let out = "Carwash\nCheck out http://youtu.be/fXXmeP9TvBg while simulating ... ;-)\n"
+    for o in report.observations {
+        if o.key != porting.BOARD_KEY { print(mut out, o) }
+    }
+    out
+}
+
+priv fn print(mut out: str, o: simpulse.Observation) {
+    let now = porting.fixed(o.time, 0, 2)
+    let car = o.key / LINES
+    let percent = porting.fixed(o.value, 0, 0)
+    match o.key % LINES {
+        ARRIVES => out.push("Car $car arrives at the carwash at $now.\n"),
+        ENTERS => out.push("Car $car enters the carwash at $now.\n"),
+        REMOVED => out.push("Carwash removed $percent% of Car $car's dirt.\n"),
+        _ => out.push("Car $car leaves the carwash at $now.\n")
+    }
+}

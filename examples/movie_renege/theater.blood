@@ -1,0 +1,124 @@
+/// The "Movie Renege" example of SimPy 4.1.2, ported: one counter sells tickets for three
+/// movies, and when a movie is sold out all who wait for it leave the queue.
+namespace movie_renege
+
+priv const TICKETS: f64 = 50.0
+/// Fewer tickets than this is a sellout.
+priv const SELLOUT_THRESHOLD: f64 = 2.0
+priv const MOVIES: u64 = 3
+
+@derive(Copy)
+pub struct Theater {
+    counter: simpulse.ResourceId,
+    /// The signal of movie 0. Those of the others follow it.
+    first_sold_out: simpulse.SignalId,
+    /// What changes: AVAILABLE, WHEN_SOLD_OUT and RENEGERS, each plus the number of the movie.
+    board: porting.Board,
+    tape: porting.Tape,
+}
+
+priv const AVAILABLE: u64 = 0
+priv const WHEN_SOLD_OUT: u64 = 3
+priv const RENEGERS: u64 = 6
+
+priv fn sold_out(t: Theater, movie: u64) -> simpulse.SignalId { simpulse.SignalId { index: t.first_sold_out.index + movie } }
+
+pub linear enum Actor {
+    /// Creates a moviegoer when the time to it has passed.
+    Arrivals { theater: Theater },
+    Arriving { theater: Theater, movie: u64, tickets: f64 },
+    /// Waits for its turn or until the movie is sold out.
+    InLine { theater: Theater, movie: u64, tickets: f64, my_turn: simpulse.Ticket },
+    /// Buys, or argues because too few tickets are left.
+    AtCounter { counter: simpulse.Unit },
+    Gone,
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Arrivals { theater } => {
+                if wake != simpulse.Wake.Start {
+                    let movie = theater.tape.draw(mut sim).to_u64()
+                    let tickets = theater.tape.draw(mut sim)
+                    if theater.board.get(sim, AVAILABLE + movie) > 0.0 {
+                        sim.spawn(mut born, Actor.Arriving { theater, movie, tickets })
+                    }
+                }
+                sim.hold(pid, theater.tape.draw(mut sim))
+                Actor.Arrivals { theater }
+            }
+            .Arriving { theater, movie, tickets } => {
+                let my_turn = sim.request(theater.counter, pid)
+                let too_late = sim.wait(sold_out(theater, movie), pid)
+                sim.any_of(pid, [my_turn, too_late])
+                Actor.InLine { theater, movie, tickets, my_turn }
+            }
+            .InLine { theater, movie, tickets, my_turn } => {
+                let board = theater.board
+                let .Some(counter) = sim.collect_for(my_turn) else {
+                    board.set(mut sim, RENEGERS + movie, board.get(sim, RENEGERS + movie) + 1.0)
+                    sim.leave(my_turn)
+                    return Actor.Gone
+                }
+                let left = board.get(sim, AVAILABLE + movie) - tickets
+                if left < 0.0 {
+                    sim.hold(pid, 0.5)
+                    return Actor.AtCounter { counter }
+                }
+                board.set(mut sim, AVAILABLE + movie, left)
+                if left < SELLOUT_THRESHOLD {
+                    sim.fire(sold_out(theater, movie), 0.0)
+                    board.set(mut sim, WHEN_SOLD_OUT + movie, sim.now())
+                    board.set(mut sim, AVAILABLE + movie, 0.0)
+                }
+                sim.hold(pid, 1.0)
+                Actor.AtCounter { counter }
+            }
+            .AtCounter { counter } => {
+                sim.release(move counter)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .AtCounter { counter } => sim.release(move counter),
+            .Arrivals { .. } => {}
+            .Arriving { .. } => {}
+            .InLine { .. } => {}
+            .Gone => {}
+        }
+    }
+}
+
+/// Runs the model on the draws of a SimPy run and returns what SimPy printed. A movie that
+/// is not sold out gets no lines. The original meant that too, but its test
+/// `if theater.sold_out[movie]:` is always true, and it stops with a TypeError then.
+pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, move draws)
+    let board = porting.Board.add(mut m.sim, [TICKETS, TICKETS, TICKETS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let counter = m.sim.add_resource(1)
+    let first_sold_out = m.sim.add_signal()
+    for _ in 1..MOVIES {
+        m.sim.add_signal()
+    }
+    m.spawn(Actor.Arrivals { theater: Theater { counter, first_sold_out, board, tape } })
+    m.run_until(until)
+    let out = "Movie renege\n"
+    let titles = ["Python Unchained", "Kill Process", "Pulp Implementation"]
+    for movie in 0..MOVIES {
+        if board.get(m.sim, AVAILABLE + movie) > 0.0 { continue }
+        let title = titles[movie]
+        let time = porting.fixed(board.get(m.sim, WHEN_SOLD_OUT + movie), 0, 1)
+        let renegers = porting.fixed(board.get(m.sim, RENEGERS + movie), 0, 0)
+        out.push("Movie \"$title\" sold out $time minutes after ticket counter opening.\n  Number of people leaving queue when film sold out: $renegers\n")
+    }
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let _ = simpulse.Model.finish(move m)?
+    used?
+    out
+}

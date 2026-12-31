@@ -1,0 +1,17 @@
+namespace bank_renege
+
+// tape.txt has the draws of original.py with its published seed, expected.txt what it
+// prints, which is also what the SimPy documentation shows. Paths start at the repository root.
+@tag("native-only")
+test "the port prints what SimPy prints" {
+    provide { std.sys.Host } {
+        let draws = porting.parse_tape(std.sys.Fs.read_text("examples/bank_renege/tape.txt")?)?
+        let want = std.sys.Fs.read_text("examples/bank_renege/expected.txt")?
+        std.test.assert_eq("output", run(move draws, 5)?, want)
+    }
+}
+
+// Customer 1 comes at 1 and gives up at 3, while customer 0 is served until 5.
+test "a customer whose patience ends leaves the line" {
+    assert run([1.0, 2.0, 5.0, 9.0, 2.0], 2)? == "Bank renege\n 0.0000 Customer00: Here I am\n 0.0000 Customer00: Waited  0.000\n 1.0000 Customer01: Here I am\n 3.0000 Customer01: RENEGED after  2.000\n 5.0000 Customer00: Finished\n"
+}

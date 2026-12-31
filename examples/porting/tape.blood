@@ -1,0 +1,39 @@
+namespace porting
+
+/// The random draws of a SimPy run, in the order in which it made them. The port takes them
+/// one by one at the same moments.
+@derive(Copy)
+pub struct Tape { priv draws: simpulse.SeriesId, priv used: Board }
+
+/// The port made fewer draws than the original: `count` are left on the tape.
+@derive(Copy, Eq, Show)
+pub struct DrawsLeft { pub count: u64 }
+
+/// Gives the draws to a simulation.
+pub fn Tape.add(mut sim: simpulse.Sim, move draws: Vec<f64>) -> Tape {
+    let used = Board.add(mut sim, [0.0])
+    Tape { draws: sim.add_series(move draws), used }
+}
+
+/// The next draw. Drawing past the end of the tape is a model error.
+pub fn Tape.draw(t: Tape, mut sim: simpulse.Sim) -> f64 {
+    let i = t.used.get(sim, 0)
+    t.used.set(mut sim, 0, i + 1.0)
+    sim.series_value(t.draws, i.to_u64())
+}
+
+/// Fails if the port has not used up the tape.
+pub fn Tape.expect_empty(t: Tape, sim: simpulse.Sim) fails { DrawsLeft } {
+    let used = t.used.get(sim, 0).to_u64()
+    let len = sim.series_len(t.draws)
+    if used < len { fail DrawsLeft { count: len - used } }
+}
+
+/// Reads the text of a tape, one number on each line.
+pub fn parse_tape(text: str) -> Vec<f64> fails { std.Malformed } {
+    let draws: Vec<f64> = []
+    for line in text.lines() {
+        draws.push(std.num.parse_f64(line)?)
+    }
+    draws
+}
