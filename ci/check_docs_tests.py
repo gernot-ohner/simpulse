@@ -78,6 +78,16 @@ class Embeds(unittest.TestCase):
         self.assertEqual(len(docs.missing_markers('README.md', 'text', ['code: a'])), 1)
 
 
+class Install(unittest.TestCase):
+    def test_the_flags_of_the_command(self):
+        text = 'x\n```sh\nblood new shop\nblood pkg add github:a/simpulse@v0.1.0 --caps Scheduler\n```\n'
+        self.assertEqual(docs.install_flags(text), ['--caps', 'Scheduler'])
+        self.assertEqual(docs.install_flags(text.replace(' --caps Scheduler', '')), [])
+
+    def test_a_page_without_the_command(self):
+        self.assertIsNone(docs.install_flags('text'))
+
+
 class Names(unittest.TestCase):
     library = docs.Library(MAP, SHOW)
 

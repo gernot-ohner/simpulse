@@ -12,6 +12,8 @@
    types, variants and public fields. The SimPy column and Python blocks are left out.
 3. Every piece of code in the simpulse column of that page is in docs/code, word for word. That is a
    package of the workspace, so `blood check` has compiled it.
+4. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
+   package in which `blood check` accepts the first model.
 
 ci/check_docs_tests.py plants a fault for each check.
 """
@@ -20,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -198,6 +201,40 @@ def compiled_problems(page, text, sources):
     return problems
 
 
+# --- 4. The install command ---
+
+def install_flags(text):
+    """What follows the address in the first `blood pkg add` of the page, or None if there is no such line."""
+    command = re.search(r'^blood pkg add github:\S+@v\S+(.*)$', text, re.M)
+    return command.group(1).split() if command else None
+
+
+def install_problems(page, text, blood):
+    flags = install_flags(text)
+    if flags is None:
+        return [f'{page}: no line `blood pkg add github:...@v...`']
+    with tempfile.TemporaryDirectory() as folder:
+        def run(*args, cwd=folder):
+            done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300, env={**os.environ, 'BLOOD_PKG_ALLOW_LOCAL': '1'})
+            return done.returncode, done.stdout + done.stderr
+        clone = f'{folder}/simpulse.git'
+        head = run('git', 'rev-parse', 'HEAD', cwd=ROOT)[1].strip()
+        shop = f'{folder}/shop'
+        steps = [
+            (['git', 'clone', '-q', '--bare', str(ROOT), clone], folder),
+            ([blood, 'new', 'shop'], folder),
+            ([blood, 'pkg', 'add', f'file://{clone}', '--name', 'simpulse', '--rev', head, *flags], shop),
+            ([blood, 'check'], shop),
+        ]
+        for command, cwd in steps:
+            if command[1:] == ['check']:
+                Path(shop, 'main.blood').write_text((ROOT / CODE / 'main.blood').read_text())
+            code, output = run(*command, cwd=cwd)
+            if code != 0:
+                return [f'{page}: the install command does not work in a new package: {" ".join(command[1:4])} failed\n{output}']
+    return []
+
+
 def main():
     blood = os.environ.get('BLOOD', 'blood')
 
@@ -224,10 +261,11 @@ def main():
     table = read(TABLE)
     problems += name_problems(TABLE, table, library, own)
     problems += compiled_problems(TABLE, table, sources)
+    problems += install_problems(README, read(README), blood)
     if problems:
         sys.exit('\n'.join(problems))
     count = sum(len(spans(part)) for _, kind, part in parse(table) if kind == 'simpulse')
-    print(f'ok: the marked blocks of {" and ".join(REQUIRED)}, and {count} pieces of code in the table')
+    print(f'ok: the marked blocks of {" and ".join(REQUIRED)}, and {count} pieces of code in the table; the install command works')
 
 
 if __name__ == '__main__':
