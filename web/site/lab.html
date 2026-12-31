@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en" class="lab-page">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Queue lab | simpulse</title>
+<meta name="description" content="Run simpulse in your browser with 97 KB of WebAssembly. Vary servers, arrival rates and service times and compare every wait with queueing theory.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f9f9fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131322" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23e93359' stroke-width='6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="lab.css">
+<script type="module" src="lab.js"></script>
+<noscript><style>.needs-script { display: none !important; }</style></noscript>
+</head>
+<body>
+<p class="mock-note" id="mock-note" hidden><strong>Mock engine.</strong> These numbers come from a JavaScript stand-in, not from simpulse.</p>
+
+<header class="wrap bar lab-bar">
+  <a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</a>
+  <nav aria-label="Primary">
+    <a href="./">Overview</a>
+    <!-- part: links -->
+    <!-- end of part -->
+  </nav>
+</header>
+
+<section class="band" id="lab" aria-labelledby="lab-heading" tabindex="-1">
+  <div class="wrap">
+    <div class="intro">
+      <h1 id="lab-heading">Live queue lab</h1>
+      <p>Run simpulse in your browser with 97&nbsp;KB of WebAssembly. Adjust the arrival rate or add a server. The lab checks every wait against an independent calculation.</p>
+      <button type="button" class="copy needs-script" id="copy-link">Copy link</button>
+    </div>
+    <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
+    <div class="needs-script">
+      <p class="link-fallback" id="link-fallback" hidden><label for="link-text">Your browser did not allow copying. Copy this link:</label> <input type="text" id="link-text" readonly></p>
+      <p class="link-note" id="link-note" hidden></p>
+      <fieldset class="scenarios" id="presets">
+        <legend class="visually-hidden">Start from a scenario</legend>
+      </fieldset>
+      <p class="scenario-about" id="scenario-about"></p>
+    </div>
+  </div>
+</section>
+
+<section class="board needs-script" id="board" aria-label="Key results">
+  <div class="wrap">
+    <dl>
+      <div class="lead"><dt>Average wait</dt><dd id="mean-wait">–</dd><dd class="change" id="mean-wait-change"></dd></div>
+      <div><dt>Customers who waited</dt><dd id="waited">–</dd><dd class="change" id="waited-change"></dd></div>
+      <div><dt>Server utilisation</dt><dd id="utilisation">–</dd><dd class="change" id="utilisation-change"></dd></div>
+    </dl>
+    <div class="board-foot">
+      <p class="checked" id="checked"></p>
+      <p class="compared" id="compared"></p>
+    </div>
+  </div>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+</section>
+
+<main class="wrap lab needs-script">
+  <form class="controls" id="controls" aria-label="Queue settings" autocomplete="off" novalidate>
+    <div class="field inline">
+      <label for="servers">Servers</label>
+      <div class="stepper">
+        <button type="button" data-step="-1" aria-label="One server fewer">−</button>
+        <input type="number" id="servers" step="1" inputmode="numeric" aria-describedby="servers-error">
+        <button type="button" data-step="1" aria-label="One server more">+</button>
+      </div>
+      <p class="field-error" id="servers-error" hidden></p>
+    </div>
+
+    <div class="field" role="group" aria-labelledby="arrivals-label">
+      <p class="name" id="arrivals-label">Arrival rate</p>
+      <div class="entries">
+        <label><input type="number" id="arrivalRate" step="any" inputmode="decimal" aria-describedby="arrivals-error"> <span id="arrivalRate-unit"></span></label>
+        <label><span>or every</span> <input type="number" id="arrivalEvery" step="any" inputmode="decimal" aria-describedby="arrivals-error"> <span id="arrivalEvery-unit"></span></label>
+      </div>
+      <input type="range" id="arrivals-range" min="0" step="1" aria-label="How often customers arrive">
+      <p class="field-error" id="arrivals-error" hidden></p>
+    </div>
+
+    <div class="field" role="group" aria-labelledby="service-label">
+      <p class="name" id="service-label">Mean service time</p>
+      <div class="entries">
+        <label><input type="number" id="serviceEvery" step="any" inputmode="decimal" aria-describedby="service-error"> <span id="serviceEvery-unit"></span></label>
+        <label><span>or</span> <input type="number" id="serviceRate" step="any" inputmode="decimal" aria-describedby="service-error"> <span id="serviceRate-unit"></span></label>
+      </div>
+      <input type="range" id="service-range" min="0" step="1" aria-label="Mean service time">
+      <p class="field-error" id="service-error" hidden></p>
+    </div>
+
+    <div class="load">
+      <p class="load-line"><span class="name">Load</span> <span id="load"></span></p>
+      <div class="load-track" aria-hidden="true"><div id="load-bar"></div></div>
+      <p class="hint" id="load-about"></p>
+      <div class="overload" id="overload" hidden>
+        <p id="overload-text"></p>
+        <button type="button" id="overload-fix">Use more servers</button>
+      </div>
+    </div>
+
+    <fieldset class="field">
+      <legend class="name">Customers to simulate</legend>
+      <div class="sizes">
+        <label><input type="radio" name="customers" value="1000"><span>1,000</span></label>
+        <label><input type="radio" name="customers" value="10000"><span>10,000</span></label>
+        <label><input type="radio" name="customers" value="100000"><span>100,000</span></label>
+        <label><input type="radio" name="customers" value="1000000"><span>1 million</span></label>
+      </div>
+    </fieldset>
+
+    <div class="field inline">
+      <label for="unit">Time unit</label>
+      <select id="unit">
+        <option value="s">seconds</option>
+        <option value="min">minutes</option>
+        <option value="h">hours</option>
+      </select>
+    </div>
+
+    <div class="field inline">
+      <label for="seed">Random seed</label>
+      <div class="seed">
+        <input type="number" id="seed" step="1" inputmode="numeric" aria-describedby="seed-hint seed-error">
+        <button type="button" id="new-seed">New seed</button>
+      </div>
+      <p class="hint" id="seed-hint">Use the same seed to repeat arrivals and service times.</p>
+      <p class="field-error" id="seed-error" hidden></p>
+    </div>
+  </form>
+
+  <div class="output">
+    <p class="run-error" id="run-error" role="alert" hidden></p>
+    <p class="visually-hidden" id="announce" role="status"></p>
+
+    <div class="results" id="results" aria-busy="true">
+      <section class="answer" aria-labelledby="sentence">
+        <h2 id="sentence">Running the first simulation…</h2>
+        <div class="comparison">
+          <p id="difference"></p>
+          <div class="comparison-actions">
+            <button type="button" id="pin" disabled>Pin this run</button>
+            <button type="button" id="clear-baseline" hidden>Clear comparison</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="proof" aria-labelledby="verdict">
+        <h2 class="verdict" id="verdict"></h2>
+        <p class="speed" id="speed"></p>
+        <details>
+          <summary>How are the waiting times checked?</summary>
+          <p>Each customer arrives, joins the queue, gets service and leaves. The Kiefer-Wolfowitz recursion uses the same arrival gaps and service times to calculate each wait independently. The lab compares the waits one by one and reports any difference.</p>
+          <p>A step is a process activation, for example on arrival or departure. simpulse calls it a wake.</p>
+        </details>
+      </section>
+
+      <section class="staffing" aria-labelledby="staffing-heading">
+        <h2 id="staffing-heading">Wait by server count</h2>
+        <p class="about-figure" id="staffing-about"></p>
+        <table id="staffing">
+          <thead>
+            <tr><th scope="col">Servers</th><th scope="col">Average wait<span>in theory</span></th><th scope="col">Customers who wait<span>in theory</span></th><th scope="col">Average wait<span>in this run</span></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <details>
+          <summary>What does “in theory” mean?</summary>
+          <p>Erlang C gives the values a stable queue approaches over time. Each run here starts empty and ends after the last customer leaves. Try a longer run to see how close it gets.</p>
+        </details>
+      </section>
+
+      <figure class="chart" id="in-system-figure">
+        <figcaption><h2>The queue during the run</h2><p class="about-figure">A small square is a customer waiting, a large one a server. A filled square marks a busy server.</p></figcaption>
+        <div id="lane" class="lane"></div>
+        <p class="moment-caption" id="moment-caption">Running the first simulation…</p>
+        <div class="scrub">
+          <button type="button" id="play" disabled>Play the run</button>
+          <input type="range" id="moment" min="0" max="239" step="1" value="0" aria-label="Moment of the run" disabled>
+          <span class="moment-time" id="moment-time"></span>
+        </div>
+        <ul class="legend"><li><span class="swatch waiting"></span>Waiting</li><li><span class="swatch serving"></span>In service</li><li><span class="swatch moment-key"></span>The moment shown in the picture</li></ul>
+        <div class="plot" id="in-system"></div>
+        <p class="about-figure" id="in-system-summary"></p>
+        <details><summary>Show as a table</summary><div class="table"></div></details>
+      </figure>
+
+      <div class="pair">
+        <figure class="chart" id="waits-figure">
+          <figcaption><h2>How long customers waited</h2><p class="about-figure" id="waits-summary"></p></figcaption>
+          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="waits-earlier"></span></li></ul>
+          <div class="plot" id="waits"></div>
+          <details><summary>Show as a table</summary><div class="table"></div></details>
+        </figure>
+        <figure class="chart" id="running-mean-figure">
+          <figcaption><h2>Cumulative average wait</h2><p class="about-figure" id="running-mean-summary"></p></figcaption>
+          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="running-mean-earlier"></span></li></ul>
+          <div class="plot" id="running-mean"></div>
+          <details><summary>Show as a table</summary><div class="table"></div></details>
+        </figure>
+      </div>
+
+      <section class="numbers" aria-labelledby="numbers-heading">
+        <h2 id="numbers-heading">This run compared with theory</h2>
+        <p class="about-figure" id="numbers-about"></p>
+        <table id="numbers-table">
+          <thead><tr><td></td><th scope="col">This run</th><th scope="col">In theory</th><th scope="col" id="numbers-earlier"></th></tr></thead>
+          <tbody id="numbers"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+</main>
+
+<section class="wrap about" aria-labelledby="about-heading">
+  <h2 id="about-heading">The model behind the lab</h2>
+  <div class="about-text">
+    <p>One queue feeds identical servers, first come, first served. Any server can serve any customer. The gaps between arrivals and the service times are exponentially distributed. This is an M/M/c queue, where <em>c</em> is the number of servers.</p>
+    <p>The Erlang C formula gives the long-run averages. The Kiefer-Wolfowitz recursion gives the exact wait for each customer. The lab runs the same inputs through the simulation and the recursion, then counts the differences.</p>
+    <p>The 97&nbsp;KB WebAssembly file contains the queue model and simpulse. The lab uses its own random-number generator.</p>
+  </div>
+</section>
+
+<footer class="wrap">simpulse <a href="./">Overview</a></footer>
+</body>
+</html>

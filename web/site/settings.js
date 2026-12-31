@@ -24,35 +24,38 @@ export const LIMITS = {
 /** The moments of a run that the page can show: the points of the engine's trajectories. */
 export const MOMENTS = { min: 0, max: 239 };
 
+// Keep the published IDs readable in old links. New links use the neutral names.
+const LEGACY = new Map([['mills', 'three'], ['cmm', 'two'], ['lathes', 'ten'], ['saw', 'overload']]);
+
 export const SCENARIOS = [
   {
-    id: 'mills',
-    name: 'Milling cell',
-    about: '3\u00a0mills, a job every hour, 2.5\u00a0h per job',
+    id: 'three',
+    name: 'Three servers',
+    about: '3\u00a0servers, a customer every hour, 2.5\u00a0h per customer',
     settings: { servers: 3, arrivalRate: 1, serviceRate: 0.4, unit: 'h' },
   },
   {
-    id: 'cmm',
-    name: 'CMM inspection',
-    about: '2\u00a0CMMs, a job every 5\u00a0min, 8\u00a0min per job',
+    id: 'two',
+    name: 'Two servers',
+    about: '2\u00a0servers, a customer every 5\u00a0min, 8\u00a0min per customer',
     settings: { servers: 2, arrivalRate: 0.2, serviceRate: 0.125, unit: 'min' },
   },
   {
-    id: 'lathes',
-    name: 'Turning shop',
-    about: '10\u00a0lathes, a job every 15\u00a0min, 2\u00a0h per job',
+    id: 'ten',
+    name: 'Ten servers',
+    about: '10\u00a0servers, a customer every 15\u00a0min, 2\u00a0h per customer',
     settings: { servers: 10, arrivalRate: 4, serviceRate: 0.5, unit: 'h' },
   },
   {
-    id: 'saw',
-    name: 'Overloaded saw',
-    about: '1\u00a0saw, a job every 12\u00a0min, 15\u00a0min per job',
+    id: 'overload',
+    name: 'Overloaded',
+    about: '1\u00a0server, a customer every 12\u00a0min, 15\u00a0min per customer',
     settings: { servers: 1, arrivalRate: 5, serviceRate: 4, unit: 'h' },
   },
 ];
 
 /**
- * The scenarios the page had before it was about a machine shop. Links that name them are
+ * The original presets. Links that name them are
  * still about, so the names keep their numbers; the page neither offers nor writes them.
  */
 const FORMER_SCENARIOS = new Map([
@@ -66,12 +69,8 @@ const FORMER_DEFAULT = 'clinic';
 const FIRST_RUN = { customers: 10_000, seed: 1 };
 export const DEFAULTS = { ...SCENARIOS[0].settings, ...FIRST_RUN };
 
-/**
- * The month in the picture of the introduction: the milling cell on three shifts, for 20 days
- * of 24 hours at a job an hour. The seed is one whose average waits, with 3 and with 4 mills,
- * are close to those of the long run and in the middle half of all such months.
- */
-export const PICTURED_MONTH = { ...SCENARIOS[0].settings, customers: 480, seed: 897 };
+/** The two runs in the replay share every arrival and service time. */
+export const REPLAY_MODEL = { ...SCENARIOS[0].settings, customers: 480, seed: 897 };
 
 /** The scenario that these settings are, or undefined once one of them was changed. */
 export const scenarioOf = (settings) =>
@@ -283,7 +282,7 @@ export function parseQuery(query) {
 
   if (parameters.has('scenario')) {
     const id = parameters.get('scenario');
-    const chosen = SCENARIOS.find((scenario) => scenario.id === id)?.settings ?? FORMER_SCENARIOS.get(id);
+    const chosen = SCENARIOS.find((scenario) => scenario.id === (LEGACY.get(id) ?? id))?.settings ?? FORMER_SCENARIOS.get(id);
     if (chosen) Object.assign(settings, chosen);
     else problems.push('scenario');
   }
