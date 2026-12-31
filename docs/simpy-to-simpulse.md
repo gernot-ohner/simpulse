@@ -82,7 +82,7 @@ Both note a pause at 5, 11 and 17.
 | `env = simpy.Environment()` | `let m = simpulse.Model.new<Guest>()` | |
 | `simpy.Environment(initial_time=5)` | `m.run_until(5.0)` | No parameter for it. This call before the first `m.spawn` moves the clock to 5. |
 | `env.now` | `sim.now()`, `m.sim.now()` | The second one outside `step`. |
-| `env.process(gen(env))` | `m.spawn(Guest.Parent)`, `sim.spawn(mut born, Guest.Arriving { d: 2.0 })` | The first one before the run, the second one in a `step`. Both return the pid. As in SimPy, the new process does not run before the current step is over. Wakes with `Wake.Start`. |
+| `env.process(gen(env))`, `simpy.Process(env, gen(env))` | `m.spawn(Guest.Parent)`, `sim.spawn(mut born, Guest.Arriving { d: 2.0 })` | The first one before the run, the second one in a `step`. Both return the pid. As in SimPy, the new process does not run before the current step is over. Wakes with `Wake.Start`. |
 | `env.run()` | `m.run()` | Then `let report = simpulse.Model.finish(move m)?`, which closes the processes and returns what was observed. |
 | `env.run(until=20)` | `m.run_until(20.0)` | Events at exactly 20 do not happen, as in SimPy. It can be called again with a later time. |
 | `env.run(until=proc)`, `env.run(until=event)` | `while m.sim.failure() is .None && !m.sim.has_ended(p) { m.run_until(m.sim.now() + 1.0) }` | No counterpart. This looks once per time unit, so the run stops up to one unit late, and it never stops if `p` does not end. For a signal, look at `m.sim.signal_value(s)`. |
@@ -97,17 +97,17 @@ Both note a pause at 5, 11 and 17.
 
 | SimPy | simpulse | Notes |
 | --- | --- | --- |
-| `yield env.timeout(d)` | `sim.hold(pid, d)` | Wakes with `Wake.Held`. A delay that is negative or infinite is `ModelError.BadDelay`. |
+| `yield env.timeout(d)`, `simpy.Timeout(env, d)` | `sim.hold(pid, d)` | Wakes with `Wake.Held`. A delay that is negative or infinite is `ModelError.BadDelay`. |
 | `x = yield env.timeout(d, value=x)` | | No counterpart. Keep `x` in the state that waits. |
 | A timeout nobody waits for any more | `sim.cancel(limit)` | SimPy cannot cancel a timeout: it still happens and moves the clock. So does a hold that is not cancelled. |
-| `ev = env.event()` | `m.sim.add_signal()` | |
+| `ev = env.event()`, `simpy.Event(env)` | `m.sim.add_signal()` | |
 | `ev.succeed(3)` | `sim.fire(s, 3.0)` | The value has to be given. A second time is `ModelError.FiredTwice`. |
 | `v = yield ev` | `sim.wait(s, pid)`, `.Signalled { value, .. }` | Wakes with `Wake.Signalled`. If the signal has been fired and told, `step` is called again at once. |
 | `ev.triggered`, `ev.value` | `sim.signal_value(s)` | `.None` until it is fired. |
 | `ev.processed` | `sim.happened(a)` | Takes the ticket of a wait. `false` for a request whose grant has not been told yet. |
 | `ev.fail(exc)`, `ev.ok`, `ev.defused` | | No counterpart. Fire the signal with a value that means failure. |
 | `ev.trigger(other)` | | No counterpart. A process that waits for the one and fires the other does it. |
-| `ev.callbacks.append(f)` | | No counterpart. Spawn a process that waits for the signal. |
+| `ev.callbacks.append(f)`, `simpy.util.subscribe_at(ev)` | | No counterpart. Spawn a process that waits for the signal. |
 
 ## Processes and interrupts
 
