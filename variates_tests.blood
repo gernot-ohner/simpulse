@@ -14,7 +14,8 @@ priv struct QuantileRow {
     // The error is counted in units in the last place of the exact quantile, or of `origin` if
     // that is greater: the size of the numbers that are added up to the quantile.
     origin: f64,
-    // The greatest error allowed.
+    // The greatest error allowed: what was found, rounded up, and one more. Larger errors at
+    // u = 1e-300 are due to the logarithm, which is -691 there.
     limit: f64,
 }
 
@@ -36,46 +37,46 @@ priv fn QuantileRow.worst(row: QuantileRow) -> f64 {
 priv fn closed_form_rows() -> Vec<QuantileRow> fails { DistError } {
     [
         QuantileRow { name: "uniform 0 1", dist: Dist.uniform(0.0, 1.0)?, want: quantiles_uniform_0_1(), origin: 0.0, limit: 0.0 },
-        QuantileRow { name: "uniform -3 7", dist: Dist.uniform(-3.0, 7.0)?, want: quantiles_uniform_m3_7(), origin: 7.0, limit: 1.0 },
+        QuantileRow { name: "uniform -3 7", dist: Dist.uniform(-3.0, 7.0)?, want: quantiles_uniform_m3_7(), origin: 7.0, limit: 2.0 },
         QuantileRow { name: "uniform 2.5 2.75", dist: Dist.uniform(2.5, 2.75)?, want: quantiles_uniform_2p5_2p75(), origin: 2.75, limit: 1.0 },
         QuantileRow { name: "exponential 1", dist: Dist.exponential(1.0)?, want: quantiles_exponential_1(), origin: 0.0, limit: 1.0 },
         QuantileRow { name: "exponential 0.1", dist: Dist.exponential(0.1)?, want: quantiles_exponential_0p1(), origin: 0.0, limit: 2.0 },
         QuantileRow { name: "triangular 0 1 4", dist: Dist.triangular(0.0, 1.0, 4.0)?, want: quantiles_triangular_0_1_4(), origin: 4.0, limit: 2.0 },
-        QuantileRow { name: "triangular -2 -2 3", dist: Dist.triangular(-2.0, -2.0, 3.0)?, want: quantiles_triangular_m2_m2_3(), origin: 3.0, limit: 2.0 },
+        QuantileRow { name: "triangular -2 -2 3", dist: Dist.triangular(-2.0, -2.0, 3.0)?, want: quantiles_triangular_m2_m2_3(), origin: 3.0, limit: 3.0 },
         QuantileRow { name: "triangular 1 5 5", dist: Dist.triangular(1.0, 5.0, 5.0)?, want: quantiles_triangular_1_5_5(), origin: 5.0, limit: 2.0 },
         QuantileRow { name: "triangular -1 0.1 2", dist: Dist.triangular(-1.0, 0.1, 2.0)?, want: quantiles_triangular_m1_0p1_2(), origin: 2.0, limit: 2.0 },
         QuantileRow { name: "weibull 1 1", dist: Dist.weibull(1.0, 1.0)?, want: quantiles_weibull_1_1(), origin: 0.0, limit: 1.0 },
-        QuantileRow { name: "weibull 0.1 1", dist: Dist.weibull(0.1, 1.0)?, want: quantiles_weibull_0p1_1(), origin: 0.0, limit: 10.0 },
-        QuantileRow { name: "weibull 0.5 2", dist: Dist.weibull(0.5, 2.0)?, want: quantiles_weibull_0p5_2(), origin: 0.0, limit: 4.0 },
-        QuantileRow { name: "weibull 1.5 3", dist: Dist.weibull(1.5, 3.0)?, want: quantiles_weibull_1p5_3(), origin: 0.0, limit: 4.0 },
-        QuantileRow { name: "weibull 3.7 0.1", dist: Dist.weibull(3.7, 0.1)?, want: quantiles_weibull_3p7_0p1(), origin: 0.0, limit: 4.0 },
-        QuantileRow { name: "normal 0 1", dist: Dist.normal(0.0, 1.0)?, want: quantiles_normal_0_1(), origin: 0.0, limit: 5.0 },
-        QuantileRow { name: "normal 10 2.5", dist: Dist.normal(10.0, 2.5)?, want: quantiles_normal_10_2p5(), origin: 10.0, limit: 5.0 },
-        QuantileRow { name: "lognormal 0 1", dist: Dist.lognormal(0.0, 1.0)?, want: quantiles_lognormal_0_1(), origin: 0.0, limit: 40.0 },
-        QuantileRow { name: "lognormal 3 0.25", dist: Dist.lognormal(3.0, 0.25)?, want: quantiles_lognormal_3_0p25(), origin: 0.0, limit: 15.0 },
-        QuantileRow { name: "lognormal -2 2", dist: Dist.lognormal(-2.0, 2.0)?, want: quantiles_lognormal_m2_2(), origin: 0.0, limit: 100.0 },
+        QuantileRow { name: "weibull 0.1 1", dist: Dist.weibull(0.1, 1.0)?, want: quantiles_weibull_0p1_1(), origin: 0.0, limit: 8.0 },
+        QuantileRow { name: "weibull 0.5 2", dist: Dist.weibull(0.5, 2.0)?, want: quantiles_weibull_0p5_2(), origin: 0.0, limit: 2.0 },
+        QuantileRow { name: "weibull 1.5 3", dist: Dist.weibull(1.5, 3.0)?, want: quantiles_weibull_1p5_3(), origin: 0.0, limit: 3.0 },
+        QuantileRow { name: "weibull 3.7 0.1", dist: Dist.weibull(3.7, 0.1)?, want: quantiles_weibull_3p7_0p1(), origin: 0.0, limit: 2.0 },
+        QuantileRow { name: "normal 0 1", dist: Dist.normal(0.0, 1.0)?, want: quantiles_normal_0_1(), origin: 0.0, limit: 4.0 },
+        QuantileRow { name: "normal 10 2.5", dist: Dist.normal(10.0, 2.5)?, want: quantiles_normal_10_2p5(), origin: 10.0, limit: 4.0 },
+        QuantileRow { name: "lognormal 0 1", dist: Dist.lognormal(0.0, 1.0)?, want: quantiles_lognormal_0_1(), origin: 0.0, limit: 32.0 },
+        QuantileRow { name: "lognormal 3 0.25", dist: Dist.lognormal(3.0, 0.25)?, want: quantiles_lognormal_3_0p25(), origin: 0.0, limit: 11.0 },
+        QuantileRow { name: "lognormal -2 2", dist: Dist.lognormal(-2.0, 2.0)?, want: quantiles_lognormal_m2_2(), origin: 0.0, limit: 87.0 },
     ]
 }
 
 priv fn gamma_rows() -> Vec<QuantileRow> fails { DistError } {
     [
-        QuantileRow { name: "erlang 1 1", dist: Dist.erlang(1, 1.0)?, want: quantiles_erlang_1_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "erlang 2 0.5", dist: Dist.erlang(2, 0.5)?, want: quantiles_erlang_2_0p5(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "erlang 5 3", dist: Dist.erlang(5, 3.0)?, want: quantiles_erlang_5_3(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "erlang 30 1", dist: Dist.erlang(30, 1.0)?, want: quantiles_erlang_30_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "erlang 1000 1", dist: Dist.erlang(1000, 1.0)?, want: quantiles_erlang_1000_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 0.01 1", dist: Dist.gamma(0.01, 1.0)?, want: quantiles_gamma_0p01_1(), origin: 0.0, limit: 1000.0 },
-        QuantileRow { name: "gamma 0.1 1", dist: Dist.gamma(0.1, 1.0)?, want: quantiles_gamma_0p1_1(), origin: 0.0, limit: 100.0 },
-        QuantileRow { name: "gamma 0.5 2", dist: Dist.gamma(0.5, 2.0)?, want: quantiles_gamma_0p5_2(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 0.99 1", dist: Dist.gamma(0.99, 1.0)?, want: quantiles_gamma_0p99_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 1.01 1", dist: Dist.gamma(1.01, 1.0)?, want: quantiles_gamma_1p01_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 2.5 1.5", dist: Dist.gamma(2.5, 1.5)?, want: quantiles_gamma_2p5_1p5(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 9.99 1", dist: Dist.gamma(9.99, 1.0)?, want: quantiles_gamma_9p99_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 10 1", dist: Dist.gamma(10.0, 1.0)?, want: quantiles_gamma_10_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 10.01 1", dist: Dist.gamma(10.01, 1.0)?, want: quantiles_gamma_10p01_1(), origin: 0.0, limit: 50.0 },
-        QuantileRow { name: "gamma 75.3 2", dist: Dist.gamma(75.3, 2.0)?, want: quantiles_gamma_75p3_2(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 1234.5 1", dist: Dist.gamma(1234.5, 1.0)?, want: quantiles_gamma_1234p5_1(), origin: 0.0, limit: 20.0 },
-        QuantileRow { name: "gamma 1000000 1", dist: Dist.gamma(1000000.0, 1.0)?, want: quantiles_gamma_1000000_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "erlang 1 1", dist: Dist.erlang(1, 1.0)?, want: quantiles_erlang_1_1(), origin: 0.0, limit: 7.0 },
+        QuantileRow { name: "erlang 2 0.5", dist: Dist.erlang(2, 0.5)?, want: quantiles_erlang_2_0p5(), origin: 0.0, limit: 5.0 },
+        QuantileRow { name: "erlang 5 3", dist: Dist.erlang(5, 3.0)?, want: quantiles_erlang_5_3(), origin: 0.0, limit: 3.0 },
+        QuantileRow { name: "erlang 30 1", dist: Dist.erlang(30, 1.0)?, want: quantiles_erlang_30_1(), origin: 0.0, limit: 9.0 },
+        QuantileRow { name: "erlang 1000 1", dist: Dist.erlang(1000, 1.0)?, want: quantiles_erlang_1000_1(), origin: 0.0, limit: 2.0 },
+        QuantileRow { name: "gamma 0.01 1", dist: Dist.gamma(0.01, 1.0)?, want: quantiles_gamma_0p01_1(), origin: 0.0, limit: 270.0 },
+        QuantileRow { name: "gamma 0.1 1", dist: Dist.gamma(0.1, 1.0)?, want: quantiles_gamma_0p1_1(), origin: 0.0, limit: 60.0 },
+        QuantileRow { name: "gamma 0.5 2", dist: Dist.gamma(0.5, 2.0)?, want: quantiles_gamma_0p5_2(), origin: 0.0, limit: 17.0 },
+        QuantileRow { name: "gamma 0.99 1", dist: Dist.gamma(0.99, 1.0)?, want: quantiles_gamma_0p99_1(), origin: 0.0, limit: 12.0 },
+        QuantileRow { name: "gamma 1.01 1", dist: Dist.gamma(1.01, 1.0)?, want: quantiles_gamma_1p01_1(), origin: 0.0, limit: 8.0 },
+        QuantileRow { name: "gamma 2.5 1.5", dist: Dist.gamma(2.5, 1.5)?, want: quantiles_gamma_2p5_1p5(), origin: 0.0, limit: 7.0 },
+        QuantileRow { name: "gamma 9.99 1", dist: Dist.gamma(9.99, 1.0)?, want: quantiles_gamma_9p99_1(), origin: 0.0, limit: 3.0 },
+        QuantileRow { name: "gamma 10 1", dist: Dist.gamma(10.0, 1.0)?, want: quantiles_gamma_10_1(), origin: 0.0, limit: 9.0 },
+        QuantileRow { name: "gamma 10.01 1", dist: Dist.gamma(10.01, 1.0)?, want: quantiles_gamma_10p01_1(), origin: 0.0, limit: 45.0 },
+        QuantileRow { name: "gamma 75.3 2", dist: Dist.gamma(75.3, 2.0)?, want: quantiles_gamma_75p3_2(), origin: 0.0, limit: 8.0 },
+        QuantileRow { name: "gamma 1234.5 1", dist: Dist.gamma(1234.5, 1.0)?, want: quantiles_gamma_1234p5_1(), origin: 0.0, limit: 3.0 },
+        QuantileRow { name: "gamma 1000000 1", dist: Dist.gamma(1000000.0, 1.0)?, want: quantiles_gamma_1000000_1(), origin: 0.0, limit: 2.0 },
     ]
 }
 
