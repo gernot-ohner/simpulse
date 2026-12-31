@@ -167,3 +167,19 @@ test "a preemption does not stop an item that is on its way" {
     }
     assert run(b)? == " p2.0+r3@0.0 p3.0=@0.0 p0.0=@1.0 p1.0=@1.0 p2.1~b0@1.0 p3.1=@1.0 p2.1#r3<p3=0@1.0 p2.1-r3@1.0 p0.1>b0=0@1.0 p2.1^b0@1.0 p2.1<b0=2:0@1.0 p3.2+r3@1.0"
 }
+
+// Processes that wait for random trees, and the one that interrupts them. model.py makes the same.
+test "seed 5 has processes that wait for random trees" {
+    let b = generate(5)
+    assert b.programs.len() == 10
+    assert [b.programs[5][0], b.programs[6][0], b.programs[7][0]] == [1191383409, 8068983409, 5046523409]
+    assert b.programs[8] == [0, 470, 1, 470, 1, 473, 1, 470, 1, 452, 1, 470, 1, 460, 1, 451, 1, 463, 1, 463, 0, 450, 1, 461]
+}
+
+// The log is that of model.py. Process 0 goes to an inner condition after the outer one (`/01`),
+// is interrupted there and pauses, and goes back to a part of it (`/03`), which is over (`/00`).
+// Then it gets a unit, and gives it back.
+test "a process that waits for random trees does what it does in SimPy" {
+    let b = Blueprint { capacities: [1, 1, 1, 1, 1, 1], programs: [[19753406], [1, 400, 1, 402, 1, 403, 1, 401], [2, 509, 519, 529]] }
+    assert run(b)? == " p1.0=@1.0 p0.1&10=2@1.0 p0.1|02=0@1.0 p0.2&19=53@1.0 p0.2|02=0@1.0 p0.2/01=3@1.0 p2.0=@2.0 p1.2=@2.0 p0.3&12=10@2.0 p0.3|02=0@2.0 p0.4&29=14@2.0 p0.4|02=0@2.0 p1.4=@3.0 p0.5&13=14@3.0 p0.5|02=0@3.0 p0.5/03=0@3.0 p0.5/00=3@3.0 p0.6&19=7@3.0 p0.6|02=8100000@3.0 p0.6+k10=0@3.0 p0.6/00=3@3.0 p0.6-k10=0@3.0 p1.6=@4.0"
+}

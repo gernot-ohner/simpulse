@@ -15,6 +15,8 @@ FILL, DRAW, FILL_RACE, DRAW_RACE, FILL_EITHER, DRAW_EITHER, SWAP = range(2000, 2
 TANK_LEVEL = 2
 # Operations on stores; the top of stores.blood says how they are coded.
 STORE_WAIT, STORE_RACE, STORE_EITHER, STORE_PAIR, DEALS = 3000, 3100, 3200, 3300, 10000
+# A process that waits for random trees; see knots.blood.
+KNOT = 3400
 RANKED = 10000
 PLAIN, RESOURCES = 3, 6
 CLASSES = [simpy.Resource] * PLAIN + [simpy.PreemptiveResource] * 2 + [simpy.PriorityResource]
@@ -164,6 +166,19 @@ class Gen:
                 program.append(RELEASE + 10 * partner(PLAIN))
         return program
 
+    def knots(self, first):
+        knots = 2 + self.pick(2)
+        programs = []
+        for _ in range(knots):
+            seed = self.pick(1000000)
+            programs.append([DEALS * seed + KNOT + 4 + self.pick(12)])
+        prods = []
+        for _ in range(12):
+            prods.append(HOLD + (0 if self.pick(4) == 0 else 1))
+            target = first + self.pick(knots)
+            prods.append(INTERRUPT + 10 * target + self.pick(4))
+        return [*programs, prods]
+
 
 def generate(seed):
     g = Gen(seed)
@@ -173,6 +188,8 @@ def generate(seed):
     programs = [g.program() for _ in range(g.count)]
     if g.pick(2) == 0:
         programs += [g.rival() for _ in range(3 + g.pick(2))]
+    else:
+        programs += g.knots(len(programs))
     return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29, *g.clear_stores()]]
 
 
@@ -234,6 +251,224 @@ def leave(resource, request):
     """What leaving `with resource.request() as request` does."""
     request.cancel()
     resource.release(request)
+
+
+TIMES, SIGNALS, ENDS, UNITS, FILLS, DRAWS, PUTS, GETS, ANY, ALL = range(10)
+LEAVES = [TIMES, TIMES, SIGNALS, ENDS, UNITS, UNITS, FILLS, DRAWS, PUTS, GETS]
+
+
+class Node:
+    def __init__(self, kind, what, first, event):
+        self.kind, self.what, self.first, self.event = kind, what, first, event
+
+
+def shifted(nodes, by):
+    return [Node(n.kind, n.what, n.first + by, n.event) for n in nodes]
+
+
+class Knot:
+    """A process that waits for random trees of conditions, as in knots.blood."""
+
+    def __init__(self, world, pid, code, others):
+        self.env, self.resources, self.signals, self.tank, self.stores, self.processes, self.log = world
+        self.pid, self.others, self.left = pid, others, code % 100
+        self.gen = Gen(code // DEALS)
+        self.pick = self.gen.pick
+        self.rank = self.pick(6)
+        self.wakes = self.mode = 0
+        self.nodes, self.kept, self.units = [], [], []
+
+    def note(self, what):
+        self.log.append(f" p{self.pid}.{self.wakes}{what}@{float(self.env.now)}")
+
+    def bits(self):
+        return int("1" + "".join("1" if n.event.processed else "0" for n in self.nodes), 2)
+
+    def state(self):
+        s = 0
+        for resource in self.resources:
+            s = 30 * s + 10 * len(resource.users) + min(9, len(resource.queue))
+        return s
+
+    def leaf(self, first):
+        kind, what = LEAVES[self.pick(10)], 0
+        if kind == TIMES:
+            event = self.env.timeout(self.pick(4))
+        elif kind == SIGNALS:
+            event = self.signals[self.pick(3)]
+        elif kind == ENDS:
+            event = self.processes[self.pick(self.others)]
+        elif kind == UNITS:
+            what = self.pick(RESOURCES)
+            if what < PLAIN:
+                event = self.resources[what].request()
+            else:
+                event = self.resources[what].request(priority=self.rank // 2, preempt=self.rank % 2 == 0)
+        elif kind == FILLS:
+            event = self.tank.put(1 + self.pick(4))
+        elif kind == DRAWS:
+            event = self.tank.get(1 + self.pick(4))
+        elif kind == PUTS:
+            what, key = self.pick(6), self.pick(4)
+            self.gen.made += 1
+            event = self.stores[what].put(Item(1000 + 100 * self.pid + self.gen.made, key))
+        else:
+            what = self.pick(6)
+            deal = 10 * self.pick(4) + 1 if what % 3 == 1 and self.pick(2) == 0 else 0
+            event = ask_store(self.stores[what], deal)
+        return Node(kind, what, first, event)
+
+    def grow(self, depth):
+        nodes, first = self.nodes, len(self.nodes)
+        n = 1 + self.pick(3)
+        if self.pick(12) == 0:
+            n = 0
+        members = []
+        for _ in range(n):
+            way = self.pick(8)
+            if way == 0 and nodes:
+                members.append(nodes[self.pick(len(nodes))].event)
+                continue
+            if 0 < way < 3 and depth > 0 and len(nodes) < 12:
+                self.grow(depth - 1)
+            elif way == 3 and self.kept and len(self.kept[-1]) + len(nodes) < 24:
+                nodes += shifted(self.kept.pop(), len(nodes))
+            else:
+                nodes.append(self.leaf(len(nodes)))
+            members.append(nodes[-1].event)
+            if self.pick(8) == 0:
+                members.append(nodes[-1].event)
+        kind = ANY + self.pick(2)
+        nodes.append(Node(kind, 0, first, (simpy.AnyOf if kind == ANY else simpy.AllOf)(self.env, members)))
+
+    def part(self, j):
+        first = self.nodes[j].first
+        return shifted(self.nodes[first:j + 1], -first)
+
+    def settle(self, nodes, spare, told, drop):
+        for i, n in enumerate(nodes):
+            if spare < len(nodes) and nodes[spare].first <= i <= spare:
+                continue
+            come = told and n.event.processed
+            if n.kind == UNITS:
+                if come:
+                    self.note(f"+k{n.what}0={i}")
+                    self.units.append(n)
+                else:
+                    leave(self.resources[n.what], n.event)
+            elif n.kind == GETS and come:
+                self.note(f"<b{n.what}={n.event.value.key}:{n.event.value.handle}")
+            elif FILLS <= n.kind <= GETS and drop:
+                n.event.cancel()
+
+    def is_plain(self, j):
+        n = self.nodes[j]
+        if n.kind == GETS:
+            return not n.event.processed
+        return all(m.kind not in (UNITS, GETS) for m in self.nodes[n.first:j + 1])
+
+    def give_last(self):
+        unit = self.units.pop()
+        self.note(f"-k{unit.what}0=0")
+        self.resources[unit.what].release(unit.event)
+
+    def run(self):
+        target = self.step(9, 0)
+        while target is not None:
+            try:
+                yield target
+                cause, lost = 9, 0
+            except simpy.Interrupt as interrupt:
+                cause, lost = interrupt.cause, 0
+                if isinstance(cause, Preempted):
+                    cause, lost = (self.processes.index(cause.by) + self.wakes + 1) % 4, 2
+            target = self.step(cause, lost)
+        return 0
+
+    def step(self, cause, lost):
+        """What the process does when it is woken. Returns the event that it waits for next."""
+        pick, mode = self.pick, self.mode
+        if mode:
+            self.wakes += 1
+            self.note(f"&{mode + lost}{cause}={self.bits()}")
+            self.note(f"|0{self.tank.level}={self.state()}")
+        told, back = mode == 1 and cause == 9, mode == 2
+        self.mode = 1
+        if mode == 1 and cause != 9:
+            bare = len(self.nodes) == 1 and self.nodes[0].kind == UNITS
+            if cause == 0:
+                k, drop = pick(len(self.nodes) + 1), pick(2) == 0
+                if bare:
+                    k = len(self.nodes)
+                self.settle(self.nodes, k, False, drop)
+                if k < len(self.nodes):
+                    self.kept.append(self.part(k))
+            elif cause == 2 and not bare:
+                self.mode = 2
+                return self.env.timeout(pick(3))
+            else:
+                back = True
+                if cause == 3:
+                    j = pick(len(self.nodes))
+                    if j + 1 < len(self.nodes):
+                        self.note(f"/03={j}")
+                        self.settle(self.nodes, j, False, pick(2) == 0)
+                        self.nodes = self.part(j)
+        while True:
+            if back:
+                if not self.nodes[-1].event.processed:
+                    return self.nodes[-1].event
+                self.note(f"/00={self.bits()}")
+                told = True
+            if told:
+                j, drop = pick(len(self.nodes)), pick(2) == 0
+                if j + 1 < len(self.nodes) and self.nodes[j].kind >= ANY and not self.nodes[j].event.processed:
+                    self.note(f"/01={j}")
+                    self.settle(self.nodes, j, True, drop)
+                    self.nodes = self.part(j)
+                    return self.nodes[-1].event
+                k = pick(len(self.nodes) + 1)
+                if k < len(self.nodes) and not self.is_plain(k):
+                    k = len(self.nodes)
+                self.settle(self.nodes, k, True, drop)
+                if k < len(self.nodes):
+                    self.kept.append(self.part(k))
+            told = back = False
+            self.nodes = []
+            while self.left > 0 and not back:
+                self.left -= 1
+                op = pick(12)
+                if op < 2:
+                    self.nodes.append(Node(TIMES, 0, 0, self.env.timeout(pick(3))))
+                    return self.nodes[-1].event
+                if op == 2:
+                    signal, value = self.signals[pick(3)], pick(4)
+                    if not signal.triggered:
+                        signal.succeed(value)
+                elif op == 3:
+                    target, cause = pick(self.others), pick(4)
+                    if target != self.pid and self.processes[target].is_alive:
+                        self.processes[target].interrupt(cause)
+                elif op < 6:
+                    if self.units:
+                        self.give_last()
+                elif op == 6:
+                    if self.kept:
+                        self.nodes = self.kept.pop()
+                        back = True
+                else:
+                    if op == 7:
+                        self.nodes.append(self.leaf(0))
+                    else:
+                        self.grow(pick(3))
+                    return self.nodes[-1].event
+            if not back:
+                break
+        for tree in self.kept:
+            self.settle(tree, len(tree), False, False)
+        while self.units:
+            self.give_last()
+        return None
 
 
 def run(capacities, programs):
@@ -477,8 +712,13 @@ def run(capacities, programs):
                 resources[r].release(held.pop(r))
         return len(program) % 10
 
+    world = env, resources, signals, tank, stores, processes, log
     for pid, program in enumerate(programs):
-        processes.append(env.process(runner(pid, program)))
+        if program[0] % DEALS >= KNOT and len(program) == 1:
+            body = Knot(world, pid, program[0], len(programs) - 1).run()
+        else:
+            body = runner(pid, program)
+        processes.append(env.process(body))
     env.run()
     return "".join(log) + (f" c={tank.level}" if tank.level != TANK_LEVEL else "")
 
@@ -497,6 +737,8 @@ def describe_ask(r, deal):
 
 
 def describe(code):
+    if code % DEALS >= KNOT:
+        return f"knots with seed {code // DEALS}, {code % 100} times"
     form, r, d = code % DEALS // 100 * 100, code // 10 % 10, code % 10
     if form < STORE_WAIT:
         text, rank = NAMES[form].format(r=r, d=d), code // RANKED - 1
