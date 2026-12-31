@@ -1,0 +1,140 @@
+/// The engine of the live queue lab: one exported function that runs an M/M/c queue on
+/// simpulse and leaves its results in a buffer of the caller. `web/site/engine.js` is the
+/// other side of this interface.
+namespace lab
+
+/// The number of bins of the histogram of waits.
+pub const BINS: u64 = 40
+/// The number of points of each trajectory.
+pub const POINTS: u64 = 240
+
+// The layout of the buffer: ten numbers, then the three arrays. `engine.js` has the same
+// positions.
+pub const CUSTOMERS: u64 = 0
+pub const WAKES: u64 = 1
+pub const END_TIME: u64 = 2
+pub const MEAN_WAIT: u64 = 3
+pub const MAX_WAIT: u64 = 4
+pub const WAITED_FRACTION: u64 = 5
+pub const MEAN_SYSTEM_TIME: u64 = 6
+pub const UTILISATION: u64 = 7
+pub const ORACLE_MISMATCHES: u64 = 8
+pub const HISTOGRAM_MAX: u64 = 9
+pub const HISTOGRAM: u64 = 10
+pub const IN_SYSTEM: u64 = HISTOGRAM + BINS
+pub const RUNNING_MEAN: u64 = IN_SYSTEM + POINTS
+/// The length the buffer must have at least, in doubles.
+pub const BUFFER_LEN: u64 = RUNNING_MEAN + POINTS
+
+pub const MAX_SERVERS: u64 = 64
+pub const MAX_CUSTOMERS: u64 = 2000000
+
+// What `lab_run` returns.
+pub const OK: u64 = 0
+pub const BAD_SERVERS: u64 = 1
+pub const BAD_ARRIVAL_RATE: u64 = 2
+pub const BAD_SERVICE_RATE: u64 = 3
+pub const BAD_CUSTOMERS: u64 = 4
+pub const BUFFER_TOO_SMALL: u64 = 5
+/// The rates are so low that the times of the run would not be exact in doubles.
+pub const RUN_TOO_LONG: u64 = 6
+/// The model made an error or left a customer unserved.
+pub const MODEL_FAILED: u64 = 7
+
+priv fn is_rate(x: f64) -> bool { std.f64.is_finite(x) && x > 0.0 }
+
+/// Runs `customers` customers through a queue with `servers` servers and writes the results
+/// to `out`. Returns `OK`, or one of the codes above with `out` unchanged.
+@export("lab_run")
+pub fn lab_run(servers: u64, arrival_rate: f64, service_rate: f64, customers: u64, seed: u64, mut out: [f64]) -> u64 {
+    run_experiment(servers, arrival_rate, service_rate, customers, seed, mut out)
+}
+
+// The body of `lab_run`: Blood code other than a test may not call an exported function.
+priv fn run_experiment(servers: u64, arrival_rate: f64, service_rate: f64, customers: u64, seed: u64, mut out: [f64]) -> u64 {
+    if servers == 0 || servers > MAX_SERVERS { return BAD_SERVERS }
+    if !is_rate(arrival_rate) { return BAD_ARRIVAL_RATE }
+    if !is_rate(service_rate) { return BAD_SERVICE_RATE }
+    if customers == 0 || customers > MAX_CUSTOMERS { return BAD_CUSTOMERS }
+    if out.len() < BUFFER_LEN { return BUFFER_TOO_SMALL }
+    let inputs = draw_inputs(arrival_rate, service_rate, customers, seed) catch { TooLong { .. } => { return RUN_TOO_LONG } }
+    let .Ok(served) = try simulate(servers, inputs) else { return MODEL_FAILED }
+    if served.customers != customers { return MODEL_FAILED }
+    summarise(servers, inputs, served, mut out)
+    OK
+}
+
+// Fills the buffer. Every customer was served, and `out` has room for BUFFER_LEN doubles.
+priv fn summarise(servers: u64, inputs: Inputs, served: Served, mut out: [f64]) {
+    let n = served.waits.len()
+    let total_wait: f64 = 0.0
+    let total_system: f64 = 0.0
+    let total_service: f64 = 0.0
+    let max_wait: f64 = 0.0
+    let waited: u64 = 0
+    // Point k of the running mean covers the first ceil(n * (k + 1) / POINTS) customers.
+    let point: u64 = 0
+    for i in 0..n {
+        let wait = served.waits[i]
+        total_wait = total_wait + wait
+        total_system = total_system + served.system_times[i]
+        total_service = total_service + inputs.services[i]
+        if wait > max_wait { max_wait = wait }
+        if wait > 0.0 { waited += 1 }
+        while point < POINTS && (n * (point + 1) + POINTS - 1) / POINTS == i + 1 {
+            out[RUNNING_MEAN + point] = total_wait / (i + 1).to_f64()
+            point += 1
+        }
+    }
+    out[CUSTOMERS] = served.customers.to_f64()
+    out[WAKES] = served.wakes.to_f64()
+    out[END_TIME] = served.end_time
+    out[MEAN_WAIT] = total_wait / n.to_f64()
+    out[MAX_WAIT] = max_wait
+    out[WAITED_FRACTION] = waited.to_f64() / n.to_f64()
+    out[MEAN_SYSTEM_TIME] = total_system / n.to_f64()
+    out[UTILISATION] = total_service / (servers.to_f64() * served.end_time)
+    out[ORACLE_MISMATCHES] = oracle_mismatches(servers, inputs, served.waits).to_f64()
+    fill_histogram(served.waits, max_wait, mut out)
+    fill_in_system(inputs, served, mut out)
+}
+
+priv fn fill_histogram(waits: Vec<f64>, max_wait: f64, mut out: [f64]) {
+    let upper = if max_wait > 0.0 { max_wait } else { 1.0 }
+    out[HISTOGRAM_MAX] = upper
+    for b in 0..BINS { out[HISTOGRAM + b] = 0.0 }
+    for wait in waits {
+        // The longest wait is the upper edge and belongs to the last bin.
+        let b = std.num.min((wait / upper * BINS.to_f64()).to_u64(), BINS - 1)
+        out[HISTOGRAM + b] = out[HISTOGRAM + b] + 1.0
+    }
+}
+
+// The time of point k of the in-system trajectory. The last one is the end itself: a
+// rounded quotient could fall just before the last departure.
+priv fn sample_time(end_time: f64, k: u64) -> f64 {
+    if k + 1 == POINTS { end_time } else { end_time * k.to_f64() / (POINTS - 1).to_f64() }
+}
+
+// The first point at or after `time`, which is not after `end_time`.
+priv fn first_point(end_time: f64, time: f64) -> u64 {
+    let k = std.num.min((time / end_time * (POINTS - 1).to_f64()).to_u64(), POINTS - 1)
+    while k > 0 && sample_time(end_time, k - 1) >= time { k -= 1 }
+    while sample_time(end_time, k) < time { k += 1 }
+    k
+}
+
+// The number of customers in the system at each point: those who have arrived by then less
+// those who have left by then.
+priv fn fill_in_system(inputs: Inputs, served: Served, mut out: [f64]) {
+    for k in 0..POINTS { out[IN_SYSTEM + k] = 0.0 }
+    let arrived: f64 = 0.0
+    for i in 0..served.waits.len() {
+        arrived = arrived + inputs.gaps[i]
+        let enters = IN_SYSTEM + first_point(served.end_time, arrived)
+        out[enters] = out[enters] + 1.0
+        let leaves = IN_SYSTEM + first_point(served.end_time, arrived + served.system_times[i])
+        out[leaves] = out[leaves] - 1.0
+    }
+    for k in 1..POINTS { out[IN_SYSTEM + k] = out[IN_SYSTEM + k] + out[IN_SYSTEM + k - 1] }
+}
