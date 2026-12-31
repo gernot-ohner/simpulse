@@ -171,6 +171,13 @@ test "a wait that is interrupted leaves nothing behind" {
     assert growth(.BrokenAwait)? <= SLACK
 }
 
+// What remains of a signal with a value of its own is the value.
+@tag("native-only")
+test "a signal that is over leaves nothing behind but its value" {
+    assert growth(.Signals { distinct: false })? <= SLACK
+    assert growth(.Signals { distinct: true })? <= 9 * 20000
+}
+
 @tag("native-only")
 test "a condition whose members are cancelled leaves nothing behind" { assert growth(.Hollow)? <= SLACK }
 

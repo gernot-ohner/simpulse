@@ -1,0 +1,78 @@
+namespace simpulse
+
+// Signals and processes have numbers that a model sees and that it can use at any time, so no
+// number is given out twice. Their records are kept in pages of PER_PAGE. When everything in a page
+// is over, its place goes to a new page, and only the value of each signal, or with which each
+// process ended, remains. The values take one word in all if they are equal, as they are in most models.
+priv struct Pages {
+    // For each page: where in the list its records start, or for one that has gone, GONE or ALIKE plus
+    // the place of its values in `values` or of its only one in `same`. Empty as long as nothing has
+    // gone: then a number is the place itself, and the kernel does not have to look here.
+    starts: Vec<u64>,
+    // The places of pages that have gone, not yet used again.
+    free: Vec<u64>,
+    // The values of whole pages, each in a list of its own so that no room is lost.
+    values: Vec<Vec<f64>>,
+    same: Vec<f64>,
+    // When there are this many pages in the list and none is free, those that are over are looked for.
+    limit: u64,
+}
+
+priv const PER_PAGE: u64 = 256
+priv const GONE: u64 = 1 << 62
+priv const ALIKE: u64 = 1 << 63
+
+priv fn no_pages() -> Pages { Pages { starts: [], free: [], values: [], same: [], limit: 1 } }
+
+// Where the record with number `i` is, or NOTHING if it has gone.
+@inline
+priv fn place_in(p: Pages, i: u64) -> u64 { if p.starts.is_empty() { i } else { place_in_page(p, i) } }
+
+priv fn place_in_page(p: Pages, i: u64) -> u64 {
+    let start = p.starts[i / PER_PAGE]
+    if start < GONE { start + i % PER_PAGE } else { NOTHING }
+}
+
+// The value that remains of number `i`, whose record has gone.
+priv fn value_left(p: Pages, i: u64) -> f64 {
+    let start = p.starts[i / PER_PAGE]
+    if start >= ALIKE { p.same[start - ALIKE] } else { p.values[start - GONE][i % PER_PAGE] }
+}
+
+// The page `page` goes, and all its records have the same value.
+priv fn retire_alike(mut p: Pages, page: u64, value: f64) {
+    p.free.push(p.starts[page])
+    let last = p.same.len()
+    if last == 0 || std.f64.to_bits(p.same[last - 1]) != std.f64.to_bits(value) {
+        p.same.push(value)
+        last += 1
+    }
+    p.starts[page] = ALIKE + last - 1
+}
+
+// The page `page` goes, and `values` are those of its records.
+priv fn retire(mut p: Pages, page: u64, move values: Vec<f64>) {
+    p.free.push(p.starts[page])
+    p.starts[page] = GONE + p.values.len()
+    p.values.push(move values)
+}
+
+// Whether it is time to look for pages that are over, before number `i` is given out with `len` records in
+// the list.
+priv fn is_full(p: Pages, i: u64, len: u64) -> bool { i % PER_PAGE == 0 && p.free.is_empty() && len >= p.limit * PER_PAGE }
+
+// From now on there is a list of pages, up to the one before number `i`.
+priv fn need_pages(mut p: Pages, i: u64) {
+    if p.starts.is_empty() { for page in 0..i / PER_PAGE { p.starts.push(page * PER_PAGE) } }
+}
+
+// Finds a place for number `i`, the next one that is given out. It is the length of the list,
+// `len`, or that of a record that has gone.
+priv fn new_place(mut p: Pages, i: u64, len: u64) -> u64 {
+    if p.starts.is_empty() { return i }
+    if i % PER_PAGE == 0 {
+        let start = p.free.pop() catch { NotFound { .. } => len }
+        p.starts.push(start)
+    }
+    place_in(p, i)
+}
