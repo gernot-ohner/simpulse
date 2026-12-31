@@ -40,16 +40,16 @@ function roughDuration(value, unit) {
   return `${amount < 10 ? Number(amount.toFixed(1)) : formatCount(amount)} ${UNITS[shown].short}`;
 }
 
-const plural = (count, noun) => `${formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
+const plural = (count, noun) => `${count < 10 ? count : formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
 
 export function resultSentence({ meanWait, waitedFraction }, unit, steady) {
-  if (waitedFraction === 0) return 'Nobody had to wait: a server was always free.';
+  if (waitedFraction === 0) return 'No job had to wait: a machine was always free.';
   const wait = roughDuration(meanWait, unit);
-  const average = `Customers waited ${wait} on average.`;
-  if (!steady) return `${average} The line never settles, so a longer run gives a longer average wait.`;
+  const average = `Jobs waited ${wait} on average.`;
+  if (!steady) return `${average} The queue never settles, so a longer run gives a longer average wait.`;
   const percent = Math.round(waitedFraction * 100);
-  if (waitedFraction === 1) return `${average} Everyone had to wait.`;
-  if (percent === 100) return `${average} Almost everyone had to wait.`;
+  if (waitedFraction === 1) return `${average} Every job had to wait.`;
+  if (percent === 100) return `${average} Almost every job had to wait.`;
   const share = waitedFraction < 0.01 ? 'Fewer than 1%' : `${percent}%`;
   return `${average} ${share} had to wait.`;
 }
@@ -74,29 +74,29 @@ export function differenceWords(before, now, unit) {
     return `${Number(value.toPrecision(3))} ${UNITS[shown].short}`;
   };
   return {
-    servers: () => plural(before.servers, 'server'),
-    arrivalRate: () => `a customer every ${every(before.arrivalRate)}`,
-    serviceRate: () => `service taking ${every(before.serviceRate)}`,
-    customers: () => plural(before.customers, 'customer'),
+    servers: () => plural(before.servers, 'machine'),
+    arrivalRate: () => `a job every ${every(before.arrivalRate)}`,
+    serviceRate: () => `jobs taking ${every(before.serviceRate)}`,
+    customers: () => plural(before.customers, 'job'),
     seed: () => `seed ${before.seed}`,
   }[fields[0]]();
 }
 
-/** Why an overloaded line never settles, and how fast it grows. */
+/** Why an overloaded queue never settles, and how fast it grows. */
 export function overloadSentence(model, unit) {
-  const servers = plural(model.servers, 'server');
+  const machines = plural(model.servers, 'machine');
   const growth = growthRate(model);
   if (growth === 0) {
-    return `Customers arrive exactly as fast as ${servers} can serve them, so there is never time to catch up and the line does not settle.`;
+    return `Jobs arrive exactly as fast as ${machines} can run them, so there is never time to catch up and the queue does not settle.`;
   }
-  // Per the smallest unit, from this one up, in which at least one customer is added.
+  // Per the smallest unit, from this one up, in which at least one job is added.
   const units = LARGEST_FIRST.slice(0, LARGEST_FIRST.indexOf(unit) + 1).reverse();
   const perUnit = (name) => (growth * UNITS[name].seconds) / UNITS[unit].seconds;
   const shown = units.find((name) => perUnit(name) >= 1 - 1e-9) ?? 'h';
   const amount = perUnit(shown);
   const rounded = amount < 10 ? Number(amount.toPrecision(2)) : Math.round(amount);
   return (
-    `Customers arrive faster than ${servers} can serve them, so the line grows by about ` +
-    `${plural(rounded, 'customer')} per ${UNITS[shown].word} and never settles.`
+    `Jobs arrive faster than ${machines} can run them, so the queue grows by about ` +
+    `${plural(rounded, 'job')} per ${UNITS[shown].word} and never settles.`
   );
 }

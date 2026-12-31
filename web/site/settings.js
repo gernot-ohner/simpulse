@@ -26,38 +26,52 @@ export const MOMENTS = { min: 0, max: 239 };
 
 export const SCENARIOS = [
   {
-    id: 'clinic',
-    name: 'Walk-in clinic',
-    about: '3\u00a0doctors, a patient every 6\u00a0min, 15\u00a0min per patient',
-    settings: { servers: 3, arrivalRate: 10, serviceRate: 4, unit: 'h' },
+    id: 'mills',
+    name: 'Milling cell',
+    about: '3\u00a0mills, a job every hour, 2.5\u00a0h per job',
+    settings: { servers: 3, arrivalRate: 1, serviceRate: 0.4, unit: 'h' },
   },
   {
-    id: 'checkout',
-    name: 'Shop checkout',
-    about: '4\u00a0tills, a shopper every 40\u00a0s, 2\u00a0min per shopper',
-    settings: { servers: 4, arrivalRate: 1.5, serviceRate: 0.5, unit: 'min' },
+    id: 'cmm',
+    name: 'CMM inspection',
+    about: '2\u00a0CMMs, a job every 5\u00a0min, 8\u00a0min per job',
+    settings: { servers: 2, arrivalRate: 0.2, serviceRate: 0.125, unit: 'min' },
   },
   {
-    id: 'callcentre',
-    name: 'Call centre',
-    about: '10\u00a0agents, a call every 30\u00a0s, 4\u00a0min per call',
-    settings: { servers: 10, arrivalRate: 2, serviceRate: 0.25, unit: 'min' },
+    id: 'lathes',
+    name: 'Turning shop',
+    about: '10\u00a0lathes, a job every 15\u00a0min, 2\u00a0h per job',
+    settings: { servers: 10, arrivalRate: 4, serviceRate: 0.5, unit: 'h' },
   },
   {
-    id: 'overloaded',
-    name: 'Overloaded desk',
-    about: '2\u00a0clerks, a visitor every 2\u00a0min, 5\u00a0min per visitor',
-    settings: { servers: 2, arrivalRate: 0.5, serviceRate: 0.2, unit: 'min' },
+    id: 'saw',
+    name: 'Overloaded saw',
+    about: '1\u00a0saw, a job every 12\u00a0min, 15\u00a0min per job',
+    settings: { servers: 1, arrivalRate: 5, serviceRate: 4, unit: 'h' },
   },
 ];
 
-export const DEFAULTS = { ...SCENARIOS[0].settings, customers: 10_000, seed: 1 };
+/**
+ * The scenarios the page had before it was about a machine shop. Links that name them are
+ * still about, so the names keep their numbers; the page neither offers nor writes them.
+ */
+const FORMER_SCENARIOS = new Map([
+  ['clinic', { servers: 3, arrivalRate: 10, serviceRate: 4, unit: 'h' }],
+  ['checkout', { servers: 4, arrivalRate: 1.5, serviceRate: 0.5, unit: 'min' }],
+  ['callcentre', { servers: 10, arrivalRate: 2, serviceRate: 0.25, unit: 'min' }],
+  ['overloaded', { servers: 2, arrivalRate: 0.5, serviceRate: 0.2, unit: 'min' }],
+]);
+const FORMER_DEFAULT = 'clinic';
+
+const FIRST_RUN = { customers: 10_000, seed: 1 };
+export const DEFAULTS = { ...SCENARIOS[0].settings, ...FIRST_RUN };
 
 /**
- * The day in the picture of the introduction: the clinic, for 100 patients. The seed is one
- * whose average waits, with 3 and with 4 doctors, are close to those of the long run.
+ * The month in the picture of the introduction: the milling cell on three shifts, for 20 days
+ * of 24 hours at a job an hour. The seed is one whose average waits, with 3 and with 4 mills,
+ * are close to those of the long run and in the middle half of all such months.
  */
-export const PICTURED_DAY = { ...SCENARIOS[0].settings, customers: 100, seed: 710 };
+export const PICTURED_MONTH = { ...SCENARIOS[0].settings, customers: 480, seed: 897 };
 
 /** The scenario that these settings are, or undefined once one of them was changed. */
 export const scenarioOf = (settings) =>
@@ -268,8 +282,9 @@ export function parseQuery(query) {
   const problems = [];
 
   if (parameters.has('scenario')) {
-    const scenario = SCENARIOS.find(({ id }) => id === parameters.get('scenario'));
-    if (scenario) Object.assign(settings, scenario.settings);
+    const id = parameters.get('scenario');
+    const chosen = SCENARIOS.find((scenario) => scenario.id === id)?.settings ?? FORMER_SCENARIOS.get(id);
+    if (chosen) Object.assign(settings, chosen);
     else problems.push('scenario');
   }
   for (const [name, field, read] of READERS) {
@@ -307,7 +322,15 @@ export function parseState(query) {
 }
 
 /**
- * Whether a link with this state opens at the lab and not at the introduction: it does when
- * it carries anything but the defaults, or something the lab has to say it replaced.
+ * Whether a link with this query opens at the lab and not at the introduction: it does when
+ * it carries anything but the defaults, or something the lab has to say it replaced. The
+ * page writes its state into the address, so an address with the former defaults is that of
+ * someone who had only opened the page, and it opens where it always did.
  */
-export const opensAtLab = ({ problems, ...state }) => problems.length > 0 || stateToQuery(state) !== toQuery(DEFAULTS);
+export function opensAtLab(query) {
+  const { problems, ...state } = parseState(query);
+  if (problems.length > 0) return true;
+  const formerDefault = new URLSearchParams(query).get('scenario') === FORMER_DEFAULT;
+  const defaults = formerDefault ? { ...FORMER_SCENARIOS.get(FORMER_DEFAULT), ...FIRST_RUN } : DEFAULTS;
+  return stateToQuery(state) !== toQuery(defaults);
+}

@@ -1,92 +1,64 @@
-// The picture of the queue: one roped line folding towards the servers.
+// The picture of the queue: jobs in their places on the floor, and the machines beside them.
 import { svgElement } from './charts.js';
 
-const ROWS = 3;
-const ROW_GAP = 28;
-const TURN = ROW_GAP / 2;
-const DOT_SPACING = 16;
-const DOT_RADIUS = 5.5;
-const EDGE = 11; // half the rope lane's width
-const SERVER_SHARE = 0.72; // of the gap between servers, so the squares do not touch
-const MOST_WIDTH_FOR_SERVERS = 0.4; // many servers are drawn smaller, to leave room for the line
-const HEIGHT = ROW_GAP * (ROWS - 1) + 2 * EDGE;
+const HEIGHT = 78;
 
-const rowY = (row) => EDGE + row * ROW_GAP;
+const QUEUE_ROWS = 4;
+const PLACE = HEIGHT / QUEUE_ROWS; // the side of one job's place
+const JOB_SIZE = 12;
+
+const MACHINE_ROWS = 3;
+const MACHINE_PLACE = HEIGHT / MACHINE_ROWS;
+const MACHINE_SHARE = 0.78; // of the place, so that the machines do not touch
+const TABLE_SHARE = 0.4; // the job on a machine, as a share of the machine
+const MOST_WIDTH_FOR_MACHINES = 0.4; // many machines are drawn smaller, to leave room for the queue
+const AISLE = 14; // between the queue and the machines
+
+/** How many jobs have a place in a queue drawn `length` wide. */
+export const queueCapacity = (length) => QUEUE_ROWS * Math.floor(length / PLACE);
 
 /**
- * The point `distance` along the line, measured back from its head. The head is
- * at the right end of the bottom row, beside the servers; the line runs left,
- * turns up, runs right, turns up again and ends at the left of the top row.
+ * The middle of the place of job `i`, counted from the one whose turn is next. The places
+ * fill in columns, from the machines at the right end backwards, each from the top down.
  */
-export function pointInLine(distance, length) {
-  const start = EDGE + TURN;
-  const bottomRow = length - EDGE - start;
-  const middleRow = length - 2 * start;
-  const turn = Math.PI * TURN;
-  let d = distance;
-  if (d <= bottomRow) return [length - EDGE - d, rowY(2)];
-  d -= bottomRow;
-  if (d <= turn) {
-    const angle = d / TURN;
-    return [start - TURN * Math.sin(angle), rowY(2) - TURN * (1 - Math.cos(angle))];
-  }
-  d -= turn;
-  if (d <= middleRow) return [start + d, rowY(1)];
-  d -= middleRow;
-  if (d <= turn) {
-    const angle = d / TURN;
-    return [length - start + TURN * Math.sin(angle), rowY(1) - TURN * (1 - Math.cos(angle))];
-  }
-  d -= turn;
-  return [length - start - d, rowY(0)];
+export function placeInQueue(i, length) {
+  return [length - (Math.floor(i / QUEUE_ROWS) + 0.5) * PLACE, ((i % QUEUE_ROWS) + 0.5) * PLACE];
 }
 
-/** How many customers fit in a line drawn `length` pixels wide. */
-export function lineCapacity(length) {
-  const start = EDGE + TURN;
-  const total = 2 * (length - EDGE - start) + (length - 2 * start) + 2 * Math.PI * TURN;
-  return Math.floor(total / DOT_SPACING) + 1;
-}
+const square = (name, x, y, size) => svgElement('rect', { class: name, x: tidy(x - size / 2), y: tidy(y - size / 2), width: tidy(size), height: tidy(size) });
+const tidy = (value) => Number(value.toFixed(2));
 
 /**
- * Draws the line and the servers; returns how many waiting customers did not fit. The
- * picture is as wide as its host or, given a `scaledFrom`, drawn that wide and then scaled
- * to the host as a whole.
+ * Draws the queue and the machines; returns how many waiting jobs did not fit. The picture is
+ * as wide as its host or, given a `scaledFrom`, drawn that wide and then scaled to the host
+ * as a whole.
  */
 export function drawLane(host, { servers, inSystem }, scaledFrom = null) {
   const width = scaledFrom ?? host.clientWidth;
   if (!width) return 0;
-  const serving = Math.min(servers, inSystem);
-  const waiting = inSystem - serving;
-  const columns = Math.ceil(servers / ROWS);
-  const gap = Math.min(ROW_GAP, (width * MOST_WIDTH_FOR_SERVERS) / columns);
-  const size = gap * SERVER_SHARE;
-  const serversWidth = columns * gap;
-  const length = width - serversWidth - 14;
+  const running = Math.min(servers, inSystem);
+  const waiting = inSystem - running;
+  const columns = Math.ceil(servers / MACHINE_ROWS);
+  const place = Math.min(MACHINE_PLACE, (width * MOST_WIDTH_FOR_MACHINES) / columns);
+  const size = place * MACHINE_SHARE;
+  const length = width - columns * place - AISLE;
   const extent = scaledFrom ? { viewBox: `0 0 ${width} ${HEIGHT}` } : { width, height: HEIGHT };
   const svg = svgElement('svg', { ...extent, 'aria-hidden': 'true' });
 
-  const start = EDGE + TURN;
-  svg.append(
-    svgElement('path', {
-      class: 'rope',
-      'stroke-width': 2 * EDGE,
-      d:
-        `M${length - EDGE} ${rowY(2)}H${start}a${TURN} ${TURN} 0 0 1 0 ${-ROW_GAP}` +
-        `H${length - start}a${TURN} ${TURN} 0 0 0 0 ${-ROW_GAP}H${EDGE}`,
-    }),
-  );
-  const drawn = Math.min(waiting, lineCapacity(length));
-  for (let i = 0; i < drawn; i++) {
-    const [cx, cy] = pointInLine(i * DOT_SPACING, length);
-    svg.append(svgElement('circle', { class: 'person', cx, cy, r: DOT_RADIUS }));
-  }
+  // Every place has a mark in its middle, so that a free one can be seen.
+  const capacity = queueCapacity(length);
+  const marks = Array.from({ length: capacity }, (_, i) => {
+    const [x, y] = placeInQueue(i, length);
+    return `M${tidy(x - 2)} ${tidy(y)}h4m-2 -2v4`;
+  });
+  svg.append(svgElement('path', { class: 'places', d: marks.join('') }));
+  const drawn = Math.min(waiting, capacity);
+  for (let i = 0; i < drawn; i++) svg.append(square('job', ...placeInQueue(i, length), JOB_SIZE));
   for (let i = 0; i < servers; i++) {
-    const x = length + 14 + Math.floor(i / ROWS) * gap + (gap - size) / 2;
-    const y = rowY(ROWS - 1 - (i % ROWS)) - size / 2;
-    svg.append(
-      svgElement('rect', { class: i < serving ? 'server busy' : 'server', x, y, width: size, height: size, rx: 3 }),
-    );
+    const x = length + AISLE + (Math.floor(i / MACHINE_ROWS) + 0.5) * place;
+    const y = ((i % MACHINE_ROWS) + 0.5) * MACHINE_PLACE;
+    svg.append(square(i < running ? 'machine running' : 'machine', x, y, size));
+    if (i < running) svg.append(square('on-table', x, y, size * TABLE_SHARE));
   }
   host.replaceChildren(svg);
   return waiting - drawn;
