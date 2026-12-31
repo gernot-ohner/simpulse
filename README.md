@@ -33,7 +33,6 @@ Some differences from SimPy are deliberate. [Section 6 of the M3 design](docs/m3
 Two limits are not deliberate:
 
 - **Memory grows without bound in some long-running loops**, because some records are never used again. An example is a loop that waits for a signal or one time unit, whichever comes first, when the signal is not fired: 1,000,000 rounds took 213 MB in the review. Cancelling the wait that lost, with `sim.cancel`, avoids that. Other causes are waits that are interrupted again and again, operations cancelled behind one that blocks the queue, long holds that are cancelled at once, and new signals and processes made all the time. [The kernel review](docs/reviews/m3-kernel.md#4-memory) has the measurements, and OPEN-18 in [section 6 of the spec](docs/spec.md#6-open-questions) covers part of them.
-- **The plain queue is slower than in M2.** The kernel review counted about 43% more instructions for the same model. The branch `kernel-speed` recovers this and is not merged.
 
 ## The kernel
 
@@ -150,7 +149,7 @@ A process that never calls `sim.end` counts as alive, so whoever waits for its e
 blood run queue.main -- 100000
 ```
 
-It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 184 to 199 ms in a release build on an Apple M1 Pro, and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). That was the library as of M2. M3 takes more instructions for this model (see [Known limits](#known-limits)), and its time is not recorded here. This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
+It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 115 to 130 ms in a release build on an Apple M1 Pro (five runs), and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). The SimPy time was measured earlier the same day. [docs/performance.md](docs/performance.md) says where the time goes. This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
 
 ## Live queue lab
 
@@ -180,6 +179,8 @@ A new version took under a minute to reach the address; in the first seconds som
 - [docs/simpy-semantics.md](docs/simpy-semantics.md): what SimPy 4.1.2 does, event by event, as numbered rules with source lines and cases.
 - [docs/simpy-suspected-bugs.md](docs/simpy-suspected-bugs.md): behaviour of SimPy that looks accidental, and what its issue tracker says about it. Nothing has been reported upstream from here.
 - [docs/reviews/](docs/reviews/): two independent reviews of M3, one of the kernel and one of the resource types. They describe the code before the fixes.
+- [docs/performance.md](docs/performance.md): where the kernel's time goes, what each optimisation gained, and the ideas that did not work.
+- [bench/](bench/): three benchmarks (a queue, customers who give up, a signal with many listeners) and the per-operation costs, with a test that their traces do not change.
 - [package.blood](package.blood): the library package `simpulse`.
 - `time.blood`, `calendar.blood`, `trace.blood` and `reference.blood`: the kernel.
 - `sim.blood`, `model.blood` and `resource.blood`: the process layer and `Resource`.
