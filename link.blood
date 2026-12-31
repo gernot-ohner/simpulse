@@ -19,7 +19,8 @@ namespace simpulse
 @derive(Copy)
 priv struct Fork { slot: u64, rest: u64 }
 
-priv fn link_to(sim: Sim, pid: u64) -> u64 { 2 * sim.lives[pid].epoch }
+@inline(always)
+priv fn link_to(sim: Sim, pid: u64) -> u64 { 2 * epoch_of(sim, pid) }
 
 // The link of a wait that nobody hears of.
 priv const NO_LINK: u64 = std.u64.MAX - 1
@@ -29,11 +30,14 @@ priv const UNHEARD: u64 = std.u64.MAX - 3
 priv fn condition_link(slot: u64) -> u64 { 4 * slot + 1 }
 
 // Every link that is odd has a first condition, and a rest.
+@inline(always)
 priv fn first_condition(sim: Sim, link: u64) -> u64 { if link % 4 == 1 { link / 4 } else { sim.forks[link / 4].slot } }
 
+@inline(always)
 priv fn rest_of(sim: Sim, link: u64) -> u64 { if link % 4 == 1 { NO_LINK } else { sim.forks[link / 4].rest } }
 
 // The process at the end of the link: an even link, NO_LINK if there is none.
+@inline(always)
 priv fn ear_of(sim: Sim, link: u64) -> u64 {
     let at = link
     while at % 2 == 1 { at = rest_of(sim, at) }
@@ -138,6 +142,7 @@ priv fn is_at(sim: Sim, slot: u64, aim: Aim) -> bool {
 }
 
 // Whether it matters to the condition, or to one around it, what happens to its members.
+@inline(always)
 priv fn is_telling(sim: Sim, slot: u64) -> bool { !is_finished(sim, slot) && !is_dead(sim, slot) }
 
 // Whether the condition has still to be processed, and can be.

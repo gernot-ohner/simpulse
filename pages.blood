@@ -25,7 +25,7 @@ priv const ALIKE: u64 = 1 << 63
 priv fn no_pages() -> Pages { Pages { starts: [], free: [], values: [], same: [], limit: 1 } }
 
 // Where the record with number `i` is, or NOTHING if it has gone.
-@inline
+@inline(always)
 priv fn place_in(p: Pages, i: u64) -> u64 { if p.starts.is_empty() { i } else { place_in_page(p, i) } }
 
 priv fn place_in_page(p: Pages, i: u64) -> u64 {
@@ -60,6 +60,9 @@ priv fn retire(mut p: Pages, page: u64, move values: Vec<f64>) {
 // Whether it is time to look for pages that are over, before number `i` is given out with `len` records in
 // the list.
 priv fn is_full(p: Pages, i: u64, len: u64) -> bool { i % PER_PAGE == 0 && p.free.is_empty() && len >= p.limit * PER_PAGE }
+
+// The same after such a search, of which `live` pages of records are left.
+priv fn set_limit(mut p: Pages, len: u64) { p.limit = 2 * (len / PER_PAGE - p.free.len()) + 1 }
 
 // From now on there is a list of pages, up to the one before number `i`.
 priv fn need_pages(mut p: Pages, i: u64) {

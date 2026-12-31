@@ -78,6 +78,7 @@ priv struct Packed<T: Time + std.Copy + std.Storable> {
 // Below this many records that are of no use any more, nobody looks for them.
 priv const FEW: u64 = 4
 
+@inline(always)
 priv fn order_of(priority: Priority, seq: u64, stop: bool) -> u64 {
     let last: u64 = if stop { 1 } else { 0 }
     (priority.rank().to_u64() << 63) | (seq << 1) | last
@@ -137,6 +138,7 @@ pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
 }
 
 /// Schedules an event `delay` after the current time.
+@inline(always)
 pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
     let time = match Time.after<T>(c.now, delay) {
         .Some(t) => t,
@@ -254,9 +256,12 @@ priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Opt
             break .Some(Entry { event, slot: NOTHING, stop: false })
         }
         let .Some(p) = c.heap.pop() else { break .None }
-        if !c.is_pending(p) { continue }
-        let stop = p.is_stop()
-        let event = p.event()
+        // What `is_pending`, `is_stop` and `event` say, written out: the compiler does not put functions
+        // of functions into the loop that executes the events.
+        let seq = (p.order << 1) >> 2
+        if c.slots[p.slot] != seq + 1 { continue }
+        let stop = p.order & 1 == 1
+        let event = Event { time: p.time, priority: if p.order >> 63 == 0 { Priority.Urgent } else { Priority.Normal }, seq, target: p.target, tag: p.tag }
         c.release(p.slot, stop)
         c.now = p.time
         if !stop { c.log(event) }
@@ -265,6 +270,7 @@ priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Opt
 }
 
 // Whether a post comes before everything in the heap, and in which list it is.
+@inline(always)
 priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> Option<Priority> {
     let urgent = !c.urgent.list.is_empty()
     if !urgent && c.normal.list.is_empty() { return .None }
@@ -276,6 +282,7 @@ priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -
     .Some(priority)
 }
 
+@inline(always)
 priv fn Calendar.log<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, e: Event<T>) {
     c.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind: e.tag, process: e.target, resource: .None, detail: 0 })
 }

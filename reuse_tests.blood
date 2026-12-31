@@ -388,3 +388,264 @@ test "the record of a signal is not used again while it is told" {
     for i in 0..5 { assert m.sim.observations[i].value == m.sim.observations[i].key.to_f64() }
     assert fault_of(move m) == .None
 }
+
+// --- Processes and their ends
+
+// A model whose first `n` processes have ended with their pids as values and whose records have gone,
+// and which has three more that do nothing.
+priv fn veterans(n: u64) -> Model<Player> {
+    assert n % PER_PAGE == 0
+    let m = bystanders(n)
+    for pid in 0..n { m.sim.end(pid, pid.to_f64()) }
+    m.run()
+    for _ in 0..3 { m.spawn(player([])) }
+    m.run()
+    // The next process begins a page, and that is when they go.
+    while place_of_life(m.sim, 0) != NOTHING { m.spawn(player([])) }
+    m.run()
+    m
+}
+
+test "a process whose record has been used again keeps its pid and has ended with its value" {
+    let m = veterans(3 * PER_PAGE)
+    for pid in 0..3 * PER_PAGE {
+        assert place_of_life(m.sim, pid) == NOTHING
+        assert m.sim.has_ended(pid) && m.sim.end_value(pid) == .Some(pid.to_f64())
+    }
+    let alive = m.sim.spawned
+    // The records are used again, and the pids go on.
+    for pid in alive..3 * PER_PAGE + 300 { assert m.spawn(player([])) == pid }
+    m.run()
+    assert m.sim.far[0].lives.len() <= 4 * PER_PAGE
+    assert !m.sim.has_ended(alive) && m.sim.end_value(alive) is .None
+    assert m.sim.end_value(5) == .Some(5.0)
+    assert m.sim.error is .None
+    assert !m.sim.has_ended(3 * PER_PAGE + 300)
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 3 * PER_PAGE + 300 })
+}
+
+test "what a process that has ended cannot do is the same model error after its record has been used again" {
+    for what in 0..6 {
+        for gone in [false, true] {
+            let m = if gone { veterans(PER_PAGE) } else { bystanders(PER_PAGE + 3) }
+            if !gone {
+                m.sim.end(3, 3.0)
+                m.run()
+            }
+            assert (place_of_life(m.sim, 3) == NOTHING) == gone
+            match what {
+                0 => { m.sim.interrupt(3, 0.0) }
+                1 => { m.sim.end(3, 0.0) }
+                2 => { m.sim.hold(3, 1.0) }
+                3 => { m.sim.request(ResourceId { index: 0 }, 3) }
+                4 => { m.sim.await_end(PER_PAGE, 3) }
+                _ => { m.sim.wait(SignalId { index: 0 }, 3) }
+            }
+            assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 3 })
+        }
+    }
+}
+
+test "a process that waits for the end of one whose record has been used again goes on at once" {
+    let m = veterans(PER_PAGE)
+    let me = PER_PAGE
+    let t = m.sim.await_end(7, me)
+    assert m.sim.happened(t)
+    let any = m.sim.any_of(me, [m.sim.await_end(8, me), m.sim.wait(SignalId { index: 0 }, me)])
+    m.run()
+    assert m.sim.happened(any) && m.sim.now() == 0.0
+    assert fault_of(move m) == .None
+}
+
+test "a unit for a process whose record has been used again goes back" {
+    let scripts: Vec<Vec<Do>> = []
+    for _ in 0..PER_PAGE { scripts.push([]) }
+    scripts.push([.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Sleep, .Release])
+    let user = PER_PAGE
+    let m = play_model(scripts)
+    m.run()
+    let r = ResourceId { index: 0 }
+    // Process 4 leaves a request behind.
+    m.sim.request(r, 4)
+    for pid in 0..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    while place_of_life(m.sim, 4) != NOTHING { m.spawn(player([])) }
+    m.run()
+    assert m.sim.error is .None && m.sim.in_use(r) == 1 && m.sim.queue_len(r) == 1
+    m.sim.hold(user, 1.0)
+    m.run()
+    // As it is for a process whose record has not gone.
+    assert m.sim.in_use(r) == 0 && m.sim.queue_len(r) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 4, resource: 0 })
+}
+
+// Processes of which many end, and which note their steps and when they are closed.
+@derive(Copy)
+priv enum Clan { Head { rounds: u64 }, Kid { left: u64 }, Watch { pid: u64 } }
+
+impl Process for Clan {
+    fn step(move p: Clan, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Clan>) -> Clan {
+        sim.observe(pid, sim.now())
+        match move p {
+            .Head { rounds } => {
+                if wake is .Signalled { .. } || rounds == 0 { return Clan.Head { rounds } }
+                // Up to four in a step, so that pages also change in the middle of one. The 97th kid
+                // lives for long.
+                for i in 0..rounds % 5 { sim.spawn(mut born, Clan.Kid { left: if (rounds + i) % 97 == 0 { 400 } else { (rounds + i) % 3 } }) }
+                if rounds % 50 == 0 { sim.spawn(mut born, Clan.Watch { pid: sim.spawned - 1 }) }
+                sim.hold(pid, 1.0)
+                Clan.Head { rounds: rounds - 1 }
+            }
+            .Kid { left } => {
+                if left == 0 { sim.end(pid, (pid % 7).to_f64()) } else { sim.hold(pid, 1.0) }
+                Clan.Kid { left: if left == 0 { 0 } else { left - 1 } }
+            }
+            .Watch { pid: whom } => {
+                if wake is .Start { sim.await_end(whom, pid) }
+                if wake is .Ended { value, .. } {
+                    sim.observe(pid, value)
+                    sim.end(pid, 1.0)
+                }
+                Clan.Watch { pid: whom }
+            }
+        }
+    }
+
+    fn close(move p: Clan, pid: u64, mut sim: Sim) {
+        let kind: f64 = match p {
+            .Head { .. } => 1.0,
+            .Kid { .. } => 2.0,
+            .Watch { .. } => 3.0
+        }
+        sim.observe(1000000 + pid, kind)
+    }
+}
+
+priv fn clan(room: u64) -> (Report, u64) fails { ModelError } {
+    let m = Model.new<Clan>()
+    m.sim.room = room
+    m.spawn(Clan.Head { rounds: 3000 })
+    m.run()
+    // Some more from outside, which can find no room at the end.
+    for i in 0..600 {
+        m.spawn(Clan.Kid { left: i % 2 })
+        if i % 100 == 0 { m.run() }
+    }
+    m.run()
+    let gone = if m.sim.far.is_empty() { 0 } else { m.sim.far[0].pages.starts.len() - m.sim.far[0].lives.len() / PER_PAGE }
+    let report = Model.finish(move m)?
+    (report, gone)
+}
+
+test "nothing changes for a model whose processes come and go when their records are used again" {
+    let (a, none) = clan(std.u64.MAX)?
+    let (b, gone) = clan(PER_PAGE)?
+    assert none == 0 && gone >= 10
+    assert a.events == b.events && a.unfinished == b.unfinished && a.now == b.now
+    assert a.observations.len() == b.observations.len()
+    for i in 0..a.observations.len() {
+        assert a.observations[i].key == b.observations[i].key && a.observations[i].value == b.observations[i].value
+    }
+    // Everybody is closed once, in the order of the pids.
+    let pid: u64 = 0
+    for o in b.observations {
+        if o.key < 1000000 { continue }
+        assert o.key == 1000000 + pid
+        pid += 1
+    }
+    assert pid > 6000
+}
+
+// A process that waits for the end of number 0 and has many children when it comes, whose ends
+// are asked for at once.
+@derive(Copy)
+priv enum Brood { Mother, Idle, Stray { put: bool } }
+
+impl Process for Brood {
+    fn step(move p: Brood, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Brood>) -> Brood {
+        match p {
+            .Mother => {
+                if wake is .Start { sim.await_end(0, pid) }
+                if wake is .Ended { .. } {
+                    for _ in 0..3 * PER_PAGE {
+                        let child = sim.spawn(mut born, Brood.Idle)
+                        if child % 100 == 0 { sim.await_end(child, pid) }
+                    }
+                }
+            }
+            .Stray { put } => {
+                if put { born.push_linear(Brood.Idle) }
+                sim.hold(pid, 1.0)
+            }
+            .Idle => {}
+        }
+        p
+    }
+
+    fn close(move p: Brood, pid: u64, mut sim: Sim) { sim.observe(pid, 0.0) }
+}
+
+test "the record of a process is not used again while its end is told" {
+    let m = Model.new<Brood>()
+    for _ in 0..PER_PAGE { m.spawn(Brood.Idle) }
+    m.spawn(Brood.Mother)
+    m.spawn(Brood.Mother)
+    m.run()
+    for pid in 1..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    m.sim.room = 0
+    m.sim.end(0, 0.0)
+    m.sim.room = PER_PAGE + 2
+    m.run()
+    assert m.sim.spawned == 7 * PER_PAGE + 2 && m.sim.error is .None
+    let n = Model.finish(move m)?.observations.len()
+    assert n == 7 * PER_PAGE + 2
+}
+
+test "a child without a pid is a model error after records have been used again" {
+    let m = Model.new<Brood>()
+    for _ in 0..PER_PAGE { m.spawn(Brood.Idle) }
+    m.run()
+    for pid in 0..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    let stray = m.spawn(Brood.Stray { put: true })
+    m.run()
+    assert stray == PER_PAGE && !m.sim.far.is_empty()
+    assert m.sim.error == .Some(ModelError.BadSpawn { pid: stray })
+    // It is closed all the same.
+    m.sim.error = .None
+    assert Model.finish(move m)?.observations.len() == PER_PAGE + 2
+}
+
+// A process whose `close` does nothing that matters. It counts, so that the test can see it.
+@derive(Copy)
+priv enum Mayfly { Queen, Fly, Drone }
+
+impl Process for Mayfly {
+    fn step(move p: Mayfly, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Mayfly>) -> Mayfly {
+        match p {
+            .Queen => {
+                sim.spawn(mut born, if sim.spawned % 500 == 0 { Mayfly.Drone } else { Mayfly.Fly })
+                if sim.spawned < 3000 { sim.hold(pid, 1.0) }
+            }
+            .Fly => { sim.end(pid, 0.0) }
+            .Drone => {}
+        }
+        p
+    }
+
+    fn close(move p: Mayfly, pid: u64, mut sim: Sim) { sim.observe(pid, 0.0) }
+    fn closes_quietly() -> bool { true }
+}
+
+test "a process that closes quietly is closed once, and early only if it has ended" {
+    let m = Model.new<Mayfly>()
+    m.spawn(Mayfly.Queen)
+    m.run()
+    let early = m.sim.observations.len()
+    assert early > 1000 && m.sim.far[0].lives.len() < 3000
+    for o in m.sim.observations { assert o.key != 0 && o.key % 500 != 0 }
+    let times: Vec<u64> = Vec.filled(3000, 0)
+    for o in Model.finish(move m)?.observations { times[o.key] += 1 }
+    for n in times { assert n == 1 }
+}

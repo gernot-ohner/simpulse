@@ -100,8 +100,10 @@ priv fn lapse_group(mut sim: Sim, slot: u64) {
     }
     let awaited = g.link == link_to(sim, g.owner)
     if awaited {
-        if g.serial < sim.lives[g.owner].epoch { return }
-        sim.lives[g.owner].hopeless += 1u32
+        let life = life_of(sim, g.owner)
+        if g.serial < life.epoch { return }
+        life.hopeless += 1u32
+        put_life(mut sim, g.owner, life)
     }
     free_group(mut sim, slot)
     sim.groups[slot].serial = 0
@@ -153,7 +155,17 @@ priv fn has_lapsed(sim: Sim, t: Ticket) -> bool {
 }
 
 // Whether the process waits for the condition of the ticket, which has lapsed.
-priv fn is_hopeless(sim: Sim, t: Ticket) -> bool { is_marked(sim.gone[0].awaited, t.serial) && t.serial > sim.lives[t.owner].epoch }
+priv fn is_hopeless(sim: Sim, t: Ticket) -> bool {
+    is_marked(sim.gone[0].awaited, t.serial) && t.serial > life_of(sim, t.owner).epoch
+}
+
+// It does not wait for it any more.
+priv fn stop_hoping(mut sim: Sim, t: Ticket) {
+    if !is_hopeless(sim, t) { return }
+    let life = life_of(sim, t.owner)
+    life.hopeless -= 1u32
+    put_life(mut sim, t.owner, life)
+}
 
 // Makes a new record for a wait that has lapsed, and `link` hears of it.
 @inline(never)
@@ -165,7 +177,7 @@ priv fn revive(mut sim: Sim, t: Ticket, link: u64) {
         let at = place_of_line(sim, object_of(t))
         line_up(mut sim, slot, at)
     } else {
-        if is_hopeless(sim, t) { sim.lives[t.owner].hopeless -= 1u32 }
+        stop_hoping(mut sim, t)
         recall_kept(mut sim, t.owner)
         sim.groups[slot] = Group { serial: t.serial, owner: t.owner, need: 1, members: 0, link, state: .Open, dead: false, home }
     }
@@ -182,7 +194,7 @@ priv fn cancel_lapsed(mut sim: Sim, t: Ticket) -> bool {
         return true
     }
     if !has_lapsed(sim, t) { return false }
-    if is_hopeless(sim, t) { sim.lives[t.owner].hopeless -= 1u32 }
+    stop_hoping(mut sim, t)
     note(mut sim.gone[0].groups, t.serial, false, sim.serials)
     note(mut sim.gone[0].awaited, t.serial, false, sim.serials)
     recall_kept(mut sim, t.owner)

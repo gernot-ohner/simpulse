@@ -81,7 +81,7 @@ priv fn sweep_signals(mut sim: Sim) {
         let value = sim.signals[start].value
         if is_page_alike(sim.signals, start) { retire_alike(mut sim.signal_pages, page, value) } else { retire(mut sim.signal_pages, page, values_of_page(sim.signals, start)) }
     }
-    sim.signal_pages.limit = 2 * (sim.signals.len() / PER_PAGE - sim.signal_pages.free.len()) + 1
+    set_limit(mut sim.signal_pages, sim.signals.len())
 }
 
 // Whether every signal in the page that begins at `start` is over.
@@ -160,29 +160,40 @@ priv fn idle_signal() -> Signal { Signal { state: .Idle, value: 0.0, first: NOTH
 
 // Makes sure that the end of process `pid` has a signal.
 priv fn need_end(mut sim: Sim, pid: u64) {
-    if sim.lives[pid].end != NOTHING { return }
-    sim.ends.push(idle_signal())
-    sim.lives[pid].end = sim.ends.len() - 1
+    let life = life_of(sim, pid)
+    if life.end != NOTHING { return }
+    life.end = new_end(mut sim)
+    put_life(mut sim, pid, life)
 }
 
 // The signal that `Listener.line` names.
 priv fn signal_at(sim: Sim, line: u64) -> Signal {
     let at = place_of_line(sim, line)
     if at != NOTHING { return signal_in(sim, line, at) }
-    Signal { state: .Over, value: value_left(sim.signal_pages, line / 2), first: NOTHING, last: NOTHING }
+    let value = if line % 2 == 0 { value_left(sim.signal_pages, line / 2) } else { value_left(sim.far[0].pages, line / 2) }
+    Signal { state: .Over, value, first: NOTHING, last: NOTHING }
 }
 
 // Where the record of that signal is, in `Sim.signals` or in `Sim.ends`. NOTHING if it has gone,
 // which happens only to one that is over.
-priv fn place_of_line(sim: Sim, line: u64) -> u64 { if line % 2 == 0 { place_in(sim.signal_pages, line / 2) } else { sim.lives[line / 2].end } }
+@inline(always)
+priv fn place_of_line(sim: Sim, line: u64) -> u64 {
+    if line % 2 == 0 { return place_in(sim.signal_pages, line / 2) }
+    let end = end_of(sim, line / 2)
+    if end == GONE { NOTHING } else { end }
+}
 
+@inline(always)
 priv fn signal_in(sim: Sim, line: u64, at: u64) -> Signal { if line % 2 == 0 { sim.signals[at] } else { sim.ends[at] } }
 
+@inline(always)
 priv fn put_signal(mut sim: Sim, line: u64, at: u64, s: Signal) { if line % 2 == 0 { sim.signals[at] = s } else { sim.ends[at] = s } }
 
 // The first listener in its line.
+@inline(always)
 priv fn first_in(sim: Sim, line: u64, at: u64) -> u64 { if line % 2 == 0 { sim.signals[at].first } else { sim.ends[at].first } }
 
+@inline(always)
 priv fn put_first(mut sim: Sim, line: u64, at: u64, slot: u64) {
     if line % 2 == 0 { sim.signals[at].first = slot } else { sim.ends[at].first = slot }
 }
@@ -198,10 +209,12 @@ priv fn listen(mut sim: Sim, line: u64, pid: u64) -> Ticket {
 }
 
 // A slot for a new listener. The caller fills it.
+@inline(always)
 priv fn free_listener_slot(mut sim: Sim) -> u64 { sim.free_listeners.pop() catch { NotFound { .. } => more_listeners(mut sim) } }
 
 // The listener of the wait with this serial number after the one in `slot`, or NOTHING. While the
 // signal is told, the slots of those that have been told are used again.
+@inline(always)
 priv fn next_listener(sim: Sim, serial: u64, slot: u64) -> u64 {
     let more = sim.listeners[slot].more
     if more != ALONE && sim.listeners[more.to_u64()].serial == serial { more.to_u64() } else { NOTHING }
@@ -309,6 +322,7 @@ priv fn cancel_listeners(mut sim: Sim, at: u64) -> bool {
 }
 
 // The wake for a listener whose signal has happened with `value`.
+@inline(always)
 priv fn news_for(l: Listener, value: f64) -> Wake {
     let ticket = Ticket { what: ON_SIGNAL + 4 * l.line, owner: l.owner, serial: l.serial, slot: l.home.to_u64() }
     if l.line % 2 == 0 {

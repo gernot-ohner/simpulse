@@ -129,6 +129,26 @@ impl simpulse.Process for Member {
     }
 }
 
+// A parent that has a child in each round, which ends. `close` does nothing for either.
+@derive(Copy)
+priv enum Family { Parent, Child }
+
+impl simpulse.Process for Family {
+    fn step(move p: Family, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Family>) -> Family {
+        match p {
+            .Parent => {
+                sim.spawn(mut born, Family.Child)
+                sim.hold(pid, 1.0)
+            }
+            .Child => { sim.end(pid, 0.0) }
+        }
+        p
+    }
+
+    fn close(move p: Family, pid: u64, mut sim: simpulse.Sim) {}
+    fn closes_quietly() -> bool { true }
+}
+
 // How many bytes the heap has given out in rounds 2,001 to 22,000.
 priv fn growth(loop_of: Loop) -> u64 fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Member>()
@@ -176,6 +196,21 @@ test "a wait that is interrupted leaves nothing behind" {
 test "a signal that is over leaves nothing behind but its value" {
     assert growth(.Signals { distinct: false })? <= SLACK
     assert growth(.Signals { distinct: true })? <= 9 * 20000
+}
+
+// The kernel has to keep the state that the process had at its end, because `close` gets it from
+// `finish` and can do something with it. No more than that remains, if the model says that it does not.
+@tag("native-only")
+test "a process that has ended leaves nothing behind but its state" {
+    assert growth(.Children)? <= (std.mem.size_of<Option<Member>>() + 1) * 20000 + SLACK
+    let m = simpulse.Model.new<Family>()
+    m.spawn(Family.Parent)
+    m.run_until(2000.5)
+    let before = std.perf.heap_bytes()
+    assert m.run_until(22000.5) == 40000
+    // One word for each page of 256, and small lists that come and go.
+    assert std.perf.heap_bytes() - before <= SLACK + 20000 / 8
+    let _ = simpulse.Model.finish(move m)?
 }
 
 @tag("native-only")
