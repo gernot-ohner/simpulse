@@ -1,0 +1,96 @@
+/// The "Process Communication" example of SimPy 4.1.2, ported: a generator sends messages
+/// through a store to one consumer, and then through a store for each of two consumers.
+namespace process_communication
+
+/// What every process of the model needs to know. Each consumer has a store of its own. The key
+/// of an item is the time at which the message was sent, which is all its text depends on.
+@derive(Copy)
+pub struct Pipes {
+    /// The store of consumer 0. Those of the others follow it.
+    first: simpulse.StoreId,
+    count: u64,
+    tape: porting.Tape,
+}
+
+/// No process holds a unit, so the states can be copied and there is nothing to close.
+@derive(Copy)
+pub enum Actor {
+    Generator { pipes: Pipes },
+    /// Ready for the next message.
+    Consumer { pipes: Pipes, id: u64 },
+    Listening { pipes: Pipes, id: u64 },
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match a {
+            .Generator { pipes } => {
+                // The generator does not wait for its puts, but simpulse tells it of them.
+                if wake is .Stored { .. } { return Actor.Generator { pipes } }
+                if wake is .Held { .. } {
+                    for i in 0..pipes.count {
+                        sim.put(simpulse.StoreId { index: pipes.first.index + i }, simpulse.Item { key: sim.now(), handle: 0 }, pid)
+                    }
+                }
+                sim.hold(pid, pipes.tape.draw(mut sim))
+                Actor.Generator { pipes }
+            }
+            .Consumer { pipes, id } => {
+                sim.get(simpulse.StoreId { index: pipes.first.index + id }, pid)
+                Actor.Listening { pipes, id }
+            }
+            .Listening { pipes, id } => {
+                let .Got { item, .. } = wake else { return Actor.Listening { pipes, id } }
+                sim.observe(id, item.key)
+                sim.hold(pid, pipes.tape.draw(mut sim))
+                Actor.Consumer { pipes, id }
+            }
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+/// Runs both models on the draws of a SimPy run and returns what SimPy printed.
+pub fn run(draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let out = "Process communication\n\nOne-to-one pipe communication\n\n"
+    let used = talk(draws, 1, until, mut out)?
+    out.push("\nOne-to-many pipe communication\n\n")
+    let rest = draws.slice(used, draws.len())
+    let used_then = talk(rest, 2, until, mut out)?
+    if used_then < rest.len() { fail porting.DrawsLeft { count: rest.len() - used_then } }
+    out
+}
+
+// Runs a generator and `consumers` consumers and returns how many draws they used.
+priv fn talk(draws: Vec<f64>, consumers: u64, until: f64, mut out: str) -> u64 fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, draws.clone())
+    let first = m.sim.add_store(std.u64.MAX)
+    for _ in 1..consumers {
+        m.sim.add_store(std.u64.MAX)
+    }
+    let pipes = Pipes { first, count: consumers, tape }
+    m.spawn(Actor.Generator { pipes })
+    for id in 0..consumers {
+        m.spawn(Actor.Consumer { pipes, id })
+    }
+    m.run_until(until)
+    let used = tape.taken(m.sim)
+    let report = simpulse.Model.finish(move m)?
+    for o in report.observations {
+        if o.key != porting.BOARD_KEY { print(mut out, o) }
+    }
+    used
+}
+
+priv fn print(mut out: str, o: simpulse.Observation) {
+    let now = porting.fixed(o.time, 0, 0)
+    let sent = porting.fixed(o.value, 0, 0)
+    let name = if o.key == 0 { "Consumer A" } else { "Consumer B" }
+    if o.value < o.time {
+        out.push("LATE Getting Message: at time $now: $name received message: Generator A says hello at $sent\n")
+    } else {
+        out.push("at time $now: $name received message: Generator A says hello at $sent.\n")
+    }
+}
