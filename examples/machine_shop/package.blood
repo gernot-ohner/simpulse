@@ -1,0 +1,6 @@
+Package {
+    name: "machine_shop"
+    version: "0.1.0"
+    entry: "machine_shop.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}
