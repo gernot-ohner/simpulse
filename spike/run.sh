@@ -19,7 +19,15 @@ field() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
 scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
-    sed -e 's/"\.", //' -e 's/"examples\/queue", //' -e 's/"differential", //' -e 's/, "web\/lab"//' workspace.blood > "$dst/workspace.blood"
+    # Only the spike packages are copied, so only they are members. The list is written
+    # here, not filtered out of workspace.blood: a member added to the workspace later would
+    # otherwise stay in the copy without its files and change what the compiler refuses.
+    {
+        echo 'Workspace {'
+        echo '    members: ["spike/tasks", "spike/process", "spike/services", "spike/copies"]'
+        grep -E '^ *toolchain:' workspace.blood
+        echo '}'
+    } > "$dst/workspace.blood"
     cp -R spike/tasks spike/process spike/services spike/copies "$dst/spike/"
     echo "$dst"
 }
