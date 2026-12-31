@@ -109,6 +109,8 @@ impl Process for Actor {
 priv fn staged(plot: Plot, kind: AskKind) -> Report fails { ModelError } {
     let m = Model.new<Actor>()
     m.sim.trace.start()
+    // The event of a fill or a draw looks at the queues of its container.
+    let _ = m.sim.add_container(5.0, 0.0)
     m.spawn(Actor.Asking { plot, kind })
     if plot == Plot.Interrupted || plot == Plot.Returning || plot == Plot.Forsaken { m.spawn(Actor.Interrupter) }
     m.run()
