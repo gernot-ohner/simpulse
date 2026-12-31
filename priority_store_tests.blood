@@ -1,0 +1,65 @@
+namespace simpulse
+
+// Priority stores: rules 9.4 and 9.12 to 9.14 of docs/simpy-semantics.md. The processes are
+// those of store_tests.blood.
+
+// Rules 9.12 and 9.14, case 09_prioritystore_priority_item. The get brings the whole item.
+test "a priority store hands out the item with the smallest key" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_priority_store(9)
+    trade(mut m, s, [.Put { key: 2.0, handle: 1 }, .Put { key: 1.0, handle: 2 }, .Put { key: -0.5, handle: 3 }])
+    m.run()
+    trade(mut m, s, [.Take, .Rest, .Take, .Look, .Rest, .Take])
+    assert trades(move m)? == "0.0: p0.put p0.put p0.put p1.got3/-0.5 p1.has1 p1.got2/1.0 p1.got1/2.0 "
+}
+
+// Rule 9.13, case 09_prioritystore_ties_not_stable: accidental in SimPy, and matched. Up to
+// three equal items leave in the order in which they came.
+test "items with equal keys leave a priority store in the order of heapq" {
+    let orders: Vec<str> = ["1 ", "1 2 ", "1 2 3 ", "1 3 2 4 ", "1 3 5 2 4 "]
+    for n in 1..6 {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_priority_store(9)
+        trade(mut m, s, supply(0.0, n))
+        m.run()
+        for _ in 0..n { trade(mut m, s, [.Take]) }
+        m.run()
+        let r = Model.finish(move m)?
+        let out = ""
+        for o in r.observations {
+            let handle = o.value.to_u64()
+            if o.key % 100 == T_GOT { out.push("$handle ") }
+        }
+        assert out == orders[n - 1]
+    }
+}
+
+// Rule 9.12, case 09_prioritystore_smallest_at_processing. The event of the first put serves
+// the get, with the item of the second.
+test "a get receives the smallest item at the moment of the scan" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_priority_store(9)
+    trade(mut m, s, [.Take, .Rest, .Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 5.0, handle: 1 }, .Put { key: 1.0, handle: 2 }])
+    assert trades(move m)? == "1.0: p1.held p1.put p1.put p0.got2/1.0 p0.got1/5.0 "
+}
+
+// Rule 9.4, case 09_prioritystore_blocked_puts_fifo.
+test "a better item does not overtake a put that waits" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_priority_store(1)
+    trade(mut m, s, [.Put { key: 5.0, handle: 1 }, .Put { key: 9.0, handle: 2 }, .Put { key: 1.0, handle: 3 }])
+    m.run()
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Take, .Rest, .Pause { delay: 1.0 }, .Rest, .Take, .Rest, .Pause { delay: 1.0 }, .Rest, .Take])
+    assert trades(move m)? == "0.0: p0.put 1.0: p1.held p1.got1/5.0 p0.put 2.0: p1.held p1.got2/9.0 p0.put 3.0: p1.held p1.got3/1.0 "
+}
+
+// Rule 9.2 for this kind, with the model of "the event of a put serves one get of a store".
+test "the event of a put serves one get of a priority store" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_priority_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 3.0, handle: 1 }, .Pause { delay: 0.0 }, .Put { key: 2.0, handle: 2 }, .Rest, .Rest, .Pause { delay: 0.0 }])
+    assert trades(move m)? == "1.0: p2.held p2.put p2.held p2.put p0.got2/2.0 p2.held p1.got1/3.0 "
+}

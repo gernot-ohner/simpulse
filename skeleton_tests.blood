@@ -108,6 +108,8 @@ impl Process for Actor {
 
 priv fn staged(plot: Plot, kind: AskKind) -> Report fails { ModelError } {
     let m = Model.new<Actor>()
+    // The store that the asks name; its queues stay empty.
+    m.sim.add_store(1)
     m.sim.trace.start()
     m.spawn(Actor.Asking { plot, kind })
     if plot == Plot.Interrupted || plot == Plot.Returning || plot == Plot.Forsaken { m.spawn(Actor.Interrupter) }
@@ -185,10 +187,9 @@ test "a preemption takes the process away from its hold and says who did it" {
 
 // Every function of a type that is not built ends the run with the same error.
 test "the types that are not built say so" {
-    for i in 0..14 {
+    for i in 0..6 {
         let m = Model.new<Actor>()
         let c = ContainerId { index: 0 }
-        let s = StoreId { index: 0 }
         m.spawn(Actor.Gone)
         match i {
             0 => { assert m.sim.in_use(m.sim.add_priority_resource(1)) == 0 }
@@ -199,15 +200,7 @@ test "the types that are not built say so" {
             }
             3 => { assert m.sim.level(m.sim.add_container(5.0, 1.0)) == 1.0 }
             4 => { m.sim.fill(c, 1.0, 0) }
-            5 => { m.sim.draw(c, 1.0, 0) }
-            6 => { assert m.sim.stored(m.sim.add_store(5)) == 0 }
-            7 => { assert m.sim.stored(m.sim.add_filter_store(5)) == 0 }
-            8 => { assert m.sim.stored(m.sim.add_priority_store(5)) == 0 }
-            9 => { m.sim.put(s, Item { key: 1.0, handle: 0 }, 0) }
-            10 => { m.sim.get(s, 0) }
-            11 => { m.sim.get_where(s, .KeyIs { key: 1.0 }, 0) }
-            12 => { m.sim.get_where(s, .KeyBetween { low: 1.0, high: 2.0 }, 0) }
-            _ => { m.sim.get_where(s, .HandleIs { handle: 1 }, 0) }
+            _ => { m.sim.draw(c, 1.0, 0) }
         }
         m.run()
         assert fault_of(move m) == .Some(ModelError.NotBuilt)

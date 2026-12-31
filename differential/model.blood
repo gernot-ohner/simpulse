@@ -3,7 +3,8 @@
 namespace differential
 
 /// A model before it runs. A program is a list of steps, each coded as one number: the kind
-/// times 100, plus the index of a resource times 10, plus a duration.
+/// times 100, plus the index of a resource times 10, plus a duration. A step on a store has
+/// more to say; see stores.blood.
 pub struct Blueprint {
     pub capacities: Vec<u64>,
     pub programs: Vec<Vec<u64>>,
@@ -45,9 +46,9 @@ pub const PAIR: u64 = 1000
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 
-// `count` is the number of processes in the model.
+// `count` is the number of processes in the model, `made` that of the items it puts into stores.
 @derive(Copy)
-priv struct Gen { state: u64, count: u64 }
+priv struct Gen { state: u64, count: u64, made: u64 }
 
 // A number below `n`. model.py draws the same numbers in the same order.
 priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
@@ -55,9 +56,12 @@ priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
     (g.state >> 33) % n
 }
 
+// The same for the other files: Blood keeps a private method to its own file.
+priv fn draw(mut g: Gen, n: u64) -> u64 { g.pick(n) }
+
 // One time in four an interrupt, then two times in three a hold of 0 to 3. Without a hold,
 // the next step falls in the same wake. In between, one time in two, something with signals
-// or the end of a process.
+// or the end of a process, and at the end, one time in three, something with a store.
 priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
     if g.pick(4) == 0 {
         let target = g.pick(g.count)
@@ -73,6 +77,7 @@ priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
     }
     let d = g.pick(6)
     if d < 4 { program.push(HOLD + d) }
+    if g.pick(3) == 0 { trade(mut g, mut program) }
 }
 
 // Takes a unit of `resource`: one time in two with limited patience.
@@ -120,15 +125,18 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
 }
 
 /// The model of `seed`: three resources with one or two units, three signals, and two to five
-/// processes, and one that fires at time 9 what has not been fired by then.
+/// processes, and one that fires at time 9 what has not been fired by then and moves what is
+/// stuck in the stores.
 pub fn generate(seed: u64) -> Blueprint {
-    let g = Gen { state: seed, count: 0 }
+    let g = Gen { state: seed, count: 0, made: 0 }
     let capacities: Vec<u64> = []
     for _ in 0..3 { capacities.push(1 + g.pick(2)) }
     let programs: Vec<Vec<u64>> = []
     g.count = 2 + g.pick(4)
     for _ in 0..g.count { programs.push(g.program()) }
-    programs.push([HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29])
+    let last: Vec<u64> = [HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]
+    clear_stores(mut g, mut last)
+    programs.push(last)
     Blueprint { capacities, programs }
 }
 
@@ -160,6 +168,11 @@ pub enum Pending {
     /// The inner condition, after the outer one was met without it.
     Inner { on: simpulse.Ticket },
     Pair { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    /// An operation on a store and what goes with it: a hold, a second operation or nothing,
+    /// and then all three are the same. `on` is the condition of the two if there is one.
+    Trade { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    /// An operation on a store that it was too late to cancel.
+    Late { ask: simpulse.Ticket },
 }
 
 // Gives up the request `ask`. Returns whether its unit is still going to arrive.
@@ -176,6 +189,8 @@ priv fn give_up(ask: simpulse.Ticket, by_cancel: bool, mut sim: simpulse.Sim) ->
     assert sim.leave(ask)
     false
 }
+
+priv fn is_store_wait(p: Pending) -> bool { p is .Trade { .. } || p is .Late { .. } }
 
 /// A process that follows a program. The program is a series of the simulation state, and
 /// `next` is the position of the step to do when the process is woken.
@@ -250,7 +265,8 @@ priv const RETURNED: u64 = 5
 priv const SIGNALLED: u64 = 6
 priv const ENDED: u64 = 7
 priv const MET: u64 = 8
-priv const MARKS: [str; 9] = ["=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?"]
+// 9 to 12 are in stores.blood. For those the handle of the item comes on top, times 10000.
+priv const MARKS: [str; 13] = ["=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "<b", ">b", "^b", "~b"]
 
 priv fn entry(mark: u64, which: u64, digit: u64) -> f64 { (mark * 100 + which * 10 + digit).to_f64() }
 
@@ -264,6 +280,10 @@ impl simpulse.Process for Runner {
         let last = pid * STEPS + (if next > 0 { next - 1 } else { 0 })
         let unwanted = false
         match wake {
+            _ if is_store_wait(pending) => {
+                pending = answer_trade(pending, wake, sim.series_value(program, next - 1).to_u64(), last, mut sim)
+                if is_store_wait(pending) { return Runner { program, next, pending, hands } }
+            }
             .Start => {}
             .Held { ticket } => {
                 if pending is .Race { ask, limit } {
@@ -390,6 +410,10 @@ impl simpulse.Process for Runner {
             let resource = code / 10 % 10
             let duration = (code % 10).to_f64()
             next += 1
+            if is_trade(code) {
+                pending = begin_trade(code, pid, mut sim)
+                return Runner { program, next, pending, hands }
+            }
             if kind == HOLD {
                 pending = .One { wait: sim.hold(pid, duration) }
                 return Runner { program, next, pending, hands }
@@ -475,11 +499,16 @@ impl simpulse.Process for Runner {
 /// `~` patience that ran out, `^` a unit that came all the same and went back, `!` an
 /// interrupt, followed by its cause, `*s1=3` signal 1 with value 3, `%p1=3` the end of
 /// process 1 with value 3, and `?` a condition, followed by the sum of 1, 2 and 4 for its
-/// members that have happened, or by 9 for an inner condition. A model whose processes block one another ends early, and
+/// members that have happened, or by 9 for an inner condition. `>b0=2` is a put into store 0,
+/// which has 2 items then, `<b1=3:7` a get of item 7 with the key 3, `~b1` patience that ran out
+/// and `^b1` an operation that came all the same. A model whose processes block one another ends early, and
 /// so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
     for _ in 0..3 { m.sim.add_signal() }
+    m.sim.add_store(2)
+    m.sim.add_filter_store(2)
+    m.sim.add_priority_store(2)
     for units in b.capacities {
         let _ = m.sim.add_resource(units)
     }
@@ -495,7 +524,8 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     for o in report.observations {
         let pid = o.key / STEPS
         let at = o.key % STEPS
-        let code = o.value.to_u64()
+        let handle = o.value.to_u64() / DEALS
+        let code = o.value.to_u64() % DEALS
         let mark = MARKS[code / 100]
         let which = code / 10 % 10
         let digit = code % 10
@@ -505,6 +535,8 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
             MET => "$digit",
             SIGNALLED => "$which=$digit",
             ENDED => "$which=$digit",
+            GOT => "$which=$digit:$handle",
+            PUT => "$which=$digit",
             _ => "$which"
         }
         let time = o.time

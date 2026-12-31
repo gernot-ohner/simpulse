@@ -1,9 +1,10 @@
 namespace simpulse
 
-// Store, FilterStore and PriorityStore: NOT BUILT. This file is a skeleton. Except for
-// `collect_item`, every public function that changes something records `ModelError.NotBuilt`;
-// docs/m3-design.md, section 5, says what each one has to do. The rules are those of
-// section 9 of docs/simpy-semantics.md.
+// Store, FilterStore and PriorityStore. The numbers in brackets are the rules of
+// docs/simpy-semantics.md, and docs/m3-design.md, section 4, explains what the three stand on.
+//
+// A store has two queues, one of puts and one of gets, and all it does is scan them. A call
+// scans the queue it joins; the event of a served operation scans the other one.
 
 /// Names a store of a model.
 @derive(Copy, Eq, Show)
@@ -11,10 +12,12 @@ pub struct StoreId { pub index: u64 }
 
 /// What a store holds. `handle` is for the model, for example an index into a table of its
 /// own. `key` is what a filter looks at and what a priority store orders by, smaller first.
+/// It should not be NaN, which no filter but `Filter.Any` admits and which spoils the order of
+/// a priority store.
 @derive(Copy, Eq, Show)
 pub struct Item { pub key: f64, pub handle: u64 }
 
-/// Which items a process takes from a filter store.
+/// Which items a process takes from a filter store. Keys are compared exactly.
 @derive(Copy, Eq, Show)
 pub enum Filter {
     Any,
@@ -31,11 +34,12 @@ priv struct Store {
     kind: StoreKind,
     capacity: u64,
     // The items in the order in which they came in, for the first two kinds.
-    items: Vec<Item>,
+    items: std.VecDeque<Item>,
     // The handles by key, for a priority store. Its order is that of SimPy (9.13).
     sorted: PyHeap<u64>,
+    // In the order of the calls. A cancelled ask stays until a scan comes across it.
     puts: std.VecDeque<Offer>,
-    gets: Vec<Wish>,
+    gets: std.VecDeque<Wish>,
 }
 
 // The slot of an ask to put an item in, and the item.
@@ -47,40 +51,64 @@ priv struct Offer { slot: u64, item: Item }
 priv struct Wish { slot: u64, filter: Filter }
 
 /// Adds a store for at most `capacity` items, which leave in the order in which they came.
-/// `std.u64.MAX` stands for no limit. Not built: records `ModelError.NotBuilt`.
+/// `std.u64.MAX` stands for no limit. A store without room is a model error, here and for the
+/// other two kinds.
 pub fn Sim.add_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Plain, capacity) }
 
-/// Adds a store from which processes can take the items they choose, with `sim.get_where`.
-/// Not built: records `ModelError.NotBuilt`.
+/// Adds a store from which processes can take the items they choose, with `sim.get_where`. A
+/// process that finds no item that suits it does not keep the others waiting.
 pub fn Sim.add_filter_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Filtering, capacity) }
 
 /// Adds a store that hands out the item with the smallest key. Items with equal keys leave in
-/// SimPy's order, which is not that of their arrival. Not built: records
-/// `ModelError.NotBuilt`.
+/// SimPy's order, which is not that of their arrival: five of them, a b c d e, leave as
+/// a c e b d. A model that needs the order of arrival makes the keys different.
 pub fn Sim.add_priority_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Sorted, capacity) }
 
 priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
-    fault(mut sim, .NotBuilt)
-    sim.stores.push(Store { kind, capacity, items: [], sorted: PyHeap.new(), puts: std.VecDeque.new(), gets: [] })
+    if capacity == 0 { fault(mut sim, .BadCapacity) }
+    sim.stores.push(Store { kind, capacity, items: std.VecDeque.new(), sorted: PyHeap.new(), puts: std.VecDeque.new(), gets: std.VecDeque.new() })
     StoreId { index: sim.stores.len() - 1 }
 }
 
-/// Puts `item` into store `s` as soon as there is room. The process is woken with
-/// `Wake.Stored`. Not built: records `ModelError.NotBuilt`.
+/// Puts `item` into store `s` as soon as there is room, for process `pid`, which must be the
+/// running process. The process is woken with `Wake.Stored`. The items of waiting puts enter
+/// in the order of the calls, in a priority store too.
+///
+/// The ticket withdraws the put as long as the item is not in the store (`sim.cancel`, and
+/// `sim.leave` is the same). A put whose process was interrupted stays in the queue, and its
+/// item enters without the process hearing of it, unless it goes back with `sim.rejoin`.
 pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
-    fault(mut sim, .NotBuilt)
-    void_ticket(pid)
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    let ticket = new_ask(mut sim, .Store, s.index, pid)
+    sim.stores[s.index].puts.push_back(Offer { slot: ticket.slot, item })
+    scan_puts(mut sim, s.index)
+    ticket
 }
 
-/// Takes an item out of store `s` as soon as there is one. The process is woken with
-/// `Wake.Got`, which has the item. Not built: records `ModelError.NotBuilt`.
+/// Takes an item out of store `s` as soon as there is one, for process `pid`, which must be the
+/// running process: the oldest item, or from a priority store the one with the smallest key.
+/// The process is woken with `Wake.Got`, which has the item.
+///
+/// The ticket withdraws the get until it is served (`sim.cancel`, and `sim.leave` is the
+/// same). After that the item is out of the store, even if the process has not heard of it
+/// yet. If the process never does, because of an interrupt or because its condition is over,
+/// the item is gone, as in SimPy. That can happen when a time limit ends at the moment at
+/// which an item comes; `sim.cancel` returns `false` then.
 pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, .Any, pid) }
 
 /// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is
-/// one. Not built: records `ModelError.NotBuilt`.
+/// one. Otherwise like `Sim.get`, which is the same with `Filter.Any`. Any other filter is the
+/// model error `NoFilters` for a store of another kind, where SimPy has no such call.
 pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Ticket {
-    fault(mut sim, .NotBuilt)
-    void_ticket(pid)
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if filter != Filter.Any && sim.stores[s.index].kind != StoreKind.Filtering {
+        fault(mut sim, .NoFilters { store: s.index })
+        return void_ticket(pid)
+    }
+    let ticket = new_ask(mut sim, .Get, s.index, pid)
+    sim.stores[s.index].gets.push_back(Wish { slot: ticket.slot, filter })
+    scan_gets(mut sim, s.index)
+    ticket
 }
 
 /// The number of items in store `s`.
@@ -105,4 +133,84 @@ priv fn put_goods(mut sim: Sim, slot: u64, item: Item) {
 
 // Called when the event of a served operation is executed, before its process hears of it:
 // serves the queue on the other side (9.2, 9.3, 9.9).
-priv fn after_store_ask(mut sim: Sim, ask: Ask) {}
+priv fn after_store_ask(mut sim: Sim, ask: Ask) {
+    if ask.kind == AskKind.Store { scan_gets(mut sim, ask.object) } else { scan_puts(mut sim, ask.object) }
+}
+
+// Lets the item of the first put in line into store `index` if there is room. One scan lets in
+// one item at most, whatever the kind of the store (9.2, 9.4).
+priv fn scan_puts(mut sim: Sim, index: u64) {
+    loop {
+        let .Some(offer) = sim.stores[index].puts.pop_front() else { return }
+        if sim.asks[offer.slot].state == AskState.Cancelled {
+            free_ask(mut sim, offer.slot)
+            continue
+        }
+        if !sim.stores[index].accept(offer.item) {
+            sim.stores[index].puts.push_front(offer)
+            return
+        }
+        serve(mut sim, offer.slot)
+        return
+    }
+}
+
+// Gives items of store `index` to those who wait for one. In a filter store a scan tries every
+// get, from the oldest to the newest, and one that finds nothing keeps its place (9.7 to 9.9).
+// In the other kinds it tries only the first in line (9.2).
+priv fn scan_gets(mut sim: Sim, index: u64) {
+    let all = sim.stores[index].kind == StoreKind.Filtering
+    // The gets that stay go to the back, one after the other, so that a whole round leaves them
+    // in their order.
+    for _ in 0..sim.stores[index].gets.len() {
+        let .Some(wish) = sim.stores[index].gets.pop_front() else { return }
+        if sim.asks[wish.slot].state == AskState.Cancelled {
+            free_ask(mut sim, wish.slot)
+            continue
+        }
+        if sim.stores[index].pick(wish.filter) is .Some(item) {
+            put_goods(mut sim, wish.slot, item)
+            serve(mut sim, wish.slot)
+        } else if all {
+            sim.stores[index].gets.push_back(wish)
+        } else {
+            sim.stores[index].gets.push_front(wish)
+        }
+        if !all { return }
+    }
+}
+
+// Takes the item in, unless the store is full.
+priv fn Store.accept(mut s: Store, item: Item) -> bool {
+    if s.items.len() + s.sorted.len() >= s.capacity { return false }
+    if s.kind == StoreKind.Sorted { s.sorted.push(item.key, item.handle) } else { s.items.push_back(item) }
+    true
+}
+
+// Takes out the item that a get with this filter receives now.
+priv fn Store.pick(mut s: Store, filter: Filter) -> Option<Item> {
+    if s.kind == StoreKind.Sorted {
+        let .Some(e) = s.sorted.pop() else { return .None }
+        return .Some(Item { key: e.priority, handle: e.item })
+    }
+    for at in 0..s.items.len() {
+        let .Some(seen) = s.items.get(at) else { return .None }
+        if !filter.admits(seen) { continue }
+        // The older items go round to the back, and return to the front when the chosen one
+        // is out. For a get that takes any item there are none.
+        for _ in 0..at { if s.items.pop_front() is .Some(older) { s.items.push_back(older) } }
+        let chosen = s.items.pop_front()
+        for _ in 0..at { if s.items.pop_back() is .Some(older) { s.items.push_front(older) } }
+        return chosen
+    }
+    .None
+}
+
+priv fn Filter.admits(f: Filter, item: Item) -> bool {
+    match f {
+        .Any => true,
+        .KeyIs { key } => item.key == key,
+        .KeyBetween { low, high } => low <= item.key && item.key <= high,
+        .HandleIs { handle } => item.handle == handle
+    }
+}

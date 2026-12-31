@@ -10,11 +10,14 @@ import simpy
 MASK = (1 << 64) - 1
 HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
 FIRE, WAIT, AWAIT, EITHER, BOTH, PAIR = 500, 600, 700, 800, 900, 1000
+# Operations on stores; the top of stores.blood says how they are coded.
+STORE_WAIT, STORE_RACE, STORE_EITHER, STORE_PAIR, DEALS = 3000, 3100, 3200, 3300, 10000
 
 
 class Gen:
     def __init__(self, seed):
         self.state = seed
+        self.made = 0
 
     def pick(self, n):
         self.state = (self.state * 6364136223846793005 + 1442695040888963407) & MASK
@@ -37,6 +40,46 @@ class Gen:
         d = self.pick(6)
         if d < 4:
             program.append(HOLD + d)
+        if self.pick(3) == 0:
+            self.trade(program)
+
+    def trade(self, program):
+        which, way = self.pick(3), self.pick(6)
+        deal = self.deal(which == 1)
+        if way < 2:
+            step = STORE_WAIT
+        elif way == 2:
+            step = STORE_RACE + self.pick(4)
+        elif way == 5:
+            step = STORE_PAIR + self.pick(6)
+        else:
+            step = STORE_EITHER + self.pick(8)
+        program.append(DEALS * deal + step + 10 * which)
+
+    def deal(self, filtering):
+        if self.pick(2) == 0:
+            return self.new_item(self.pick(4))
+        if not filtering:
+            return 0
+        way = self.pick(4)
+        if way == 0:
+            return 0
+        if way == 1:
+            return 10 * self.pick(4) + 1
+        if way == 2:
+            low = self.pick(4)
+            return 10 * (11 * low + self.pick(3)) + 2
+        return 10 * self.pick(self.made + 1) + 3
+
+    def new_item(self, key):
+        self.made += 1
+        return 10 * (10 * (self.made - 1) + key) + 4
+
+    def clear_stores(self):
+        for i in range(6):
+            which = i % 3
+            yield STORE_EITHER + 10 * which + 4
+            yield DEALS * self.new_item(which) + STORE_EITHER + 10 * which + 4
 
     def take(self, program, resource):
         way = self.pick(4)
@@ -76,7 +119,7 @@ def generate(seed):
     capacities = [1 + g.pick(2) for _ in range(3)]
     g.count = 2 + g.pick(4)
     programs = [g.program() for _ in range(g.count)]
-    return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]]
+    return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29, *g.clear_stores()]]
 
 
 class First(simpy.Event):
@@ -98,6 +141,30 @@ class First(simpy.Event):
             callback(self)
 
 
+class Item:
+    """An item of a store, ordered by its key alone, as a simpy.PriorityItem is."""
+
+    def __init__(self, handle, key):
+        self.handle, self.key = handle, key
+
+    def __lt__(self, other):
+        return self.key < other.key
+
+
+def ask_store(store, deal):
+    """Makes the put or the get that `deal` stands for."""
+    kind, what = deal % 10, deal // 10
+    if kind == 0:
+        return store.get()
+    if kind == 1:
+        return store.get(lambda item: item.key == what)
+    if kind == 2:
+        return store.get(lambda item: what // 10 <= item.key <= what % 10)
+    if kind == 3:
+        return store.get(lambda item: item.handle == what)
+    return store.put(Item(what // 10, what % 10))
+
+
 def leave(resource, request):
     """What leaving `with resource.request() as request` does."""
     request.cancel()
@@ -108,6 +175,7 @@ def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
     signals = [env.event() for _ in range(3)]
+    stores = [simpy.Store(env, 2), simpy.FilterStore(env, 2), simpy.PriorityStore(env, 2)]
     processes = []
     log = []
 
@@ -152,7 +220,52 @@ def run(capacities, programs):
                     except simpy.Interrupt as interrupt:
                         note(f"!{interrupt.cause}")
 
-            if kind == HOLD:
+            def note_result(which, ask):
+                if isinstance(ask, simpy.resources.store.StorePut):
+                    note(f">b{which}={len(stores[which].items)}")
+                else:
+                    note(f"<b{which}={ask.value.key}:{ask.value.handle}")
+
+            if code % DEALS >= STORE_WAIT:
+                form, partner = kind % DEALS, (r + 1) % 3 if duration < 3 else r
+                first = ask_store(stores[r], code // DEALS)
+                if form == STORE_WAIT:
+                    asks, awaited = [(r, first)], first
+                elif form == STORE_RACE:
+                    asks, awaited = [(r, first)], First(env, [first, env.timeout(duration)])
+                elif form == STORE_EITHER:
+                    limit = env.timeout(duration % 4)
+                    asks, awaited = [(r, first)], first | limit
+                else:
+                    limit = stores[partner].get()
+                    asks = [(r, first), (partner, limit)]
+                    awaited = first & limit if duration % 3 == 0 else first | limit
+                result = yield from wait(awaited)
+                if struck is not None and struck % 2 == 0:
+                    # Served or not, nobody hears of them any more.
+                    if struck == 2:
+                        for _, ask in asks:
+                            ask.cancel()
+                elif form == STORE_WAIT or result is first:
+                    note_result(r, first)
+                elif form == STORE_RACE:
+                    note(f"~b{r}")
+                    first.cancel()
+                    while first.triggered and not first.processed:
+                        try:
+                            yield first
+                            note(f"^b{r}")
+                            note_result(r, first)
+                        except simpy.Interrupt as interrupt:
+                            note(f"!{interrupt.cause}")
+                else:
+                    note(f"?{(first in result) + 2 * (limit in result)}")
+                    for which, ask in asks:
+                        if ask in result:
+                            note_result(which, ask)
+                        elif duration < 4 if form == STORE_EITHER else duration % 3 == 1:
+                            ask.cancel()
+            elif kind == HOLD:
                 if (yield from wait(env.timeout(duration, "over"))):
                     note("=")
             elif kind == REQUEST:
@@ -238,11 +351,23 @@ NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RAC
          EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next"}
 
 
+def describe(code):
+    form, r, d, deal = code % DEALS // 100 * 100, code // 10 % 10, code % 10, code // DEALS
+    if form < STORE_WAIT:
+        return NAMES[form].format(r=r, d=d)
+    what = deal // 10
+    ask = [f"get from b{r}", f"get key {what} from b{r}", f"get keys {what // 10}-{what % 10} from b{r}",
+           f"get item {what} from b{r}", f"put item {what // 10} key {what % 10} into b{r}"][deal % 10]
+    loser = "leave" if (d % 3 == 2 if form == STORE_PAIR else d >= 4) else "cancel"
+    return ask + {STORE_WAIT: "", STORE_RACE: f" against {d}", STORE_EITHER: f" or {d % 4} ({loser})",
+                  STORE_PAIR: f" {'or' if d % 3 else 'and'} get from b{(r + 1) % 3 if d < 3 else r}" + (f" ({loser})" if d % 3 else "")}[form]
+
+
 def show(seed):
     capacities, programs = generate(seed)
     print("capacities:", *(f"r{r}={units}" for r, units in enumerate(capacities)))
     for pid, program in enumerate(programs):
-        print(f"p{pid}:", ", ".join(NAMES[code // 100 * 100].format(r=code // 10 % 10, d=code % 10) for code in program))
+        print(f"p{pid}:", ", ".join(describe(code) for code in program))
 
 
 if __name__ == "__main__":
