@@ -6,12 +6,15 @@ namespace simpulse
 /// One number for each replication, in the order of the index, with their tally.
 @derive(Eq, Show)
 pub struct Replications {
+    /// What each replication returned, in the order of the index.
     pub values: Vec<f64>,
+    /// The same numbers, summarised.
     pub tally: Tally,
 }
 
-/// The tally adds the values in the order of the index, so it is the same to the last bit
-/// whatever the order in which the replications ran.
+/// Makes the result of numbers that are there already, one for each replication. The tally adds
+/// the values in the order of the index, so it is the same to the last bit whatever the order in
+/// which the replications ran.
 pub fn Replications.from_values(move values: Vec<f64>) -> Replications {
     let tally = Tally.from_values(values)
     Replications { values, tally }
@@ -20,18 +23,20 @@ pub fn Replications.from_values(move values: Vec<f64>) -> Replications {
 /// The confidence interval for the expected value of a replication.
 pub fn Replications.estimate(r: Replications, level: f64) -> Estimate fails { EstimateError } { r.tally.estimate(level)? }
 
-/// Runs `one(0)`, `one(1)`, up to `one(count - 1)`, in this order. Each call builds a model,
-/// runs it and returns the number of interest, for example the mean wait after the warm-up.
+/// Runs a function several times for one number each time: `one(0)`, `one(1)`, up to `one(count -
+/// 1)`, in this order. Each call builds a model, runs it and returns the number of interest, for
+/// example the mean wait after the warm-up. `Experiment` does more: several measures, a warm-up,
+/// random streams and worker tasks.
 ///
-/// The index is all that tells the replications apart: `one` has to choose its random numbers
-/// by it, and depend on nothing else, for the replications to be independent and the
-/// experiment repeatable. The first replication that fails ends the experiment.
+/// The index is all that tells the replications apart: `one` has to choose its random numbers by
+/// it, and depend on nothing else, for the replications to be independent and the experiment
+/// repeatable. The first replication that fails ends the experiment.
 pub fn replicate(count: u64, one: |u64| -> f64 fails E) -> Replications fails E {
     Replications.from_values(replicate_each(count, one)?)
 }
 
-/// The same for replications that return something other than one number, for example a tuple
-/// of several measures.
+/// Runs a function several times, as `replicate` does, for something other than one number each
+/// time, for example a tuple of several measures.
 pub fn replicate_each<R>(count: u64, one: |u64| -> R fails E) -> Vec<R> fails E {
     let results = Vec.with_capacity<R>(count)
     for i in 0..count { results.push(one(i)?) }

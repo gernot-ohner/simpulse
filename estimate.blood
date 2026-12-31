@@ -29,14 +29,20 @@ pub enum EstimateError {
 pub struct Estimate {
     /// The number of replications.
     pub count: u64,
+    /// The mean of the numbers.
     pub mean: f64,
     /// The estimated standard deviation of the mean.
     pub standard_error: f64,
+    /// The confidence level, for example 0.95.
     pub level: f64,
+    /// Half the width of the interval.
     pub half_width: f64,
 }
 
-/// The confidence interval for the expected value of the numbers in `t`.
+/// The confidence interval at `level`, for example 0.95, for the expected value of the numbers in
+/// `t`. They have to be independent, one for each replication: the waits of successive customers
+/// of one run are not. Fails with fewer than two numbers, a level that is not between 0 and 1, or
+/// numbers that are not finite.
 pub fn Tally.estimate(t: Tally, level: f64) -> Estimate fails { EstimateError } {
     let count = t.count()
     let (.Some(mean), .Some(variance)) = (t.mean(), t.variance()) else { fail .TooFew { count } }
@@ -59,8 +65,10 @@ pub fn compare_paired(a: [f64], b: [f64], level: f64) -> Estimate fails { Estima
     t.estimate(level)?
 }
 
+/// The lower end of the interval, `mean - half_width`.
 pub fn Estimate.low(e: Estimate) -> f64 { e.mean - e.half_width }
 
+/// The upper end of the interval, `mean + half_width`.
 pub fn Estimate.high(e: Estimate) -> f64 { e.mean + e.half_width }
 
 /// Whether `x` is in the interval, ends included.

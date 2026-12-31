@@ -4,7 +4,12 @@ namespace simpulse
 /// starting a process, delivering an interrupt and stopping a run are urgent, and everything
 /// else is normal.
 @derive(Copy, Eq, Show)
-pub enum Priority { Urgent, Normal }
+pub enum Priority {
+    /// Before all normal events of the same time.
+    Urgent,
+    /// Everything that a process asks for.
+    Normal,
+}
 
 priv fn Priority.rank(p: Priority) -> u8 {
     match p {
@@ -13,10 +18,13 @@ priv fn Priority.rank(p: Priority) -> u8 {
     }
 }
 
-/// An executed event: plain data that a driver loop dispatches on.
+/// An executed event, for a program that runs a `Calendar` itself: plain data that a driver loop
+/// dispatches on.
 @derive(Copy, Eq, Show)
 pub struct Event<T: Time + std.Copy + std.Storable> {
+    /// When it happened.
     pub time: T,
+    /// Its place among the events of the same time.
     pub priority: Priority,
     /// Its position in the order of scheduling, counted from zero.
     pub seq: u64,
@@ -29,6 +37,7 @@ pub struct Event<T: Time + std.Copy + std.Storable> {
 /// Names a scheduled event, for `cancel`.
 @derive(Copy, Eq, Show)
 pub struct EventId {
+    /// Its position in the order of scheduling, counted from zero.
     pub seq: u64,
     priv slot: u64,
     priv stop: bool,
@@ -108,11 +117,12 @@ impl<T: Time + std.Copy + std.Storable> std.Ord for Packed<T> {
 @derive(Copy)
 priv struct Post { seq: u64, target: u64, tag: u64 }
 
-/// The future event list and the clock.
+/// The bare event list with its clock, for a program that has no processes; a model with processes
+/// uses `Model`. It is what `env.schedule`, `env.step` and `env.peek` are in SimPy.
 ///
-/// Cancelling is lazy: a cancelled event stays in the heap until it reaches the top, or until
-/// more of the heap is cancelled than not. Whether an entry is still pending is recorded outside
-/// the heap, in `slots`.
+/// Cancelling is lazy: a cancelled event stays in the heap until it reaches the top, or until more
+/// of the heap is cancelled than not. Whether an entry is still pending is recorded outside the
+/// heap, in `slots`.
 pub struct Calendar<T: Time + std.Copy + std.Storable> {
     /// The current simulated time.
     pub now: T,
@@ -133,11 +143,15 @@ pub struct Calendar<T: Time + std.Copy + std.Storable> {
     priv stops: u64,
 }
 
+/// An empty event list at time zero: `simpulse.Calendar.new<f64>()`, or `<i64>` for a clock that
+/// counts ticks.
 pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
     Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, heap: std.BinaryHeap.new(), urgent: new_fifo(), normal: new_fifo(), slots: Vec.new(), free: Vec.new(), pending: 0, stops: 0 }
 }
 
-/// Schedules an event `delay` after the current time.
+/// Schedules an event `delay` after the current time. `target` and `tag` are two numbers that come
+/// back in the `Event`: what to wake, and why. Fails if `delay` is negative or not finite, or
+/// leads past the end of time.
 @inline(always)
 pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
     let time = match Time.after<T>(c.now, delay) {

@@ -33,18 +33,25 @@ priv struct Blow {
     since: f64,
 }
 
-/// Interrupts process `target`: it is woken at the current time with `Wake.Interrupted`,
-/// before the normal events of this time and after the step that sends the interrupt. If it
-/// has ended by then, the interrupt is dropped.
+/// Interrupts process `target`, SimPy's `process.interrupt(cause)`: it is woken at the current
+/// time with `Wake.Interrupted`, before the normal events of this time and after the step that
+/// sends the interrupt. If it has ended by then, the interrupt is dropped. `target` is the pid
+/// that `sim.spawn` or `Model.spawn` returned, and `cause` a number of the model's choice.
 ///
-/// The interrupt takes the target away from what it waits for, except from a request. A
-/// hold, a signal, the end of a process or a condition happens all the same and wakes
-/// nobody; `sim.rejoin` waits for it again. A request keeps its place in the queue and will
-/// wake the process when it is granted, unless the process cancels it. If it is in a condition,
-/// the condition goes on collecting units and items without a wake, until the process goes back
-/// to it, cancels it or ends.
+/// The interrupt takes the target away from what it waits for, except from a request. A hold, a
+/// signal, the end of a process or a condition happens all the same and wakes nobody; `sim.rejoin`
+/// waits for it again. A request keeps its place in the queue and will wake the process when it is
+/// granted, unless the process cancels it. If it is in a condition, the condition goes on
+/// collecting units and items without a wake, until the process goes back to it, cancels it or
+/// ends.
 ///
-/// Interrupting a process that has ended, or the running process itself, is a model error.
+/// To go on later with the rest of a job, as SimPy's machine shop does, keep in the state when it
+/// would have ended, `let ends = sim.now() + work`. When the interrupt comes, `ends - sim.now()`
+/// is left, for which the process makes a new hold after the repair. `sim.rejoin` does not do
+/// that: the old hold has gone on running.
+///
+/// Interrupting a process that has ended, or the running process itself, is a model error;
+/// `sim.has_ended` tells beforehand.
 pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
     if target >= sim.spawned {
         fault(mut sim, .UnknownProcess { pid: target })
@@ -85,17 +92,17 @@ priv fn wake_of(blow: Blow) -> Wake {
     .Preempted { resource: ResourceId { index: blow.resource }, by: blow.by ?? 0, since: blow.since }
 }
 
-/// Ends process `pid`, which must be the running process and makes this call in its last
-/// step. It is never woken again. What it was waiting for happens without it, and a request
-/// that it left in a queue is a model error when it is granted. Those who wait for the end
-/// (`sim.await_end`) are woken with `value` by a normal event, which is made when the step
-/// returns.
+/// Ends process `pid` with `value`, SimPy's `return value` in a process function. The running
+/// process makes this call in its last step and returns a variant such as `Done`. It is never
+/// woken again. What it was waiting for happens without it, and a request that it left in a queue
+/// is a model error when it is granted. Those who wait for the end (`sim.await_end`) are woken
+/// with `value` by a normal event, which is made when the step returns.
 ///
 /// It can also be called from outside, between two runs. The event is made at once then, and a
 /// process that has not started yet never does.
 ///
-/// A process that never calls this counts as alive: it can be interrupted, and whoever waits
-/// for its end waits for ever.
+/// A process that never calls this counts as alive: it can be interrupted, and whoever waits for
+/// its end waits for ever.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
     // As `detach` and `need_end` do, but the record is looked up only once.
@@ -116,8 +123,8 @@ pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     check_parked(mut sim, pid)
 }
 
-/// The value with which process `pid` ended, or `.None` if it has not ended. A pid that does not
-/// exist is a model error.
+/// The value with which process `pid` ended, SimPy's `process.value`, or `.None` if it has not
+/// ended. A pid that does not exist is a model error.
 pub fn Sim.end_value(mut sim: Sim, pid: u64) -> Option<f64> {
     if !sim.has_ended(pid) { return .None }
     .Some(signal_at(sim, 2 * pid + 1).value)
@@ -128,7 +135,8 @@ priv fn announce_end(mut sim: Sim, pid: u64) {
     post(mut sim.cal, .Normal, pid, KIND_ENDED)
 }
 
-/// Whether process `pid` has ended. A pid that does not exist is a model error.
+/// Whether process `pid` has ended, SimPy's `not process.is_alive`. A pid that does not exist is a
+/// model error.
 pub fn Sim.has_ended(mut sim: Sim, pid: u64) -> bool {
     if pid >= sim.spawned {
         fault(mut sim, .UnknownProcess { pid })
