@@ -77,7 +77,7 @@ The page keeps quiet about this repository while it is private. The "Install" se
 2. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`.
 3. Try the command of [Install](../README.md#install) in a new package, without your own access to the repository.
 4. Run `node web/go-public.mjs`. Running it again changes nothing.
-5. In [Install](../README.md#install) of the README, take out that there is no tag yet, and remove the section [Before the release](#before-the-release) here.
+5. In [Install](../README.md#install) of the README, delete the paragraph that begins "simpulse is not released yet", with its command for a commit, and remove the section [Before the release](#before-the-release) here.
 6. Run `node web/site/page.test.mjs`. It tests the page in the state it is in, and fails when the page, the README, this file and `package.blood` disagree about the version.
 7. Commit, and republish the page as described above.
 

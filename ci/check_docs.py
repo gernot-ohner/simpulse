@@ -8,18 +8,22 @@
      <!-- code: PATH as NAME -->    the same, but for the namespace, which is NAME in the block
      <!-- part of: PATH -->         the block is a run of lines of the file, indentation aside
      <!-- output of: ENTRY -->      the block is what `blood run ENTRY` prints
+     <!-- part of output of: ENTRY -->   the block is a run of lines of that
 2. Every name of the library in simpy-to-simpulse.md exists in `blood map --sig 'simpulse.*'`: functions,
    types, variants and public fields. The SimPy column and Python blocks are left out.
 3. Every piece of code in the simpulse column of that page is in docs/code, word for word. That is a
    package of the workspace, so `blood check` has compiled it.
 4. Every example in a doc comment of the library is in docs/code, paragraph by paragraph and indentation aside,
    and the one of `simpulse.Model` is the README's first model, whole.
-5. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
+5. In docs/code and in the examples, a process that goes to its last state calls `sim.end` first, as the
+   documentation says it should. The last state is the one that `step` only returns again, `.Gone => Actor.Gone`.
+6. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
    package in which `blood check` accepts the first model.
 
 ci/check_docs_tests.py plants a fault for each check.
 """
 import difflib
+import functools
 import os
 import re
 import subprocess
@@ -33,21 +37,27 @@ TABLE = 'docs/simpy-to-simpulse.md'
 GUIDE = 'docs/porting-from-simpy.md'
 CONCEPTS = 'docs/concepts.md'
 SHOP = 'examples/job_shop/README.md'
+LINE = 'examples/flow_line/README.md'
+EXPERIMENTS = 'docs/experiments.md'
 CODE = 'docs/code'
 # Without these the first check would pass on a page that has lost its comments.
 REQUIRED = {
     README: ['code: docs/code/main.blood', 'output of: shop.main'],
     TABLE: ['part of: docs/code/machine_tests.blood', 'part of: docs/code/patience_tests.blood'],
-    GUIDE: ['part of: examples/job_shop/shop.blood', 'part of: docs/code/breakdown_tests.blood', 'part of: docs/code/recipes_tests.blood'],
+    GUIDE: ['part of: examples/job_shop/shop.blood', 'part of: docs/code/breakdown_tests.blood', 'part of: docs/code/recipes_tests.blood',
+            'part of: docs/code/buffer_tests.blood', 'part of: examples/flow_line/shop.blood'],
     CONCEPTS: ['code: docs/code/calendar.blood as app', 'output of: shop.calendar.main'],
     SHOP: ['output of: job_shop.main'],
+    LINE: ['output of: flow_line.main', 'part of: examples/flow_line/shop.blood'],
+    EXPERIMENTS: ['part of: examples/mmc/clinic.blood', 'output of: mmc.main', 'part of: examples/flow_line/figures.blood', 'part of: examples/flow_line/shop.blood',
+                  'part of output of: flow_line.main'],
 }
 # The file whose doc comment has the README's first model.
 STARTER = 'model.blood'
 # Indented lines of doc comments that show text and not Blood.
 NOT_CODE = ['time priority sequence kind process resource detail']
 
-MARKER = re.compile(r'^<!-- (code|part of|output of): (\S+)(?: as (\w+))? -->$')
+MARKER = re.compile(r'^<!-- (code|part of output of|part of|output of): (\S+)(?: as (\w+))? -->$')
 FENCE = re.compile(r'^```(\w*)$')
 # What a variable of this name is in the examples.
 RECEIVERS = {'sim': 'Sim', 'm': 'Model', 'c': None, 'report': 'Report', 'stream': 'RngStream', 'experiment': 'Experiment', 'results': 'Results'}
@@ -78,8 +88,8 @@ def embed_problems(page, text, read, run):
             continue
         block = lines[i + 2:lines.index('```', i + 2)]
         kind, source, namespace = marker.groups()
-        want = (run(source) if kind == 'output of' else read(source)).rstrip('\n').split('\n')
-        if kind == 'part of':
+        want = (run(source) if kind.endswith('output of') else read(source)).rstrip('\n').split('\n')
+        if kind.startswith('part of'):
             have, inside = dedent(block), dedent(want)
             if not have or not any(inside[k:k + len(have)] == have for k in range(len(inside))):
                 missing = next((b for b in have if b not in inside), 'the lines are there, but not in this order')
@@ -257,7 +267,19 @@ def starter_problems(path, source, program):
     return [f'{path}: no doc comment has the first model of the README\n{diff}']
 
 
-# --- 5. The install command ---
+# --- 5. The end of a process ---
+
+def ending_problems(path, source):
+    lines = [line.strip() for line in source.split('\n')]
+    last = {f'{enum}.{state}' for line in lines for state, enum, again in re.findall(r'^\.(\w+) => (\w+)\.(\w+),?$', line) if state == again}
+    return [
+        f'{path}:{i + 1}: goes to the last state without `sim.end(pid, ..)` in the line before: {line}'
+        for i, line in enumerate(lines)
+        if (goes := re.search(r'(?:^|\breturn )(\w+\.\w+)(?: \})?$', line)) and goes[1] in last and 'sim.end(pid, ' not in lines[i - 1] + line
+    ]
+
+
+# --- 6. The install command ---
 
 def install_flags(text):
     """What follows the address in the first `blood pkg add` of the page, or None if there is no such line."""
@@ -309,17 +331,21 @@ def main():
     library = Library(signatures, call('show', *(f'simpulse.{name}' for name in Library.type_names(signatures))))
     sources = [path.read_text() for path in sorted((ROOT / CODE).glob('*.blood'))]
     own = set(re.findall(r'\b(?:struct|enum) (\w+)', '\n'.join(sources))) | variants_in('\n'.join(sources))
+    # Several pages show what the same program prints.
+    output = functools.cache(lambda entry: call('run', entry))
     problems = []
     for page, required in REQUIRED.items():
         text = read(page)
         problems += missing_markers(page, text, required)
-        problems += embed_problems(page, text, read, lambda entry: call('run', entry))
+        problems += embed_problems(page, text, read, output)
     table = read(TABLE)
     problems += name_problems(TABLE, table, library, own)
     problems += compiled_problems(TABLE, table, sources)
     for path in sorted(ROOT.glob('*.blood')):
         if not path.name.endswith('_tests.blood'):
             problems += doc_problems(path.name, path.read_text(), sources)
+    for path in [*sorted((ROOT / 'examples').glob('*/*.blood')), *sorted((ROOT / CODE).glob('*.blood'))]:
+        problems += ending_problems(path.relative_to(ROOT), path.read_text())
     problems += starter_problems(STARTER, read(STARTER), read(f'{CODE}/main.blood'))
     problems += install_problems(README, read(README), blood)
     if problems:
