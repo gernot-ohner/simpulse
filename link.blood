@@ -19,7 +19,8 @@ namespace simpulse
 @derive(Copy)
 priv struct Fork { slot: u64, rest: u64 }
 
-priv fn link_to(sim: Sim, pid: u64) -> u64 { 2 * sim.lives[pid].epoch }
+@inline(always)
+priv fn link_to(sim: Sim, pid: u64) -> u64 { 2 * epoch_of(sim, pid) }
 
 // The link of a wait that nobody hears of.
 priv const NO_LINK: u64 = std.u64.MAX - 1
@@ -29,11 +30,14 @@ priv const UNHEARD: u64 = std.u64.MAX - 3
 priv fn condition_link(slot: u64) -> u64 { 4 * slot + 1 }
 
 // Every link that is odd has a first condition, and a rest.
+@inline(always)
 priv fn first_condition(sim: Sim, link: u64) -> u64 { if link % 4 == 1 { link / 4 } else { sim.forks[link / 4].slot } }
 
+@inline(always)
 priv fn rest_of(sim: Sim, link: u64) -> u64 { if link % 4 == 1 { NO_LINK } else { sim.forks[link / 4].rest } }
 
 // The process at the end of the link: an even link, NO_LINK if there is none.
+@inline(always)
 priv fn ear_of(sim: Sim, link: u64) -> u64 {
     let at = link
     while at % 2 == 1 { at = rest_of(sim, at) }
@@ -97,6 +101,9 @@ priv fn leave_conditions(mut sim: Sim, link: u64) -> u64 {
 priv enum Aim {
     // One that the process waits for.
     Awaited,
+    // The same, but only by way of conditions that can still be met. No others tell anybody of what
+    // happens to their members.
+    Heard,
     // One that has not been processed and that the process waits for or can go back to. For these
     // two it can be a dead one, in which SimPy lets a process wait like in any other.
     Collecting,
@@ -105,13 +112,17 @@ priv enum Aim {
     Left,
     // One that is still to come, whoever waits for it.
     Ahead,
+    // Any that can still be met.
+    Telling,
 }
 
 priv fn leads_to(sim: Sim, link: u64, aim: Aim) -> bool {
     let at = link
     while at % 2 == 1 {
         let slot = first_condition(sim, at)
-        if is_at(sim, slot, aim) || leads_to(sim, sim.groups[slot].link, aim) { return true }
+        if (aim != Aim.Heard && aim != Aim.Telling) || is_telling(sim, slot) {
+            if is_at(sim, slot, aim) || leads_to(sim, sim.groups[slot].link, aim) { return true }
+        }
         at = rest_of(sim, at)
     }
     false
@@ -122,12 +133,17 @@ priv fn is_at(sim: Sim, slot: u64, aim: Aim) -> bool {
     let ear = ear_of(sim, g.link)
     let current = link_to(sim, g.owner)
     match aim {
-        .Awaited => ear == current && !is_finished(sim, slot),
+        .Awaited | .Heard => ear == current && !is_finished(sim, slot),
         .Collecting => ear != NO_LINK && !is_finished(sim, slot),
         .Left => ear != NO_LINK && ear != current,
-        .Ahead => is_ahead(sim, slot)
+        .Ahead => is_ahead(sim, slot),
+        .Telling => true
     }
 }
+
+// Whether it matters to the condition, or to one around it, what happens to its members.
+@inline(always)
+priv fn is_telling(sim: Sim, slot: u64) -> bool { !is_finished(sim, slot) && !is_dead(sim, slot) }
 
 // Whether the condition has still to be processed, and can be.
 priv fn is_ahead(sim: Sim, slot: u64) -> bool {

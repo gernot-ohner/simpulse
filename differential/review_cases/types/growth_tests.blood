@@ -114,6 +114,8 @@ test "a victim that leaves its lost request needs no memory for it" {
     assert preempted_within_budget(true) > 20000
 }
 
+// SimPy frees a request that nobody refers to. The kernel cannot know that, so it notes one bit
+// for each: `Gone.lost`.
 @tag("native-only")
 test "a victim that forgets its lost request needs no memory for it" {
     assert preempted_within_budget(false) > 20000

@@ -28,8 +28,8 @@ priv enum AskState {
     Struck,
     // The event has been executed, and a preemption has taken the unit away. It stays until the
     // process gives the request up, which makes a release event, or collects a unit that
-    // is no longer good. SimPy has both. A process that does neither has only its latest ones;
-    // see `forget_lost`.
+    // is no longer good. SimPy has both. If it does neither, the next sweep takes the record and
+    // leaves a mark in `Gone.lost`.
     Spent,
     // Given up, while a queue or an event still names its slot.
     Cancelled,
@@ -51,8 +51,8 @@ priv struct Ask {
     refused: bool,
     // Who hears of it; see link.blood.
     link: u64,
-    // The neighbours in the same list of the process: `Life.parked` or `Life.kept` if it is Parked,
-    // `Life.lost` if it is Spent, which has no use for `prev`. NOTHING if there is none.
+    // The neighbours in the same list of the process, `Life.parked` or `Life.kept`, if it is Parked.
+    // NOTHING if there is none.
     prev: u64,
     next: u64,
 }
@@ -63,20 +63,100 @@ priv fn new_ask(mut sim: Sim, kind: AskKind, object: u64, pid: u64) -> Ticket {
     let ask = Ask { serial, pid, kind, object, state: .Queued, refused: false, link: link_to(sim, pid), prev: NOTHING, next: NOTHING }
     let slot = sim.free_asks.pop() catch {
         NotFound { .. } => {
-            sim.asks.push(ask)
-            sim.asks.len() - 1
+            more_asks(mut sim, ask)
         }
     }
     sim.asks[slot] = ask
-    Ticket { kind: ON_ASK, owner: pid, serial, slot }
+    ask_ticket(ask, slot)
+}
+
+// A slot for a new ask when none is free: one that a sweep finds, or one more. The list grows only if
+// most of it is in use, so that it is never much longer than the most asks there were at once, and the
+// work of a sweep is a small multiple of the number of asks since the last one.
+@inline(never)
+priv fn more_asks(mut sim: Sim, ask: Ask) -> u64 {
+    if sim.asks.len() >= sim.ask_limit {
+        sweep_asks(mut sim)
+        let lines = sim.resources.len() + sim.containers.len() + sim.stores.len()
+        sim.ask_limit = 2 * (sim.asks.len() - sim.free_asks.len()) + lines + FEW
+        if !sim.free_asks.is_empty() { return sim.free_asks.pop() catch { NotFound { .. } => NOTHING } }
+    }
+    sim.asks.push(ask)
+    sim.asks.len() - 1
+}
+
+// Frees every ask that is of no use any more. An ask that an event names is not among them. Leaving
+// a queue early changes nothing for the others in it, because whoever serves a queue passes over
+// those that have been cancelled.
+priv fn sweep_asks(mut sim: Sim) {
+    for i in 0..sim.resources.len() { sweep_queue(mut sim, i) }
+    for i in 0..sim.ranked.len() { sweep_ranked(mut sim, i) }
+    for i in 0..sim.containers.len() {
+        let fills = std.mem.replace(mut sim.containers[i].fills, std.VecDeque.new())
+        sweep_line(mut sim, mut fills)
+        sim.containers[i].fills = fills
+        let draws = std.mem.replace(mut sim.containers[i].draws, std.VecDeque.new())
+        sweep_line(mut sim, mut draws)
+        sim.containers[i].draws = draws
+    }
+    for i in 0..sim.stores.len() {
+        let puts = std.mem.replace(mut sim.stores[i].puts, std.VecDeque.new())
+        sweep_line(mut sim, mut puts)
+        sim.stores[i].puts = puts
+        let gets = std.mem.replace(mut sim.stores[i].gets, std.VecDeque.new())
+        sweep_line(mut sim, mut gets)
+        sim.stores[i].gets = gets
+    }
+    for slot in 0..sim.asks.len() {
+        if sim.asks[slot].state == AskState.Spent && slot != sim.delivered {
+            need_gone(mut sim)
+            // Marks tell these from the asks that are simply over, of which nobody makes a note.
+            note(mut sim.gone[0].lost, sim.asks[slot].serial, false, sim.serials)
+            note(mut sim.gone[0].lost, sim.asks[slot].serial, true, sim.serials)
+            sim.asks[slot].serial = 0
+            free_ask(mut sim, slot)
+        }
+    }
+}
+
+// A place in a queue, which names the slot of an ask.
+priv trait Placed {
+    fn slot(p: Self) -> u64;
+}
+
+impl Placed for Portion { fn slot(p: Portion) -> u64 { p.slot } }
+
+impl Placed for Offer { fn slot(p: Offer) -> u64 { p.slot } }
+
+impl Placed for Wish { fn slot(p: Wish) -> u64 { p.slot } }
+
+// Takes the cancelled asks out of a queue. The others go to the back, one after the other, so that a
+// whole round leaves them in their order.
+priv fn sweep_line<T: Placed + std.Copy + std.Storable>(mut sim: Sim, mut line: std.VecDeque<T>) {
+    for _ in 0..line.len() {
+        let .Some(place) = line.pop_front() else { return }
+        let slot = Placed.slot<T>(place)
+        if sim.asks[slot].state == AskState.Cancelled { free_ask(mut sim, slot) } else { line.push_back(place) }
+    }
+}
+
+// Whether the ticket, whose record has gone, is for a request that a preemption took away and that the
+// process has not given up yet. It has given it up then.
+@inline(never)
+priv fn settle_lost(mut sim: Sim, t: Ticket) -> bool {
+    if sim.gone.is_empty() || !is_marked(sim.gone[0].lost, t.serial) { return false }
+    note(mut sim.gone[0].lost, t.serial, false, sim.serials)
+    true
 }
 
 // The ask in `slot` gets what it wants. An event tells its process.
+@inline(always)
 priv fn serve(mut sim: Sim, slot: u64) {
     sim.asks[slot].state = .Granted
     post(mut sim.cal, .Normal, sim.asks[slot].pid, KIND_GRANTED + KINDS * slot)
 }
 
+@inline(always)
 priv fn free_ask(mut sim: Sim, slot: u64) {
     sim.asks[slot].state = .Over
     sim.free_asks.push(slot)
@@ -85,15 +165,17 @@ priv fn free_ask(mut sim: Sim, slot: u64) {
 
 // The event of the ask has been executed: the unit or the item waits at the ask, among those
 // that are looked through after each step of the process.
+@inline(always)
 priv fn park(mut sim: Sim, slot: u64) {
     let pid = sim.asks[slot].pid
     sim.asks[slot].state = .Parked
-    let first = sim.lives[pid].parked
+    let first = parked_of(sim, pid)
     put_before(mut sim, slot, first)
-    sim.lives[pid].parked = slot
+    put_parked(mut sim, pid, slot)
 }
 
 // Makes a parked ask the first in a list that begins with `first`.
+@inline(always)
 priv fn put_before(mut sim: Sim, slot: u64, first: u64) {
     sim.asks[slot].prev = NOTHING
     sim.asks[slot].next = first
@@ -104,23 +186,26 @@ priv fn put_before(mut sim: Sim, slot: u64, first: u64) {
 priv fn keep(mut sim: Sim, slot: u64) {
     let pid = sim.asks[slot].pid
     unlink_parked(mut sim, slot)
-    let first = sim.lives[pid].kept
-    put_before(mut sim, slot, first)
-    sim.lives[pid].kept = slot
+    let life = life_of(sim, pid)
+    put_before(mut sim, slot, life.kept)
+    life.kept = slot
+    put_life(mut sim, pid, life)
 }
 
 // Has everything that waits for process `pid` to come back looked through after this step.
 // Called when the process does something about a condition or a ticket that it was away from.
 priv fn recall_kept(mut sim: Sim, pid: u64) {
-    let slot = sim.lives[pid].kept
-    sim.lives[pid].kept = NOTHING
+    let life = life_of(sim, pid)
+    let slot = life.kept
+    if slot == NOTHING { return }
+    life.kept = NOTHING
     while slot != NOTHING {
         let next = sim.asks[slot].next
-        let first = sim.lives[pid].parked
-        put_before(mut sim, slot, first)
-        sim.lives[pid].parked = slot
+        put_before(mut sim, slot, life.parked)
+        life.parked = slot
         slot = next
     }
+    put_life(mut sim, pid, life)
 }
 
 // What becomes of a parked ask after a step of its process.
@@ -136,7 +221,7 @@ priv enum Fate {
 }
 
 priv fn fate_of(sim: Sim, ask: Ask) -> Fate {
-    if sim.lives[ask.pid].ended { return .IsLost }
+    if is_ended(sim, ask.pid) { return .IsLost }
     if ask.link % 2 == 0 { return if ask.link == UNHEARD { .IsKept } else { .IsLost } }
     if leads_to(sim, ask.link, .Awaited) { return .Stays }
     if leads_to(sim, ask.link, .Left) { .IsKept } else { .IsLost }
@@ -148,22 +233,28 @@ priv fn fate_of(sim: Sim, ask: Ask) -> Fate {
 priv fn waits_for_return(sim: Sim, ask: Ask) -> bool { !ask.refused && leads_to(sim, ask.link, .Left) }
 
 // The unit or the item of a parked or spent ask has gone, and with it the ask.
+@inline(always)
 priv fn unpark(mut sim: Sim, slot: u64) {
     if sim.delivered == slot { sim.delivered = NOTHING }
-    if sim.asks[slot].state == AskState.Spent { unlink_lost(mut sim, slot) } else { unlink_parked(mut sim, slot) }
+    if sim.asks[slot].state != AskState.Spent { unlink_parked(mut sim, slot) }
     free_ask(mut sim, slot)
 }
 
 // Takes a parked ask out of the list of its process.
+@inline(always)
 priv fn unlink_parked(mut sim: Sim, slot: u64) {
     let Ask { pid, prev, next, .. } = sim.asks[slot]
     if next != NOTHING { sim.asks[next].prev = prev }
     if prev != NOTHING {
         sim.asks[prev].next = next
-    } else if sim.lives[pid].parked == slot {
-        sim.lives[pid].parked = next
+        return
+    }
+    if parked_of(sim, pid) == slot {
+        put_parked(mut sim, pid, next)
     } else {
-        sim.lives[pid].kept = next
+        let life = life_of(sim, pid)
+        life.kept = next
+        put_life(mut sim, pid, life)
     }
 }
 
@@ -172,7 +263,6 @@ priv fn spend(mut sim: Sim, slot: u64) {
     let link = sim.asks[slot].link
     sim.asks[slot].state = .Spent
     sim.asks[slot].link = NO_LINK
-    link_lost(mut sim, slot)
     let _ = leave_conditions(mut sim, link)
 }
 
@@ -198,7 +288,11 @@ priv fn cancel_ask(mut sim: Sim, t: Ticket) -> bool {
 // See `Sim.leave`.
 priv fn leave_ask(mut sim: Sim, t: Ticket) -> bool {
     let ask = sim.asks[t.slot]
-    if ask.serial != t.serial { return false }
+    if ask.serial != t.serial {
+        if !settle_lost(mut sim, t) { return false }
+        announce_release(mut sim, object_of(t))
+        return true
+    }
     if ask.kind != AskKind.Unit { return cancel_ask(mut sim, t) }
     match ask.state {
         .Queued => {

@@ -75,6 +75,10 @@ priv struct Packed<T: Time + std.Copy + std.Storable> {
     slot: u64,
 }
 
+// Below this many records that are of no use any more, nobody looks for them.
+priv const FEW: u64 = 4
+
+@inline(always)
 priv fn order_of(priority: Priority, seq: u64, stop: bool) -> u64 {
     let last: u64 = if stop { 1 } else { 0 }
     (priority.rank().to_u64() << 63) | (seq << 1) | last
@@ -106,8 +110,9 @@ priv struct Post { seq: u64, target: u64, tag: u64 }
 
 /// The future event list and the clock.
 ///
-/// Cancelling is lazy: a cancelled event stays in the heap and is dropped when it reaches
-/// the top. Whether an entry is still pending is recorded outside the heap, in `slots`.
+/// Cancelling is lazy: a cancelled event stays in the heap until it reaches the top, or until
+/// more of the heap is cancelled than not. Whether an entry is still pending is recorded outside
+/// the heap, in `slots`.
 pub struct Calendar<T: Time + std.Copy + std.Storable> {
     /// The current simulated time.
     pub now: T,
@@ -133,6 +138,7 @@ pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
 }
 
 /// Schedules an event `delay` after the current time.
+@inline(always)
 pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
     let time = match Time.after<T>(c.now, delay) {
         .Some(t) => t,
@@ -187,7 +193,26 @@ priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, t
 pub fn Calendar.cancel<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id: EventId) -> bool {
     if id.slot >= c.slots.len() || c.slots[id.slot] != id.seq + 1 { return false }
     c.release(id.slot, id.stop)
+    if c.heap.len() > 2 * c.pending + FEW { drop_stale(mut c) }
     true
+}
+
+// Takes the cancelled entries out of the heap. The work is a small multiple of the number of events
+// that were cancelled since the last time. The order of the others cannot change: no two entries
+// compare as equal, so the top of the heap depends only on which entries are in it.
+@inline(never)
+priv fn drop_stale<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) {
+    let all = std.BinaryHeap.into_vec(std.mem.replace(mut c.heap, std.BinaryHeap.new()))
+    let kept: u64 = 0
+    for i in 0..all.len() {
+        let entry = all[i].clone()
+        if c.is_pending(entry) {
+            all[kept] = entry
+            kept += 1
+        }
+    }
+    all.truncate(kept)
+    c.heap = std.BinaryHeap.from_vec(move all)
 }
 
 // Inline, because every event that comes out of the heap is released.
@@ -231,9 +256,12 @@ priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Opt
             break .Some(Entry { event, slot: NOTHING, stop: false })
         }
         let .Some(p) = c.heap.pop() else { break .None }
-        if !c.is_pending(p) { continue }
-        let stop = p.is_stop()
-        let event = p.event()
+        // What `is_pending`, `is_stop` and `event` say, written out: the compiler does not put functions
+        // of functions into the loop that executes the events.
+        let seq = (p.order << 1) >> 2
+        if c.slots[p.slot] != seq + 1 { continue }
+        let stop = p.order & 1 == 1
+        let event = Event { time: p.time, priority: if p.order >> 63 == 0 { Priority.Urgent } else { Priority.Normal }, seq, target: p.target, tag: p.tag }
         c.release(p.slot, stop)
         c.now = p.time
         if !stop { c.log(event) }
@@ -242,6 +270,7 @@ priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Opt
 }
 
 // Whether a post comes before everything in the heap, and in which list it is.
+@inline(always)
 priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> Option<Priority> {
     let urgent = !c.urgent.list.is_empty()
     if !urgent && c.normal.list.is_empty() { return .None }
@@ -253,6 +282,7 @@ priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -
     .Some(priority)
 }
 
+@inline(always)
 priv fn Calendar.log<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, e: Event<T>) {
     c.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind: e.tag, process: e.target, resource: .None, detail: 0 })
 }

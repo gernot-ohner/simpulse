@@ -6,8 +6,10 @@ namespace simpulse
 /// wake, combine them (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`).
 @derive(Copy, Eq, Show)
 pub struct Ticket {
-    // What it is for: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a process), ON_GROUP.
-    priv kind: u64,
+    // The kind of the wait: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a
+    // process) or ON_GROUP; plus four times what it is for: `Ask.object` or `Listener.line`. The
+    // record can be gone while the ticket is still of use.
+    priv what: u64,
     // The process that waits.
     priv owner: u64,
     // The sequence number of a hold's event, or a number from `Sim.serials`.
@@ -21,9 +23,15 @@ priv const ON_ASK: u64 = 1
 priv const ON_SIGNAL: u64 = 2
 priv const ON_GROUP: u64 = 3
 
+priv fn kind_of(t: Ticket) -> u64 { t.what % 4 }
+
+priv fn object_of(t: Ticket) -> u64 { t.what / 4 }
+
+priv fn ask_ticket(ask: Ask, slot: u64) -> Ticket { Ticket { what: ON_ASK + 4 * ask.object, owner: ask.pid, serial: ask.serial, slot } }
+
 // The ticket of a wait that a model error prevented. It is over from the start.
 priv fn void_ticket(owner: u64) -> Ticket {
-    Ticket { kind: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
+    Ticket { what: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
 }
 
 /// Withdraws a wait: it will not wake the process. Returns `false` if it is too late for
@@ -46,15 +54,21 @@ priv fn void_ticket(owner: u64) -> Ticket {
 /// interrupted in a condition with it, and an item that nobody hears of is dropped after that.
 pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) { return false }
-    if t.kind == ON_ASK { return cancel_ask(mut sim, t) }
-    if t.kind == ON_SIGNAL { return cancel_listeners(mut sim, t) }
-    if t.kind == ON_GROUP {
-        if is_over(sim, t) { return false }
-        cancel_group(mut sim, t.slot)
-        return true
-    }
+    if kind_of(t) == ON_ASK { return cancel_ask(mut sim, t) }
+    if kind_of(t) >= ON_SIGNAL { return cancel_wait(mut sim, t) }
     if !sim.cal.cancel(EventId { seq: t.serial, slot: t.slot, stop: false }) { return false }
     leave_conditions(mut sim, sim.hold_links[t.slot])
+    true
+}
+
+// `Sim.cancel` for a signal or a condition.
+@inline(never)
+priv fn cancel_wait(mut sim: Sim, t: Ticket) -> bool {
+    let at = place_of(sim, t)
+    if at == NOTHING { return cancel_lapsed(mut sim, t) }
+    if kind_of(t) == ON_SIGNAL { return cancel_listeners(mut sim, at) }
+    if is_over(sim, t) { return false }
+    cancel_group(mut sim, at)
     true
 }
 
@@ -65,7 +79,7 @@ pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
 /// more. Returns `false` if the unit has been collected or the request was given up before.
 /// For anything else this is `sim.cancel`.
 pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return sim.cancel(t) }
+    if kind_of(t) != ON_ASK { return sim.cancel(t) }
     if !owns(mut sim, t) { return false }
     leave_ask(mut sim, t)
 }
@@ -79,23 +93,32 @@ pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
 ///
 /// Going back to a signal means going to the end of the line. A process can go back to one
 /// member of a condition alone, and to the condition after that.
-pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
+pub fn Sim.rejoin(mut sim: Sim, ticket: Ticket) -> bool {
+    let t = ticket
     if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
     let link = link_to(sim, t.owner)
+    if kind_of(t) >= ON_SIGNAL {
+        let at = place_of(sim, t)
+        if at == NOTHING { return rejoin_lapsed(mut sim, t) }
+        t.slot = at
+    }
     if is_over(sim, t) {
-        if t.kind == ON_SIGNAL { return is_coming(sim, t) }
+        if kind_of(t) == ON_SIGNAL { return is_coming(sim, t) }
         tell_over(mut sim, t)
         return false
     }
-    if t.kind == ON_SIGNAL {
+    if kind_of(t) == ON_SIGNAL {
         if !hears_signal(sim, t) { listen_again(mut sim, t, link) }
         return true
     }
-    if ear_of(sim, link_of(sim, t)) == link || leads_to(sim, link_of(sim, t), .Awaited) { return true }
+    // Nothing comes to the process by way of a condition that is over, so it waits for one inside that
+    // by itself. A condition whose record has gone is always like that; see lapse.blood.
+    let aim = if kind_of(t) == ON_GROUP { Aim.Heard } else { Aim.Awaited }
+    if ear_of(sim, link_of(sim, t)) == link || leads_to(sim, link_of(sim, t), aim) { return true }
     tidy(mut sim, t)
     let all = joined(mut sim, link_of(sim, t), link)
     set_link(mut sim, t, all)
-    if t.kind == ON_GROUP { recall_kept(mut sim, t.owner) }
+    if kind_of(t) == ON_GROUP { recall_kept(mut sim, t.owner) }
     true
 }
 
@@ -104,7 +127,7 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
 priv fn tell_over(mut sim: Sim, t: Ticket) {
     if is_parked(sim, t) && link_of(sim, t) == UNHEARD {
         set_link(mut sim, t, NO_LINK)
-    } else if t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial {
+    } else if kind_of(t) == ON_GROUP && sim.groups[t.slot].serial == t.serial {
         stop_listening(mut sim, t.slot)
     } else {
         return
@@ -114,8 +137,9 @@ priv fn tell_over(mut sim: Sim, t: Ticket) {
 
 // Whether the ticket names a place that the model has. That of a hold is looked up in the calendar,
 // which knows its own.
+@inline(always)
 priv fn has_place(sim: Sim, t: Ticket) -> bool {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => t.slot < sim.asks.len(),
         ON_SIGNAL => t.slot < sim.listeners.len(),
         ON_GROUP => t.slot < sim.groups.len(),
@@ -124,51 +148,51 @@ priv fn has_place(sim: Sim, t: Ticket) -> bool {
 }
 
 // Whether the wait has happened or has been given up.
+@inline(always)
 priv fn is_over(sim: Sim, t: Ticket) -> bool {
     if !has_place(sim, t) { return true }
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => {
             let ask = sim.asks[t.slot]
             ask.serial != t.serial || (ask.state != AskState.Queued && ask.state != AskState.Granted && ask.state != AskState.Struck)
         }
-        ON_SIGNAL => {
-            let l = sim.listeners[t.slot]
-            // While a signal is told, the listeners that are still in line do not count.
-            l.serial != t.serial || l.state != ListenState.Waiting || signal_at(sim, l.line).state == SignalState.Over
-        }
-        ON_GROUP => {
-            let g = sim.groups[t.slot]
-            g.serial != t.serial || (g.state != GroupState.Open && g.state != GroupState.Fired)
-        }
+        ON_SIGNAL | ON_GROUP => is_wait_over(sim, t),
         _ => !is_scheduled(sim.cal, t.slot, t.serial)
     }
+}
+
+// The same for a signal or a condition. Out of line, because inside `is_over` it would make the
+// others slower.
+@inline(never)
+priv fn is_wait_over(sim: Sim, t: Ticket) -> bool {
+    let at = place_of(sim, t)
+    if at == NOTHING { return !has_lapsed(sim, t) }
+    if kind_of(t) == ON_GROUP {
+        let state = sim.groups[at].state
+        return state != GroupState.Open && state != GroupState.Fired
+    }
+    let l = sim.listeners[at]
+    // While a signal is told, the listeners that are still in line do not count.
+    l.state != ListenState.Waiting || signal_at(sim, l.line).state == SignalState.Over
 }
 
 // Whether the ticket is for a signal that is over and the process is still going to be told: the
 // signal was over when the process began to wait, or it is being told now.
 priv fn is_coming(sim: Sim, t: Ticket) -> bool {
     let l = sim.listeners[t.slot]
-    l.serial == t.serial && (l.state == ListenState.Due || (l.state == ListenState.Waiting && l.link == link_to(sim, t.owner)))
+    l.serial == t.serial && l.leads && (l.state == ListenState.Due || (l.state == ListenState.Waiting && l.link == link_to(sim, t.owner)))
 }
 
 // Whether the ticket is for a request that has been granted and whose unit is still there.
 priv fn is_parked(sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return false }
+    if kind_of(t) != ON_ASK { return false }
     let ask = sim.asks[t.slot]
     ask.serial == t.serial && ask.state == AskState.Parked
 }
 
-// Whether the ticket is for a request whose event has been executed and whose unit has been
-// taken away.
-priv fn is_spent(sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return false }
-    let ask = sim.asks[t.slot]
-    ask.serial == t.serial && ask.state == AskState.Spent
-}
-
 // See link.blood. Not for signals. The wait must still have a record.
 priv fn link_of(sim: Sim, t: Ticket) -> u64 {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => sim.asks[t.slot].link,
         ON_GROUP => sim.groups[t.slot].link,
         _ => sim.hold_links[t.slot]
@@ -176,7 +200,7 @@ priv fn link_of(sim: Sim, t: Ticket) -> u64 {
 }
 
 priv fn set_link(mut sim: Sim, t: Ticket, link: u64) {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => { sim.asks[t.slot].link = link }
         ON_GROUP => { sim.groups[t.slot].link = link }
         _ => { sim.hold_links[t.slot] = link }
@@ -186,6 +210,7 @@ priv fn set_link(mut sim: Sim, t: Ticket, link: u64) {
 // Whether the running process may use the ticket. Outside a step anyone may. The ticket of another
 // model is refused only if this one has no place for it; otherwise its number is not the one
 // at that place, and it is over, unless both models have been built alike.
+@inline(always)
 priv fn owns(mut sim: Sim, t: Ticket) -> bool {
     if !has_place(sim, t) {
         fault(mut sim, .UnknownTicket { pid: t.owner })
