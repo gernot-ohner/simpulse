@@ -144,6 +144,7 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `SelfInterrupt { pid }`: a process interrupted itself.
 - `FiredTwice { signal }`: a signal was fired for the second time.
 - `UnknownSignal { signal }`: a signal was named that the model does not have.
+- `UnknownResource { resource }`, `UnknownContainer { container }`, `UnknownStore { store }`: a call named one that the model does not have.
 - `TicketInUse { pid }`: a process put a ticket into two conditions at once, or went back to a condition after using its members for another.
 - `BadContainer`: a container was created with a capacity that is not greater than 0, or a level that is not between 0 and the capacity.
 - `BadAmount { pid }`: a process wanted to fill or draw an amount that is not greater than 0, or is infinite.

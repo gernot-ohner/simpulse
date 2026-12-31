@@ -6,7 +6,8 @@ namespace simpulse
 // A store has two queues, one of puts and one of gets, and all it does is scan them. A call
 // scans the queue it joins; the event of a served operation scans the other one.
 
-/// Names a store of a model.
+/// Names a store of a model. A call with one that the model does not have is the model error
+/// `UnknownStore`.
 @derive(Copy, Eq, Show)
 pub struct StoreId { pub index: u64 }
 
@@ -78,7 +79,7 @@ priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
 /// `sim.leave` is the same). A put whose process was interrupted stays in the queue, and its
 /// item enters without the process hearing of it, unless it goes back with `sim.rejoin`.
 pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
-    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if !may_wait(mut sim, pid) || !has_store(mut sim, s.index) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Store, s.index, pid)
     sim.stores[s.index].puts.push_back(Offer { slot: ticket.slot, item })
     scan_puts(mut sim, s.index)
@@ -100,7 +101,7 @@ pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, 
 /// one. Otherwise like `Sim.get`, which is the same with `Filter.Any`. Any other filter is the
 /// model error `NoFilters` for a store of another kind, where SimPy has no such call.
 pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Ticket {
-    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if !may_wait(mut sim, pid) || !has_store(mut sim, s.index) { return void_ticket(pid) }
     if filter != Filter.Any && sim.stores[s.index].kind != StoreKind.Filtering {
         fault(mut sim, .NoFilters { store: s.index })
         return void_ticket(pid)
@@ -112,8 +113,16 @@ pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Tick
 }
 
 /// The number of items in store `s`.
-pub fn Sim.stored(sim: Sim, s: StoreId) -> u64 {
+pub fn Sim.stored(mut sim: Sim, s: StoreId) -> u64 {
+    if !has_store(mut sim, s.index) { return 0 }
     sim.stores[s.index].items.len() + sim.stores[s.index].sorted.len()
+}
+
+// Whether there is a store `index`. If not, that is a model error.
+priv fn has_store(mut sim: Sim, index: u64) -> bool {
+    if index < sim.stores.len() { return true }
+    fault(mut sim, .UnknownStore { store: index })
+    false
 }
 
 /// The item that a get in a condition has brought. `.None` if it has not happened yet, or the
