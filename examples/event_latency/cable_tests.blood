@@ -1,0 +1,11 @@
+namespace event_latency
+
+// expected.txt is what original.py prints and what the SimPy documentation shows. Paths start
+// at the repository root.
+@tag("native-only")
+test "the port prints what SimPy prints" {
+    provide { std.sys.Host } {
+        let want = std.sys.Fs.read_text("examples/event_latency/expected.txt")?
+        std.test.assert_eq("output", run(100.0)?, want)
+    }
+}

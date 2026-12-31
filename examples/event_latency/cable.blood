@@ -1,0 +1,64 @@
+/// The "Event Latency" example of SimPy 4.1.2, ported: messages travel through a cable that
+/// delays each of them. Every message on its way is a process of its own.
+namespace event_latency
+
+priv const DELAY: f64 = 10.0
+priv const INTERVAL: f64 = 5.0
+
+/// No process holds a unit, so the states can be copied and there is nothing to close.
+@derive(Copy)
+pub enum Actor {
+    Sender { cable: simpulse.StoreId },
+    /// A message sent at `sent`, before and during its way through the cable.
+    Entering { cable: simpulse.StoreId, sent: f64 },
+    Travelling { cable: simpulse.StoreId, sent: f64 },
+    Receiver { cable: simpulse.StoreId },
+    Gone,
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match a {
+            .Sender { cable } => {
+                if wake is .Held { .. } { sim.spawn(mut born, Actor.Entering { cable, sent: sim.now() }) }
+                sim.hold(pid, INTERVAL)
+                Actor.Sender { cable }
+            }
+            .Entering { cable, sent } => {
+                sim.hold(pid, DELAY)
+                Actor.Travelling { cable, sent }
+            }
+            .Travelling { cable, sent } => {
+                // As in the original, nobody waits for the put: the process ends in this step.
+                sim.put(cable, simpulse.Item { key: sent, handle: 0 }, pid)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Receiver { cable } => {
+                if wake is .Got { item, .. } { sim.observe(0, item.key) }
+                sim.get(cable, pid)
+                Actor.Receiver { cable }
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+/// Runs the model and returns what SimPy prints.
+pub fn run(until: f64) -> str fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Actor>()
+    let cable = m.sim.add_store(std.u64.MAX)
+    m.spawn(Actor.Sender { cable })
+    m.spawn(Actor.Receiver { cable })
+    m.run_until(until)
+    let report = simpulse.Model.finish(move m)?
+    let out = "Event Latency\n"
+    for o in report.observations {
+        let now = porting.fixed(o.time, 0, 0)
+        let sent = porting.fixed(o.value, 0, 0)
+        out.push("Received this at $now while Sender sent this at $sent\n")
+    }
+    out
+}

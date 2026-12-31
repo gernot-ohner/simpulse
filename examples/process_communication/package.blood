@@ -1,0 +1,6 @@
+Package {
+    name: "process_communication"
+    version: "0.1.0"
+    entry: "process_communication.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}
