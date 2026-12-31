@@ -235,7 +235,7 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING })
+    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, lost: NOTHING })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
 }

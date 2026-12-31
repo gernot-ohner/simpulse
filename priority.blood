@@ -158,3 +158,23 @@ priv fn strike_user(mut sim: Sim, index: u64, serial: u64) -> bool {
     }
     false
 }
+
+// Puts an ask that has become Spent in front of the others of its process.
+priv fn link_lost(mut sim: Sim, slot: u64) {
+    let pid = sim.asks[slot].pid
+    sim.asks[slot].next = sim.lives[pid].lost
+    sim.lives[pid].lost = slot
+}
+
+// Takes a Spent ask out of that list.
+priv fn unlink_lost(mut sim: Sim, slot: u64) {
+    let next = sim.asks[slot].next
+    let pid = sim.asks[slot].pid
+    if sim.lives[pid].lost == slot {
+        sim.lives[pid].lost = next
+        return
+    }
+    let at = sim.lives[pid].lost
+    while sim.asks[at].next != slot { at = sim.asks[at].next }
+    sim.asks[at].next = next
+}
