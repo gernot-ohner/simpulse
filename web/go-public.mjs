@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Switches the page to the state for a public repository: the "Install" section, the
-// "Install" and "Source" links, and a status that says the release is out.
+// "Install" and "Source" links, the guide links and the release status.
 //
 //   node web/go-public.mjs [DIRECTORY]          puts the parts of web/when-public into the page
 //   node web/go-public.mjs --check [DIRECTORY]  prints "private" or "public"
@@ -12,7 +12,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PARTS = ['links', 'status', 'install'];
+import { releasePage } from './release.mjs';
+
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 const args = process.argv.slice(2);
@@ -21,23 +22,14 @@ const [site = here('./site/')] = args.filter((arg) => arg !== '--check');
 const page = join(site, 'index.html');
 const before = await readFile(page, 'utf8');
 
-let after = before;
-const switched = [];
-for (const name of PARTS) {
-  const part = await readFile(here(`./when-public/${name}.html`), 'utf8');
-  const place = new RegExp(`(<!-- part: ${name} -->\\n)([^]*?)([ ]*<!-- end of part -->)`);
-  const found = place.exec(before);
-  if (!found) throw new Error(`${page} has no place for the part "${name}"`);
-  switched.push(found[2] === part);
-  after = after.replace(place, (_all, start, _old, end) => start + part + end);
-}
+const { after, mixed, missing } = await releasePage(before);
 
 if (check) {
-  if (new Set(switched).size > 1) {
-    console.error(`mixed: run node web/go-public.mjs to finish the switch (${PARTS.filter((_, i) => !switched[i]).join(', ')} missing or out of date)`);
+  if (mixed) {
+    console.error(`mixed: run node web/go-public.mjs to finish the switch (${missing.join(', ')} missing or out of date)`);
     process.exitCode = 1;
   } else {
-    console.log(switched[0] ? 'public' : 'private');
+    console.log(!missing.length ? 'public' : 'private');
   }
 } else if (after === before) {
   console.log('The page is already in its public state.');
