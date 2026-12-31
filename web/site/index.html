@@ -3,331 +3,145 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>simpulse: simulate your machine shop before you change it</title>
-<meta name="description" content="See what one more machine does to your waiting times before you buy it. simpulse is a discrete-event simulation library, 42 times faster than SimPy, with a live lab: set your machines and jobs, and get the answer in your browser.">
+<title>simpulse | Discrete-event simulation in Blood</title>
+<meta name="description" content="simpulse is a discrete-event simulation library written in Blood. Keep SimPy’s event order, run 40× faster, and try the WebAssembly queue lab in your browser.">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#cfd9d1" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#27312d" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%231c2757'/%3E%3Cpath d='M3 13h5v6H3zm7 0h5v6h-5z' fill='%23ffb946'/%3E%3Cpath d='M18 9h11v14H18zm3.500 4.500v5h4v-5z' fill='%23a9b8ff' fill-rule='evenodd'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#f9f9fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131322" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23e93359' stroke-width='6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="lab.css">
 <script>
-// A link may open at the lab, which lab.js decides. Until then the page is not shown, so that
-// the introduction does not flash up; lab.css shows it after a second whatever happens.
-if (location.search) document.documentElement.classList.add('opening');
+// A shared-run link or #lab opens on lab.html, which home.js decides. Until then the page is
+// not shown, so that the home page does not flash up; lab.css shows it after a second whatever happens.
+if (location.search || location.hash === '#lab' || location.hash === '#about-heading') {
+  document.documentElement.classList.add('opening');
+}
 </script>
-<script type="module" src="lab.js"></script>
+<script type="module" src="home.js"></script>
 <noscript><style>.needs-script { display: none !important; }</style></noscript>
 </head>
 <body>
-<p class="mock-note" id="mock-note" hidden><strong>Mock engine.</strong> These numbers come from a JavaScript stand-in, not from simpulse.</p>
+<p class="visually-hidden" id="announce" role="status"></p>
 
-<header class="first">
-  <div class="wrap opening-text">
-    <h1>Run the fourth mill before you buy it.</h1>
-    <div class="bar">
-      <p>simpulse</p>
-      <nav aria-label="On this page">
-        <a class="needs-script" href="#lab">Lab</a>
-        <!-- part: links -->
-        <!-- end of part -->
-      </nav>
-    </div>
-    <p class="what">simpulse is a simulation library for <strong>work that waits for its turn</strong>: jobs for a machine, parts for inspection, machines for an operator. It shows what a change does to your waiting times, 42&nbsp;times faster than SimPy.</p>
-    <p class="go needs-script"><a class="try" href="#lab">Try your own numbers</a></p>
+<header class="first wrap">
+  <h1>Discrete-event simulation, 40×&nbsp;faster than SimPy.</h1>
+  <div class="bar">
+    <p class="brand"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</p>
+    <nav aria-label="Primary">
+      <a href="lab.html">Queue lab</a>
+      <!-- part: links -->
+      <!-- end of part -->
+    </nav>
   </div>
-  <figure class="month">
-    <div class="wrap sheet">
-      <!-- The two pictures are what lane.js draws of PICTURED_MONTH in settings.js, and the
-           dimension lines are as long as the waits; page.test.mjs compares them. -->
-      <div class="views">
-        <div class="view"><p class="with">With 3 mills</p><div class="lane" data-machines="3"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M208.25 9.75h4m-2 -2v4M208.25 29.25h4m-2 -2v4M208.25 48.75h4m-2 -2v4M208.25 68.25h4m-2 -2v4M188.75 9.75h4m-2 -2v4M188.75 29.25h4m-2 -2v4M188.75 48.75h4m-2 -2v4M188.75 68.25h4m-2 -2v4M169.25 9.75h4m-2 -2v4M169.25 29.25h4m-2 -2v4M169.25 48.75h4m-2 -2v4M169.25 68.25h4m-2 -2v4M149.75 9.75h4m-2 -2v4M149.75 29.25h4m-2 -2v4M149.75 48.75h4m-2 -2v4M149.75 68.25h4m-2 -2v4M130.25 9.75h4m-2 -2v4M130.25 29.25h4m-2 -2v4M130.25 48.75h4m-2 -2v4M130.25 68.25h4m-2 -2v4M110.75 9.75h4m-2 -2v4M110.75 29.25h4m-2 -2v4M110.75 48.75h4m-2 -2v4M110.75 68.25h4m-2 -2v4M91.25 9.75h4m-2 -2v4M91.25 29.25h4m-2 -2v4M91.25 48.75h4m-2 -2v4M91.25 68.25h4m-2 -2v4M71.75 9.75h4m-2 -2v4M71.75 29.25h4m-2 -2v4M71.75 48.75h4m-2 -2v4M71.75 68.25h4m-2 -2v4M52.25 9.75h4m-2 -2v4M52.25 29.25h4m-2 -2v4M52.25 48.75h4m-2 -2v4M52.25 68.25h4m-2 -2v4M32.75 9.75h4m-2 -2v4M32.75 29.25h4m-2 -2v4M32.75 48.75h4m-2 -2v4M32.75 68.25h4m-2 -2v4M13.25 9.75h4m-2 -2v4M13.25 29.25h4m-2 -2v4M13.25 48.75h4m-2 -2v4M13.25 68.25h4m-2 -2v4"></path><rect class="job" x="204.25" y="3.75" width="12" height="12"></rect><rect class="job" x="204.25" y="23.25" width="12" height="12"></rect><rect class="job" x="204.25" y="42.75" width="12" height="12"></rect><rect class="job" x="204.25" y="62.25" width="12" height="12"></rect><rect class="job" x="184.75" y="3.75" width="12" height="12"></rect><rect class="job" x="184.75" y="23.25" width="12" height="12"></rect><rect class="job" x="184.75" y="42.75" width="12" height="12"></rect><rect class="job" x="184.75" y="62.25" width="12" height="12"></rect><rect class="job" x="165.25" y="3.75" width="12" height="12"></rect><rect class="job" x="165.25" y="23.25" width="12" height="12"></rect><rect class="job" x="165.25" y="42.75" width="12" height="12"></rect><rect class="job" x="165.25" y="62.25" width="12" height="12"></rect><rect class="job" x="145.75" y="3.75" width="12" height="12"></rect><rect class="job" x="145.75" y="23.25" width="12" height="12"></rect><rect class="job" x="145.75" y="42.75" width="12" height="12"></rect><rect class="job" x="145.75" y="62.25" width="12" height="12"></rect><rect class="job" x="126.25" y="3.75" width="12" height="12"></rect><rect class="machine running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect><rect class="machine running" x="236.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="34.94" width="8.11" height="8.11"></rect><rect class="machine running" x="236.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="60.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
-        <div class="view"><p class="with">With 4 mills</p><div class="lane" data-machines="4"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M182.25 9.75h4m-2 -2v4M182.25 29.25h4m-2 -2v4M182.25 48.75h4m-2 -2v4M182.25 68.25h4m-2 -2v4M162.75 9.75h4m-2 -2v4M162.75 29.25h4m-2 -2v4M162.75 48.75h4m-2 -2v4M162.75 68.25h4m-2 -2v4M143.25 9.75h4m-2 -2v4M143.25 29.25h4m-2 -2v4M143.25 48.75h4m-2 -2v4M143.25 68.25h4m-2 -2v4M123.75 9.75h4m-2 -2v4M123.75 29.25h4m-2 -2v4M123.75 48.75h4m-2 -2v4M123.75 68.25h4m-2 -2v4M104.25 9.75h4m-2 -2v4M104.25 29.25h4m-2 -2v4M104.25 48.75h4m-2 -2v4M104.25 68.25h4m-2 -2v4M84.75 9.75h4m-2 -2v4M84.75 29.25h4m-2 -2v4M84.75 48.75h4m-2 -2v4M84.75 68.25h4m-2 -2v4M65.25 9.75h4m-2 -2v4M65.25 29.25h4m-2 -2v4M65.25 48.75h4m-2 -2v4M65.25 68.25h4m-2 -2v4M45.75 9.75h4m-2 -2v4M45.75 29.25h4m-2 -2v4M45.75 48.75h4m-2 -2v4M45.75 68.25h4m-2 -2v4M26.25 9.75h4m-2 -2v4M26.25 29.25h4m-2 -2v4M26.25 48.75h4m-2 -2v4M26.25 68.25h4m-2 -2v4"></path><rect class="machine running" x="210.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="8.94" width="8.11" height="8.11"></rect><rect class="machine running" x="210.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="34.94" width="8.11" height="8.11"></rect><rect class="machine running" x="210.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="60.94" width="8.11" height="8.11"></rect><rect class="machine running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 0.155" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
-      </div>
-      <figcaption>
-        <p><strong>The fourth mill cuts the average wait by 84%.</strong> One simulated month on three shifts with the same 480 jobs. A small square is a job waiting, a large one a mill, filled while it runs. <span id="month-source">Both are real simpulse runs.</span></p>
-        <dl class="given">
-          <div><dt>Average time between jobs</dt><dd>1 h</dd></div>
-          <div><dt>Average time for one job</dt><dd>2.5 h</dd></div>
-          <div><dt>Random seed</dt><dd>897</dd></div>
-        </dl>
-        <div class="month-control"><span id="month-moment">The longest queue, after 376 h</span><button type="button" id="play-month" hidden>Play the month</button></div>
-      </figcaption>
+  <div class="overview">
+    <p class="what">simpulse is written in Blood. It keeps SimPy’s event order and all seven resource types, with random streams, statistics and parallel experiments built in.</p>
+    <div class="actions">
+      <a class="try" href="lab.html">Run the queue lab</a>
+      <a href="#port">Port a model</a>
     </div>
+    <div class="release">
+      <!-- part: status -->
+      <p>The first release is in preparation.</p>
+      <!-- end of part -->
+    </div>
+  </div>
+  <figure class="replay hero-replay">
+    <div class="replay-head">
+      <p class="replay-title">480 customers, 3 servers vs 4 servers.</p>
+      <p class="replay-sub">Both runs share the same arrivals. Adding a fourth server cuts the average wait by 84%. Small squares are waiting customers; large squares are servers.</p>
+    </div>
+    <!-- Recorded engine output for the two runs. Tested against lane.js. -->
+    <div class="views">
+      <div class="view"><p class="with">With 3 servers</p><div class="lane" data-servers="3"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M208.25 9.75h4m-2 -2v4M208.25 29.25h4m-2 -2v4M208.25 48.75h4m-2 -2v4M208.25 68.25h4m-2 -2v4M188.75 9.75h4m-2 -2v4M188.75 29.25h4m-2 -2v4M188.75 48.75h4m-2 -2v4M188.75 68.25h4m-2 -2v4M169.25 9.75h4m-2 -2v4M169.25 29.25h4m-2 -2v4M169.25 48.75h4m-2 -2v4M169.25 68.25h4m-2 -2v4M149.75 9.75h4m-2 -2v4M149.75 29.25h4m-2 -2v4M149.75 48.75h4m-2 -2v4M149.75 68.25h4m-2 -2v4M130.25 9.75h4m-2 -2v4M130.25 29.25h4m-2 -2v4M130.25 48.75h4m-2 -2v4M130.25 68.25h4m-2 -2v4M110.75 9.75h4m-2 -2v4M110.75 29.25h4m-2 -2v4M110.75 48.75h4m-2 -2v4M110.75 68.25h4m-2 -2v4M91.25 9.75h4m-2 -2v4M91.25 29.25h4m-2 -2v4M91.25 48.75h4m-2 -2v4M91.25 68.25h4m-2 -2v4M71.75 9.75h4m-2 -2v4M71.75 29.25h4m-2 -2v4M71.75 48.75h4m-2 -2v4M71.75 68.25h4m-2 -2v4M52.25 9.75h4m-2 -2v4M52.25 29.25h4m-2 -2v4M52.25 48.75h4m-2 -2v4M52.25 68.25h4m-2 -2v4M32.75 9.75h4m-2 -2v4M32.75 29.25h4m-2 -2v4M32.75 48.75h4m-2 -2v4M32.75 68.25h4m-2 -2v4M13.25 9.75h4m-2 -2v4M13.25 29.25h4m-2 -2v4M13.25 48.75h4m-2 -2v4M13.25 68.25h4m-2 -2v4"></path><rect class="customer" x="204.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="204.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="126.25" y="3.75" width="12" height="12"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="60.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
+      <div class="view"><p class="with">With 4 servers</p><div class="lane" data-servers="4"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M182.25 9.75h4m-2 -2v4M182.25 29.25h4m-2 -2v4M182.25 48.75h4m-2 -2v4M182.25 68.25h4m-2 -2v4M162.75 9.75h4m-2 -2v4M162.75 29.25h4m-2 -2v4M162.75 48.75h4m-2 -2v4M162.75 68.25h4m-2 -2v4M143.25 9.75h4m-2 -2v4M143.25 29.25h4m-2 -2v4M143.25 48.75h4m-2 -2v4M143.25 68.25h4m-2 -2v4M123.75 9.75h4m-2 -2v4M123.75 29.25h4m-2 -2v4M123.75 48.75h4m-2 -2v4M123.75 68.25h4m-2 -2v4M104.25 9.75h4m-2 -2v4M104.25 29.25h4m-2 -2v4M104.25 48.75h4m-2 -2v4M104.25 68.25h4m-2 -2v4M84.75 9.75h4m-2 -2v4M84.75 29.25h4m-2 -2v4M84.75 48.75h4m-2 -2v4M84.75 68.25h4m-2 -2v4M65.25 9.75h4m-2 -2v4M65.25 29.25h4m-2 -2v4M65.25 48.75h4m-2 -2v4M65.25 68.25h4m-2 -2v4M45.75 9.75h4m-2 -2v4M45.75 29.25h4m-2 -2v4M45.75 48.75h4m-2 -2v4M45.75 68.25h4m-2 -2v4M26.25 9.75h4m-2 -2v4M26.25 29.25h4m-2 -2v4M26.25 48.75h4m-2 -2v4M26.25 68.25h4m-2 -2v4"></path><rect class="server running" x="210.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="60.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 0.155" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
+    </div>
+    <figcaption>
+      <dl class="given">
+        <div><dt>Mean arrival gap</dt><dd>1 h</dd></div>
+        <div><dt>Mean service time</dt><dd>2.5 h</dd></div>
+        <div><dt>Seed</dt><dd>897</dd></div>
+      </dl>
+      <div class="replay-control"><span id="replay-moment">Longest queue at 376 h</span><button type="button" id="play-replay" hidden>Play both</button></div>
+      <p id="replay-source">Recorded simpulse runs.</p>
+      <details class="seed-note">
+        <summary>How much does the seed matter?</summary>
+        <p>We ran the three-server queue 2,000 times with different seeds. The average wait fell below 1.5&nbsp;h in the lowest tenth of runs and rose above 5.3&nbsp;h in the highest tenth.</p>
+      </details>
+    </figcaption>
   </figure>
+  <!-- part: install -->
+  <!-- end of part -->
 </header>
 
-<div class="wrap story">
-  <section aria-labelledby="how-heading">
-    <h2 id="how-heading">Find the bottleneck before you spend.</h2>
+<main class="wrap story">
+  <section class="evidence" aria-labelledby="fast-heading">
     <div>
-      <p>Describe your shop in code: how often jobs come in, which machines they need, how long they run. simpulse plays it through one event at a time. A job arrives, joins the queue, takes a free mill, leaves.</p>
-      <p>Then add a mill and run it again. If the queue gets shorter, you know what the mill is worth. If it does not, the bottleneck is somewhere else, and you found out without buying a machine.</p>
-    </div>
-  </section>
-
-  <section aria-labelledby="range-heading">
-    <h2 id="range-heading">Get a range, not one lucky number.</h2>
-    <div>
-      <p>No two months are alike. We ran the month above 2,000 times with other random numbers and three mills. In the luckiest tenth of the months the average wait was less than 1.5&nbsp;h, in the unluckiest tenth more than 5.3&nbsp;h. Now you can plan for both.</p>
-      <p>One call runs your model many times across your processor cores and puts a confidence interval around every result. The results are the same to the last bit, however many cores you use. Run two versions of a shop on the same random numbers, and the comparison is fair.</p>
-      <ul class="facts code"><li>experiment.run_parallel(workers)</li><li>results.estimate(name)</li><li>compare_paired(a, b, level)</li></ul>
-    </div>
-  </section>
-
-  <section class="fast" aria-labelledby="fast-heading">
-    <h2 id="fast-heading">42 times faster than SimPy.</h2>
-    <div>
-      <p>The same one million jobs, run in both:</p>
+      <h2 id="fast-heading">A million customers in 0.13&nbsp;s.</h2>
+      <p>Both libraries ran the same single-server queue and gave identical results. The simpulse event loop was over 40×&nbsp;faster.</p>
       <dl class="race">
         <div><dt>simpulse</dt><dd>0.13&nbsp;s</dd></div>
         <div><dt>SimPy</dt><dd>5.5&nbsp;s</dd></div>
       </dl>
-      <p>Try every idea you have, not just the two you have time for.</p>
     </div>
-  </section>
-
-  <section aria-labelledby="right-heading">
-    <h2 id="right-heading">And it agrees with SimPy, event for event.</h2>
     <div>
-      <p>simpulse has what you know from SimPy, the Python simulation library: all seven of its resource types, interrupts and conditions. We ran the same random models in both and compared every event. Not one differed.</p>
-      <ul class="facts"><li>5,000 random models, 0 differences</li><li>Designed from 124 recorded SimPy programs</li></ul>
+      <h2>Same events, same order.</h2>
+      <p>We ran 5,000 random models in simpulse and SimPy 4.1.2 and compared the logs event by event. The logs showed <strong>0 differences</strong>.</p>
+      <p>124 recorded SimPy programs pin down edge cases like tie-breaking at equal timestamps. All seven SimPy tutorial ports print the exact same output as their Python originals.</p>
     </div>
   </section>
 
-  <section class="parts" aria-labelledby="parts-heading">
-    <h2 id="parts-heading">Build your shop from these parts.</h2>
-    <dl>
-      <div><dt>Processes</dt><dd>A job, a machine, an operator: anything that acts and waits, as many at once as you need.</dd><dd class="literal">sim.hold(pid, delay)</dd></div>
-      <div><dt>Resources</dt><dd>A number of equal units, such as three mills. A job that finds none free waits its turn.</dd><dd class="literal">sim.add_resource(capacity)</dd></div>
-      <div><dt>Resources with priorities</dt><dd>The rush job goes first. A preemptive resource also takes a machine back from a less urgent job.</dd><dd class="literal">sim.add_priority_resource(capacity)</dd></div>
-      <div><dt>Interrupts</dt><dd>One process breaks into the wait of another, as when a spindle fails in the middle of a job.</dd><dd class="literal">sim.interrupt(target, cause)</dd></div>
-      <div><dt>Stores</dt><dd>Single items, such as pallets or fixtures. Two variants choose the item by a filter or by its order.</dd><dd class="literal">sim.add_store(capacity)</dd></div>
-      <div><dt>Containers</dt><dd>An amount, such as coolant in a tank. Filling waits for room, and drawing waits until there is enough.</dd><dd class="literal">sim.add_container(capacity, level)</dd></div>
-      <div><dt>Distributions</dt><dd>Times that vary as yours do: triangular, lognormal and more, or drawn from a sample of your own records.</dd><dd class="literal">Dist.empirical(sample)</dd></div>
-      <div><dt>Random streams</dt><dd>Arrivals, run times and failures each get random numbers of their own, which a seed repeats.</dd><dd class="literal">RngStream.nth(seed, n)</dd></div>
-      <div><dt>Measurements</dt><dd>What you note during a run, such as each wait or the work in process, averaged at the end.</dd><dd class="literal">sim.observe(key, value)</dd></div>
-    </dl>
-  </section>
-
-  <section aria-labelledby="size-heading">
-    <h2 id="size-heading">The real library runs in this page.</h2>
+  <section id="port" tabindex="-1" aria-labelledby="port-heading">
     <div>
-      <p>The lab below runs simpulse itself on your device, from a file of 97&nbsp;KB. It checks every single waiting time against an exact calculation and shows you the result.</p>
+      <h2 id="port-heading">From SimPy to simpulse</h2>
+      <p>Turn each <code>yield</code> in your Python generator into a state in a Blood enum, carrying the local variables needed after that wait.</p>
+      <p>When an event fires, <code>step</code> receives the state and a <code>Wake</code>, schedules the next wait, and returns the next state. For a resource request, collect the granted <code>Unit</code> in that step.</p>
+      <p><strong>Compile-time resource safety comes built in.</strong> A granted <code>Unit</code> is a linear value, so Blood checks that every resource is released. Run models to completion or to a chosen time, and inspect model errors cleanly through <code>Model.finish</code>.</p>
     </div>
+    <table class="mapping">
+      <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
+      <tbody>
+        <tr><td><code>env.now</code></td><td><code>sim.now()</code></td></tr>
+        <tr><td><code>yield env.timeout(d)</code></td><td><code>sim.hold(pid, d)</code></td></tr>
+        <tr><td><code>req = r.request()</code></td><td><code>sim.request(r, pid)</code></td></tr>
+        <tr><td><code>r.release(req)</code></td><td><code>sim.release(move unit)</code></td></tr>
+        <tr><td><code>proc.interrupt(cause)</code></td><td><code>sim.interrupt(target, 1.0)</code></td></tr>
+        <tr><td><code>len(r.queue)</code></td><td><code>sim.queue_len(r)</code></td></tr>
+        <tr><td><code>return 7</code></td><td><code>sim.end(pid, 7.0)</code></td></tr>
+        <tr><td><code>env.run(until=20)</code></td><td><code>m.run_until(20.0)</code></td></tr>
+        <tr><td><code>env.run()</code></td><td><code>m.run()</code></td></tr>
+      </tbody>
+    </table>
   </section>
 
-  <!-- part: install -->
-  <!-- end of part -->
-
-  <section class="last needs-script" aria-labelledby="last-heading">
-    <h2 id="last-heading">Now change the shop yourself.</h2>
-    <p><a class="try" href="#lab">Try your own numbers</a></p>
+  <section id="docs" tabindex="-1" aria-labelledby="docs-heading">
+    <div>
+      <h2 id="docs-heading">Documentation</h2>
+      <p>Build models with all seven of SimPy’s resource types, interrupts and conditions. Run replications in parallel and get confidence intervals for each measure.</p>
+      <!-- part: guides -->
+      <p>The full SimPy-to-simpulse table, porting guide and examples will be available with the first release.</p>
+      <!-- end of part -->
+      <p>Once you’ve added simpulse, list every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
+      <p><a href="lab.html">Open the live queue lab</a></p>
+    </div>
+    <div class="notes">
+      <details>
+        <summary>Resources, interrupts and conditions</summary>
+        <p>Use <code>Resource</code>, <code>PriorityResource</code> or <code>PreemptiveResource</code> for limited capacity, <code>Container</code> for quantities, and <code>Store</code>, <code>FilterStore</code> or <code>PriorityStore</code> for individual items.</p>
+        <p>Processes can interrupt each other, combine waits with <code>any_of</code> or <code>all_of</code>, and end waits early with <code>sim.cancel</code> or <code>sim.leave</code>.</p>
+      </details>
+      <details>
+        <summary>Random streams and statistics</summary>
+        <p>Give arrivals and service times separate random-number streams, with a dedicated substream per replication. Choose from eleven distributions and record observations for counts, sample means or time-weighted means.</p>
+      </details>
+      <details>
+        <summary>Experiments and confidence intervals</summary>
+        <p>The experiment runner repeats your model across worker tasks and computes a confidence interval for each measure. Results are identical bit for bit across worker counts.</p>
+        <p>To cross-check a ported model against SimPy event for event, feed both runs the same recorded random draws and compare their traces.</p>
+      </details>
+    </div>
   </section>
-</div>
-
-<section class="band" id="lab" aria-labelledby="lab-heading" tabindex="-1">
-  <div class="wrap">
-    <div class="intro">
-      <h2 id="lab-heading">Live queue lab</h2>
-      <p>How long will your jobs wait for a machine? Set your machines, how often jobs arrive and how long one runs. simpulse simulates every job in your browser, and the answer follows as you move the sliders.</p>
-      <button type="button" class="copy needs-script" id="copy-link">Copy link</button>
-    </div>
-    <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
-    <div class="needs-script">
-      <p class="link-fallback" id="link-fallback" hidden><label for="link-text">Your browser did not allow copying. Copy this link:</label> <input type="text" id="link-text" readonly></p>
-      <p class="link-note" id="link-note" hidden></p>
-      <fieldset class="scenarios" id="presets">
-        <legend class="visually-hidden">Start from a scenario</legend>
-      </fieldset>
-      <p class="scenario-about" id="scenario-about"></p>
-    </div>
-  </div>
-</section>
-
-<section class="board needs-script" id="board" aria-label="Key results">
-  <div class="wrap">
-    <dl>
-      <div class="lead"><dt>Average wait for a machine</dt><dd id="mean-wait">–</dd><dd class="change" id="mean-wait-change"></dd></div>
-      <div><dt>Jobs that had to wait</dt><dd id="waited">–</dd><dd class="change" id="waited-change"></dd></div>
-      <div><dt>Time machines were running</dt><dd id="utilisation">–</dd><dd class="change" id="utilisation-change"></dd></div>
-    </dl>
-    <div class="board-foot">
-      <p class="checked" id="checked"></p>
-      <p class="compared" id="compared"></p>
-    </div>
-  </div>
-  <div class="progress" id="progress" aria-hidden="true"></div>
-</section>
-
-<main class="wrap lab needs-script">
-  <form class="controls" id="controls" aria-label="Queue settings" autocomplete="off" novalidate>
-    <div class="field inline">
-      <label for="servers">Machines</label>
-      <div class="stepper">
-        <button type="button" data-step="-1" aria-label="One machine fewer">−</button>
-        <input type="number" id="servers" step="1" inputmode="numeric" aria-describedby="servers-error">
-        <button type="button" data-step="1" aria-label="One machine more">+</button>
-      </div>
-      <p class="field-error" id="servers-error" hidden></p>
-    </div>
-
-    <div class="field" role="group" aria-labelledby="arrivals-label">
-      <p class="name" id="arrivals-label">Jobs arrive</p>
-      <div class="entries">
-        <label><input type="number" id="arrivalRate" step="any" inputmode="decimal" aria-describedby="arrivals-error"> <span id="arrivalRate-unit"></span></label>
-        <label><span>or every</span> <input type="number" id="arrivalEvery" step="any" inputmode="decimal" aria-describedby="arrivals-error"> <span id="arrivalEvery-unit"></span></label>
-      </div>
-      <input type="range" id="arrivals-range" min="0" step="1" aria-label="How often jobs arrive">
-      <p class="field-error" id="arrivals-error" hidden></p>
-    </div>
-
-    <div class="field" role="group" aria-labelledby="service-label">
-      <p class="name" id="service-label">Running one job takes</p>
-      <div class="entries">
-        <label><input type="number" id="serviceEvery" step="any" inputmode="decimal" aria-describedby="service-error"> <span id="serviceEvery-unit"></span></label>
-        <label><span>or</span> <input type="number" id="serviceRate" step="any" inputmode="decimal" aria-describedby="service-error"> <span id="serviceRate-unit"></span></label>
-      </div>
-      <input type="range" id="service-range" min="0" step="1" aria-label="How long running one job takes">
-      <p class="field-error" id="service-error" hidden></p>
-    </div>
-
-    <div class="load">
-      <p class="load-line"><span class="name">Load</span> <span id="load"></span></p>
-      <div class="load-track" aria-hidden="true"><div id="load-bar"></div></div>
-      <p class="hint" id="load-about"></p>
-      <div class="overload" id="overload" hidden>
-        <p id="overload-text"></p>
-        <button type="button" id="overload-fix">Use more machines</button>
-      </div>
-    </div>
-
-    <fieldset class="field">
-      <legend class="name">Jobs to simulate</legend>
-      <div class="sizes">
-        <label><input type="radio" name="customers" value="1000"><span>1,000</span></label>
-        <label><input type="radio" name="customers" value="10000"><span>10,000</span></label>
-        <label><input type="radio" name="customers" value="100000"><span>100,000</span></label>
-        <label><input type="radio" name="customers" value="1000000"><span>1 million</span></label>
-      </div>
-    </fieldset>
-
-    <div class="field inline">
-      <label for="unit">Time unit</label>
-      <select id="unit">
-        <option value="s">seconds</option>
-        <option value="min">minutes</option>
-        <option value="h">hours</option>
-      </select>
-    </div>
-
-    <div class="field inline">
-      <label for="seed">Random seed</label>
-      <div class="seed">
-        <input type="number" id="seed" step="1" inputmode="numeric" aria-describedby="seed-hint seed-error">
-        <button type="button" id="new-seed">New seed</button>
-      </div>
-      <p class="hint" id="seed-hint">Arrivals and run times are random; the same seed repeats them.</p>
-      <p class="field-error" id="seed-error" hidden></p>
-    </div>
-  </form>
-
-  <div class="output">
-    <p class="run-error" id="run-error" role="alert" hidden></p>
-    <p class="visually-hidden" id="announce" role="status"></p>
-
-    <div class="results" id="results" aria-busy="true">
-      <section class="answer" aria-labelledby="sentence">
-        <h2 id="sentence">Running the first simulation…</h2>
-        <div class="comparison">
-          <p id="difference"></p>
-          <div class="comparison-actions">
-            <button type="button" id="pin" disabled>Pin this run</button>
-            <button type="button" id="clear-baseline" hidden>Clear comparison</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="proof" aria-labelledby="verdict">
-        <h2 class="verdict" id="verdict"></h2>
-        <p class="speed" id="speed"></p>
-        <details>
-          <summary>How are the waiting times checked?</summary>
-          <p>The simulation plays the queue through step by step: a job arrives, joins the queue, takes the next free machine, leaves. The exact calculation, called the Kiefer-Wolfowitz recursion, gets every job’s wait a different way, only from the times between arrivals and the run times. The page does both for the same jobs and compares each pair of waits, which must be exactly equal.</p>
-          <p>A step is one event in the simulation, such as an arrival or the end of a job. simpulse calls it a wake.</p>
-        </details>
-      </section>
-
-      <section class="staffing" aria-labelledby="staffing-heading">
-        <h2 id="staffing-heading">How many machines do you need?</h2>
-        <p class="about-figure" id="staffing-about"></p>
-        <table id="staffing">
-          <thead>
-            <tr><th scope="col">Machines</th><th scope="col">Average wait<span>in theory</span></th><th scope="col">Jobs that wait<span>in theory</span></th><th scope="col">Average wait<span>in this run</span></th></tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-        <details>
-          <summary>What does “in theory” mean?</summary>
-          <p>These are the values that an endless run would settle at. An exact formula gives them, called Erlang C. Your run starts with an empty shop and stops after the last job, so its values come out a little different. The more jobs you simulate, the closer they usually get.</p>
-        </details>
-      </section>
-
-      <figure class="chart" id="in-system-figure">
-        <figcaption><h2>The queue during the run</h2><p class="about-figure">A small square is a job waiting, a large one a machine. A machine is filled while it runs.</p></figcaption>
-        <div id="lane" class="lane"></div>
-        <p class="moment-caption" id="moment-caption">Running the first simulation…</p>
-        <div class="scrub">
-          <button type="button" id="play" disabled>Play the run</button>
-          <input type="range" id="moment" min="0" max="239" step="1" value="0" aria-label="Moment of the run" disabled>
-          <span class="moment-time" id="moment-time"></span>
-        </div>
-        <ul class="legend"><li><span class="swatch waiting"></span>Waiting</li><li><span class="swatch serving"></span>Running</li><li><span class="swatch moment-key"></span>The moment shown in the picture</li></ul>
-        <div class="plot" id="in-system"></div>
-        <p class="about-figure" id="in-system-summary"></p>
-        <details><summary>Show as a table</summary><div class="table"></div></details>
-      </figure>
-
-      <div class="pair">
-        <figure class="chart" id="waits-figure">
-          <figcaption><h2>How long jobs waited</h2><p class="about-figure" id="waits-summary"></p></figcaption>
-          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="waits-earlier"></span></li></ul>
-          <div class="plot" id="waits"></div>
-          <details><summary>Show as a table</summary><div class="table"></div></details>
-        </figure>
-        <figure class="chart" id="running-mean-figure">
-          <figcaption><h2>The average wait as jobs add up</h2><p class="about-figure" id="running-mean-summary"></p></figcaption>
-          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="running-mean-earlier"></span></li></ul>
-          <div class="plot" id="running-mean"></div>
-          <details><summary>Show as a table</summary><div class="table"></div></details>
-        </figure>
-      </div>
-
-      <section class="numbers" aria-labelledby="numbers-heading">
-        <h2 id="numbers-heading">This run compared with theory</h2>
-        <p class="about-figure" id="numbers-about"></p>
-        <table id="numbers-table">
-          <thead><tr><td></td><th scope="col">This run</th><th scope="col">In theory</th><th scope="col" id="numbers-earlier"></th></tr></thead>
-          <tbody id="numbers"></tbody>
-        </table>
-      </section>
-    </div>
-  </div>
 </main>
 
-<section class="wrap about" aria-labelledby="about-heading">
-  <h2 id="about-heading">What you are looking at</h2>
-  <div class="about-text">
-    <p>This is a discrete-event simulation. It plays your queue through from one event to the next, such as an arrival or the end of a job, and notes how long each job waited. Try a change here, such as one more machine, before you try it on the shop floor.</p>
-    <p>The lab simulates one queue, first come, first served, in front of machines that are all alike, so any job can go on any machine. The times between arrivals and the run times are random and exponentially distributed: many are short and a few are very long. A run time stands for all the time a job holds its machine, setup included.</p>
-    <p>Queueing theory calls this an M/M/c queue and has exact results for it: the Erlang C formula for its long-run averages, and the Kiefer-Wolfowitz recursion for each job’s wait. That is how the lab checks itself, job by job.</p>
-    <p>With the library you model your whole shop: several kinds of machines, priorities, breakdowns, and experiments that give every result with its confidence interval. Models are written in Blood, a new programming language, as simpulse is. For this page simpulse is compiled to WebAssembly, a format that browsers run, in a file of 97&nbsp;KB.</p>
-    <p>simpulse agrees with SimPy event for event on 5,000 random models, and it is 42 times faster: one million jobs take it 0.13&nbsp;s, and SimPy 5.5&nbsp;s.</p>
-    <!-- part: status -->
-    <p>The first release is in preparation. The lab is open now.</p>
-    <!-- end of part -->
-  </div>
-</section>
-
-<footer class="wrap">simpulse, a discrete-event simulation library in Blood</footer>
+<footer class="wrap">simpulse <a href="lab.html">Queue lab</a></footer>
 </body>
 </html>
