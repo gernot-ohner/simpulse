@@ -222,12 +222,10 @@ priv fn nested(all: bool) -> str {
     log_of(move m)
 }
 
-@skip("1: UncollectedGrant, although the process waits for the inner condition, which has fired")
 test "01 a unit stays with an inner condition that fired before the outer one was processed" {
     assert nested(true) == " 1:0.0@1.0 2:1.0@1.0"
 }
 
-@skip("1: the grant wakes the process by itself, before the inner condition does")
 test "02 a grant in an inner condition that has fired does not wake the process by itself" {
     assert nested(false) == " 1:0.0@1.0 2:1.0@1.0"
 }
@@ -251,7 +249,6 @@ test "04 an interrupted process can pause before it goes back to a condition tha
     assert log_of(move m) == " 4:1.0@5.0"
 }
 
-@skip("1: the item is dropped, and nobody is told")
 test "05 an item stays with an inner condition that fired before the outer one was processed" {
     let m = simpulse.Model.new<Actor>()
     m.sim.add_signal()

@@ -239,7 +239,7 @@ Not every event has to exist in a reimplementation. One that, when it is process
 
 5.10. The value of a nested condition is flat. It lists the processed leaves in the order in which they were written, never an inner condition, and includes leaves of inner conditions that were not met. Source: events.py:559-567. Case: `05_condition_nested_value`.
 
-5.11. When an outer condition is processed, all inner conditions are detached from their operands. An inner condition that has not fired by then never fires, and a process that waits for it directly waits for ever. Source: events.py:571, 585-589. Case: `05_condition_shared_inner_dies`.
+5.11. When an outer condition is processed, all inner conditions are detached from their operands. An inner condition that has not fired by then never fires, and a process that waits for it directly waits for ever. Source: events.py:571, 585-589. Cases: `05_condition_shared_inner_dies`, `05_condition_fired_inner_survives`.
 
 5.12. The first operand that fails makes the condition fail, AllOf too, without waiting for the others. That operand is defused; the waiter gets its exception one event later. Source: events.py:599-602. Case: `05_condition_operand_fails`.
 
