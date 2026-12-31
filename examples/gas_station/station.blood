@@ -69,6 +69,7 @@ impl simpulse.Process for Actor {
             .Refueling { car, litres, pump } => {
                 sim.observe(LINES * car + REFUELED, litres)
                 sim.release(move pump)
+                sim.end(pid, 0.0)
                 Actor.Gone
             }
             .Control { station } => {
@@ -115,6 +116,10 @@ impl simpulse.Process for Actor {
             .Gone => {}
         }
     }
+
+    // A process ends only in the step that makes it `Gone`, and `close` does nothing with that. So the
+    // kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 /// Runs the model on the draws of a SimPy run and returns what SimPy printed.

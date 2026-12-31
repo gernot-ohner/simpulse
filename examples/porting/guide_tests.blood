@@ -26,6 +26,7 @@ impl simpulse.Process for Customer {
             },
             .Served { unit } => {
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Customer.Gone
             }
             .Gone => Customer.Gone
@@ -54,4 +55,5 @@ test "the example of the porting guide prints what the guide says" {
         out.push("customer ${o.key} served at ${o.value}\n")
     }
     assert out == "customer 0 served at 0.0\ncustomer 1 served at 3.0\n"
+    assert report.tally(1, 0.0).mean() == .Some(3.0)
 }

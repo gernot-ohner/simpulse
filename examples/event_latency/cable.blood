@@ -44,6 +44,10 @@ impl simpulse.Process for Actor {
     }
 
     fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {}
+
+    // A process ends only in the step that makes it `Gone`, and `close` does nothing with that. So the
+    // kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 /// Runs the model and returns what SimPy prints.
