@@ -378,7 +378,7 @@ test('every number in the introduction is checked against the example, the bench
   const hero = textOf('<section class="first wrap"', '</section>');
   const combined = hero + ' ' + story;
   const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /40× faster/,
-    /0 differences/, /[2345] servers/, /3\.34 h/, /31\.0 min/, /376 h/];
+    /0 differences/, /[234] servers/, /57\.6 h/, /3\.34 h/, /31\.0 min/, /376 h/];
   for (const fact of facts) assert.match(combined, fact);
   // Every row of the migration table is independently checked against compiled code below.
   const prose = story.replace(textOf('<table class="mapping"', '</table>'), '');
@@ -516,23 +516,25 @@ test('the replay in the picture is a run of the engine, and close to the long ru
   for (const [key, value] of Object.entries(queue)) assert.equal(replay[key], value, `the default queue: ${key}`);
   const picture = textOf('<figure class="replay', '</figure>');
   const shown = [...picture.matchAll(/(\d+) servers\s+average wait\s+([\d.]+ (?:min|h))/g)];
-  assert.deepEqual(shown.map(([, count]) => Number(count)), [3, 4]);
+  assert.deepEqual(shown.map(([, count]) => Number(count)), [2, 3, 4]);
   const waits = shown.map(([, count, wait]) => {
     const model = { ...replay, servers: Number(count) };
     const result = real.run(model);
     assert.equal(result.oracleMismatches, 0);
     assert.equal(wait, formatDuration(result.meanWait, replay.unit), `${count} servers`);
-    const { meanWait } = erlangC(model);
-    near(result.meanWait, meanWait, 0.05 * meanWait);
-    // The run lasts close to 480 mean interarrival times.
-    near(result.endTime, 480, 0.02 * 480);
+    if (Number(count) >= 3) {
+      const { meanWait } = erlangC(model);
+      near(result.meanWait, meanWait, 0.05 * meanWait);
+      near(result.endTime, 480, 0.02 * 480);
+    }
     return result.meanWait;
   });
   // The dimension lines are to one scale: the longer wait has the whole width.
   const lengths = [...html.matchAll(/class="dimension" style="--share: ([\d.]+)"/g)].map(([, share]) => Number(share));
   assert.deepEqual(lengths, waits.map((wait) => Number((wait / Math.max(...waits)).toFixed(3))));
-  // Hero stays clean: no seed number or arrival/service parameter table in the hero card.
+  // Hero stays clean: no seed number or picker choices in the hero card.
   assert.doesNotMatch(picture, /\bseed\b/i);
+  assert.doesNotMatch(html, /data-compare=/);
 });
 
 test('every migration example is a call in the compiled SimPy table', async () => {
@@ -1817,26 +1819,37 @@ browserTest('the home page navigates to the lab and back, and its expandable not
   });
 });
 
-browserTest('the hero replay runs live in WebAssembly when switching server counts', () =>
-  withPage('/', { still: true }, async (page) => {
-    await page.until(`document.querySelector('.replay').dataset.source === 'browser'`);
+browserTest('the hero replay runs 2, 3 and 4 servers live in WebAssembly and loops visually', () =>
+  withPage('/', { before: RECORD_RUNS }, async (page) => {
+    await page.until(`document.querySelectorAll('.replay .lane svg').length === 3`);
+    await seeReplay(page);
+    await page.until(REPLAY_READY);
+    assert.deepEqual((await page.evaluate('runs')).toSorted(), [2, 3, 4], 'one run for each lane');
     assert.match(await page.text('replay-status'), /^Simulated in [\d.,]+ ms$/);
-    const initialRight = await page.evaluate(`document.querySelectorAll('.replay .wait b')[1].textContent`);
-    assert.equal(initialRight, '31.0\u00a0min');
-    // Switch to 5 servers: average wait drops sharply.
-    await click(page, '[data-compare="5"]');
-    await page.until(`document.getElementById('compare-label').textContent === '5 servers' && document.querySelectorAll('.replay .wait b')[1].textContent !== '31.0\\u00a0min'`);
-    const fiveWait = await page.evaluate(`document.querySelectorAll('.replay .wait b')[1].textContent`);
-    assert.match(fiveWait, /min|s/);
-    // Switch to 2 servers (overloaded): average wait jumps into hours.
-    await click(page, '[data-compare="2"]');
-    await page.until(`document.getElementById('compare-label').textContent === '2 servers' && document.querySelectorAll('.replay .wait b')[1].textContent.endsWith('h')`);
-    const twoWait = await page.evaluate(`document.querySelectorAll('.replay .wait b')[1].textContent`);
-    assert.ok(parseFloat(twoWait) > 10, `expected overloaded 2-server wait > 10 h, got ${twoWait}`);
-    // Switching back to 4 servers gives the exact same wait every time.
-    await click(page, '[data-compare="4"]');
-    await page.until(`document.getElementById('compare-label').textContent === '4 servers' && document.querySelectorAll('.replay .wait b')[1].textContent === '31.0\\u00a0min'`);
-    assert.equal(await page.evaluate(`document.getElementById('rerun-replay')`), null);
+    assert.equal(await page.text('play-replay'), 'Pause');
+    const seen = await page.evaluate(`(async () => {
+      const seen = new Set();
+      for (let i = 0; i < 30; i++) { seen.add(${REPLAY_PICTURE}); await new Promise((resolve) => setTimeout(resolve, 50)); }
+      return seen.size;
+    })()`);
+    assert.ok(seen > 4, `${seen} pictures`);
+    await click(page, '#play-replay');
+    const paused = await page.evaluate(REPLAY_PICTURE);
+    await sleep(250);
+    assert.equal(await page.evaluate(REPLAY_PICTURE), paused, 'Pause pauses');
+    assert.equal(await page.text('play-replay'), 'Play');
+    await click(page, '#play-replay');
+    // Out of sight, nothing moves; back in sight, it goes on.
+    await page.evaluate(`scrollTo(0, document.documentElement.scrollHeight)`);
+    await sleep(200);
+    const away = await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`);
+    await sleep(400);
+    assert.equal(await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`), away, 'moves out of sight');
+    await seeReplay(page);
+    await sleep(300);
+    assert.notEqual(await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`), away, 'resumes in sight');
+    assert.equal(await page.evaluate('location.href'), `${site}/`);
+    assert.deepEqual(page.requests.filter((url) => !url.startsWith(site) && !url.startsWith('data:')), []);
     assert.deepEqual(page.problems, []);
   }));
 
@@ -1936,45 +1949,12 @@ browserTest('the hero CTA leads straight to the live queue lab', () =>
     assert.deepEqual(page.problems, []);
   }));
 
-browserTest('the picture of the introduction plays a real run, then rests; it adds nothing to the address', () =>
-  withPage('/', { before: RECORD_RUNS }, async (page) => {
-    const recorded = await page.until(`document.querySelectorAll('.replay .lane svg').length === 2`).then(() => page.evaluate(`document.getElementById('replay-moment').textContent`));
-    await seeReplay(page);
-    await page.until(REPLAY_READY);
-    assert.deepEqual((await page.evaluate('runs')).toSorted(), [3, 4], 'one run for each line');
-    assert.equal(await page.text('play-replay'), 'Pause');
-    const seen = await page.evaluate(`(async () => {
-      const seen = new Set();
-      for (let i = 0; i < 30; i++) { seen.add(${REPLAY_PICTURE}); await new Promise((resolve) => setTimeout(resolve, 50)); }
-      return seen.size;
-    })()`);
-    assert.ok(seen > 4, `${seen} pictures`);
-    await click(page, '#play-replay');
-    const paused = await page.evaluate(REPLAY_PICTURE);
-    await sleep(250);
-    assert.equal(await page.evaluate(REPLAY_PICTURE), paused, 'Pause pauses');
-    assert.equal(await page.text('play-replay'), 'Play');
-    await click(page, '#play-replay');
-    // Out of sight, nothing moves; back in sight, it goes on.
-    await page.evaluate(`scrollTo(0, document.documentElement.scrollHeight)`);
-    await sleep(200);
-    const away = await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`);
-    await sleep(400);
-    assert.equal(await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`), away, 'moves out of sight');
-    await seeReplay(page);
-    await page.until(`document.getElementById('play-replay').textContent === 'Play'`, 'the end of the replay', 40_000);
-    assert.equal(await page.text('replay-moment'), recorded, 'it rests at the longest queue');
-    assert.equal(await page.evaluate('location.href'), `${site}/`);
-    assert.deepEqual(page.requests.filter((url) => !url.startsWith(site) && !url.startsWith('data:')), []);
-    assert.deepEqual(page.problems, []);
-  }));
-
 browserTest('the still picture in the file is the one the engine gives; without the engine it stays', async () => {
   let still;
   await withPage('/', { scripts: false }, async (page) => {
-    await page.until(`document.querySelectorAll('.replay .lane svg').length === 2`);
+    await page.until(`document.querySelectorAll('.replay .lane svg').length === 3`);
     still = await page.evaluate(`[${REPLAY_PICTURE}, document.getElementById('replay-moment').textContent]`);
-    assert.equal(await page.evaluate(`document.querySelectorAll('.replay .customer').length`), 17);
+    assert.equal(await page.evaluate(`document.querySelectorAll('.replay .customer').length`), 49);
   });
   await withPage('/', { still: true }, async (page) => {
     await page.until(HOME_READY);
@@ -2039,7 +2019,7 @@ browserTest('there is one h1 and no heading level is skipped on both pages', asy
       const links = state === 'public' ? ['GitHub'] : [];
       const install = state === 'public' ? ['copy-command'] : [];
       const guides = state === 'public' ? ['SimPy-to-simpulse table', 'Porting guide', 'Concepts', 'Experiments', 'Examples', 'Differential tests'] : [];
-      const expected = ['brand', 'Overview', 'Queue lab', ...links, 'try', '#port', '2', '4', '5', 'play-replay', ...install,
+      const expected = ['brand', 'Overview', 'Queue lab', ...links, 'try', '#port', 'play-replay', ...install,
         ...guides, 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
         'Queue lab'];
       await page.evaluate('scrollTo(0,0)');

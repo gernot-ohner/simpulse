@@ -1,4 +1,4 @@
-// The home page: forwards shared-run links to lab.html, runs the interactive replay demo, and copies the install command.
+// The home page: forwards shared-run links to lab.html, runs the 2/3/4-server live replay, and copies the install command.
 import { indexOfMaximum } from './charts.js';
 import { formatMilliseconds } from './format.js';
 import { drawLane } from './lane.js';
@@ -7,8 +7,8 @@ import { formatDuration } from './words.js';
 
 const PLAY_FRAME_MS = 60;
 const CONFIRM_MS = 2500;
-const REPLAY_WIDTH = 260; // the picture is drawn this wide and scaled to its place
-const IN_SIGHT = 0.2; // the share of it that has to be on screen for it to move
+const REPLAY_WIDTH = 200; // each lane is drawn this wide and scaled to its column
+const IN_SIGHT = 0.2; // the share of the card that has to be on screen for it to animate
 const stillness = matchMedia('(prefers-reduced-motion: reduce)');
 const byId = (id) => document.getElementById(id);
 const setText = (id, text) => { byId(id).textContent = text; };
@@ -38,8 +38,8 @@ function connectCommand() {
   });
 }
 
-/** Runs the replay in the picture on the engine, once for each number of servers, in a worker of its own. */
-function runReplay(counts, seed) {
+/** Runs the 2, 3, and 4 server models on the WebAssembly engine in a dedicated worker. */
+function runReplay(counts) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     const results = [];
@@ -58,33 +58,31 @@ function runReplay(counts, seed) {
     });
     counts.forEach((servers, id) => {
       const { unit: _unit, ...model } = REPLAY_MODEL;
-      worker.postMessage({ id, model: { ...model, servers, seed } });
+      worker.postMessage({ id, model: { ...model, servers } });
     });
   });
 }
 
 /**
- * The file has a still picture of the initial 3 vs 4 run, recorded from the engine, and it stays
- * when the engine or motion is not to be had. Once loaded, visitors can switch the right-hand
- * server count (2, 4, or 5) to see simpulse compute live in WebAssembly.
+ * The file has a still picture of the 2, 3 and 4 server runs at 376 h, recorded from the engine,
+ * and it stays when the engine or motion is not to be had. Otherwise all three runs execute live
+ * in WebAssembly and loop visually side by side whenever in view.
  */
 function connectReplay() {
   const card = document.querySelector('.replay');
-  const views = [...card.querySelectorAll('.view')];
-  const hosts = views.map((view) => view.querySelector('.lane'));
+  const hosts = [...card.querySelectorAll('.lane')];
   const playButton = byId('play-replay');
-  const pickerButtons = [...card.querySelectorAll('[data-compare]')];
-  let compareServers = Number(hosts[1].dataset.servers);
-  const seed = REPLAY_MODEL.seed;
   let results = null;
   let onScreen = false;
   let playing = false;
-  let hour = 0; // of the simulated replay
+  let hour = 0; // simulated clock across all three lanes
   let shownAt = 0; // when the last frame was drawn
   let frame = null;
-  let generation = 0;
 
-  const step = () => results[0].endTime / (results[0].inSystem.length - 1);
+  // Use the 3-server horizon (478 h, when the 480th customer finishes arriving) so all three
+  // lanes stay active throughout the loop.
+  const horizon = () => results[1].endTime;
+  const step = () => horizon() / (results[1].inSystem.length - 1);
   const show = (text) => {
     hosts.forEach((host, i) => {
       const { inSystem, endTime } = results[i];
@@ -95,35 +93,18 @@ function connectReplay() {
     setText('replay-moment', `${text} ${formatDuration(hour, REPLAY_MODEL.unit, REPLAY_MODEL.unit)}`);
   };
   const showLongest = () => {
-    const peakIndex = indexOfMaximum(results[0].inSystem);
-    hour = peakIndex * step();
+    hour = indexOfMaximum(results[1].inSystem) * step();
     show('Longest queue at');
   };
-  const showSummary = () => {
-    const maxWait = Math.max(...results.map((r) => r.meanWait), 1e-9);
-    views.forEach((view, i) => {
-      const count = Number(hosts[i].dataset.servers);
-      view.querySelector('.with').textContent = `${count} servers`;
-      view.querySelector('.dimension').style.setProperty('--share', (results[i].meanWait / maxWait).toFixed(3));
-      view.querySelector('.wait b').textContent = formatDuration(results[i].meanWait, REPLAY_MODEL.unit).replace(' ', '\u00a0');
-    });
-    const totalMs = results.reduce((sum, r) => sum + r.ms, 0);
-    setText('replay-status', `Simulated in ${formatMilliseconds(totalMs)} ms`);
-  };
 
-  // Asks for frames only while there is something to move.
+  // Asks for frames only while visible and playing.
   const advance = (now) => {
     frame = null;
     if (!playing || !onScreen) return;
     if (now - shownAt >= PLAY_FRAME_MS) {
       shownAt = now;
       hour += step();
-      if (hour > Math.max(...results.map(({ endTime }) => endTime))) {
-        setPlaying(false);
-        showLongest();
-        hour = 0;
-        return;
-      }
+      if (hour > horizon()) hour = 0;
       show('After');
     }
     frame = requestAnimationFrame(advance);
@@ -133,7 +114,7 @@ function connectReplay() {
     playButton.textContent = on ? 'Pause' : 'Play';
     if (on) frame ??= requestAnimationFrame(advance);
   };
-  const offerControls = () => {
+  const offerPlaying = () => {
     playButton.hidden = !results || stillness.matches;
     if (results && stillness.matches) {
       setPlaying(false);
@@ -141,46 +122,29 @@ function connectReplay() {
       hour = 0;
     }
   };
-  const execute = async (autoplay) => {
-    const id = ++generation;
-    hosts[1].dataset.servers = String(compareServers);
-    pickerButtons.forEach((btn) => btn.setAttribute('aria-pressed', String(Number(btn.dataset.compare) === compareServers)));
-    let next;
+  const start = async () => {
     try {
-      next = await runReplay([Number(hosts[0].dataset.servers), compareServers], seed);
+      results = await runReplay(hosts.map((host) => Number(host.dataset.servers)));
     } catch {
       return; // the recorded picture stays
     }
-    if (id !== generation) return;
-    results = next;
     card.dataset.source = 'browser';
-    showSummary();
-    offerControls();
-    if (autoplay && !stillness.matches) {
+    const totalMs = results.reduce((sum, r) => sum + r.ms, 0);
+    setText('replay-status', `Simulated in ${formatMilliseconds(totalMs)} ms`);
+    offerPlaying();
+    if (!stillness.matches) {
       hour = 0;
       setPlaying(true);
-    } else {
-      setPlaying(false);
-      showLongest();
-      hour = 0;
     }
   };
 
   playButton.addEventListener('click', () => setPlaying(!playing));
-  pickerButtons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const next = Number(btn.dataset.compare);
-      if (next === compareServers) return;
-      compareServers = next;
-      execute(!stillness.matches);
-    });
-  });
-  stillness.addEventListener('change', offerControls);
+  stillness.addEventListener('change', offerPlaying);
   let asked = false;
   new IntersectionObserver((entries) => {
     onScreen = entries.at(-1).intersectionRatio >= IN_SIGHT;
     if (!onScreen) return;
-    if (!asked) execute(true);
+    if (!asked) start();
     asked = true;
     if (playing) setPlaying(true);
   }, { threshold: IN_SIGHT }).observe(card);
