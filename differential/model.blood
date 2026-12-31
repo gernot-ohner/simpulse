@@ -78,8 +78,8 @@ pub const SWAP: u64 = 2600
 
 /// The container has room for 5 and starts with 2.
 pub const TANK_LEVEL: u64 = 2
-priv fn tank() -> simpulse.ContainerId { simpulse.ContainerId { index: 0 } }
-priv fn tank_level(mut sim: simpulse.Sim) -> u64 { sim.level(tank()).to_u64() }
+priv fn tank(mut sim: simpulse.Sim) -> simpulse.ContainerId { sim.container_at(0) }
+priv fn tank_level(mut sim: simpulse.Sim) -> u64 { sim.level(tank(mut sim)).to_u64() }
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
@@ -267,7 +267,7 @@ pub enum Pending {
 
 // Requests a unit of `resource` with the rank in `code`; see RANKED.
 priv fn ask_for(resource: u64, code: u64, pid: u64, mut sim: simpulse.Sim) -> simpulse.Ticket {
-    let r = simpulse.ResourceId { index: resource }
+    let r = sim.resource_at(resource)
     if code < RANKED { return sim.request(r, pid) }
     let rank = code / RANKED - 1
     sim.request_with(r, pid, (rank / 2).to_i64(), rank % 2 == 0)
@@ -385,7 +385,7 @@ priv fn entry(mark: u64, which: u64, digit: u64) -> f64 { (mark * 100 + which * 
 
 // Asks the container for what a step of kind `kind` wants.
 priv fn pour(kind: u64, amount: u64, pid: u64, mut sim: simpulse.Sim) -> simpulse.Ticket {
-    if kind / 100 % 2 == 0 { sim.fill(tank(), amount.to_f64(), pid) } else { sim.draw(tank(), amount.to_f64(), pid) }
+    if kind / 100 % 2 == 0 { sim.fill(tank(mut sim), amount.to_f64(), pid) } else { sim.draw(tank(mut sim), amount.to_f64(), pid) }
 }
 
 // The same, and the hold that limits it.
@@ -453,12 +453,12 @@ impl simpulse.Process for Runner {
                     .One { wait } => { assert ticket == wait }
                     _ => { assert false }
                 }
-                sim.observe(last, entry(mark, resource.index, 0))
+                sim.observe(last, entry(mark, resource.number(), 0))
                 if sim.collect() is .Some(unit) {
                     if mark == RETURNED {
                         sim.release(move unit)
                     } else {
-                        hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+                        hands = Hands.take_up(move hands, Held { resource: resource.number(), unit }, mut sim)
                     }
                 }
             }
@@ -467,12 +467,12 @@ impl simpulse.Process for Runner {
                 struck = .Some(cause.to_u64())
             }
             .Preempted { resource, by, since } => {
-                sim.observe(last, entry(LOST, by, resource.index) + 10000.0 * since)
+                sim.observe(last, entry(LOST, by, resource.number()) + 10000.0 * since)
                 let choice = (last + by) % 4
                 struck = .Some(choice)
-                if (choice == 0 || choice == 3) && hands.has(resource.index) {
-                    sim.observe(last, entry(RELEASED, resource.index, 0))
-                    hands = Hands.let_go(move hands, resource.index, mut sim)
+                if (choice == 0 || choice == 3) && hands.has(resource.number()) {
+                    sim.observe(last, entry(RELEASED, resource.number(), 0))
+                    hands = Hands.let_go(move hands, resource.number(), mut sim)
                 }
             }
             .Signalled { signal, value, ticket } => {
