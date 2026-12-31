@@ -1,0 +1,318 @@
+namespace simpulse
+
+// The collectors, the intervals and the kernel together (spec 4.5): an M/M/c queue, whose
+// steady state is known, and exact identities that hold for every run.
+
+// --- Random inputs ---------------------------------------------------------------------
+//
+// SplitMix64 and exponential variates, copied from web/lab/draws.blood. To be replaced by
+// streams of MRG32k3a when the branch with the generator is merged.
+
+// Times are multiples of 2^-20 below 2^33, so no sum of them is ever rounded.
+priv const STAT_TICK: f64 = 1.0 / 1048576.0
+
+@overflow(wrap)
+priv fn stat_advance(state: u64) -> u64 { state + 0x9E3779B97F4A7C15 }
+
+@overflow(wrap)
+priv fn stat_mix(state: u64) -> u64 {
+    let a = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9
+    let b = (a ^ (a >> 27)) * 0x94D049BB133111EB
+    b ^ (b >> 31)
+}
+
+priv fn stat_exponential(bits: u64, rate: f64) -> f64 {
+    // 1 - u is in (0, 1], so the logarithm is finite.
+    let u = (bits >> 11).to_f64() / 9007199254740992.0
+    std.f64.max(1.0, std.f64.round(-std.f64.ln(1.0 - u) / rate / STAT_TICK)) * STAT_TICK
+}
+
+priv fn stat_exponentials(n: u64, rate: f64, seed: u64) -> Vec<f64> {
+    let xs = Vec.with_capacity<f64>(n)
+    let state = stat_mix(seed)
+    for _ in 0..n {
+        state = stat_advance(state)
+        xs.push(stat_exponential(stat_mix(state), rate))
+    }
+    xs
+}
+
+// --- The model -------------------------------------------------------------------------
+
+// An M/M/c queue of `customers` customers, and the time at which its warm-up ends.
+@derive(Copy)
+priv struct StatQueue {
+    servers: u64,
+    arrival_rate: f64,
+    service_rate: f64,
+    customers: u64,
+    warm_up: f64,
+}
+
+// The keys of the observations: the wait of a customer, when it starts to be served; the
+// number of customers waiting and of servers busy, when they may have changed.
+priv const STAT_WAIT: u64 = 0
+priv const STAT_WAITING: u64 = 1
+priv const STAT_BUSY: u64 = 2
+
+priv linear enum StatActor {
+    Source { next: u64, gaps: SeriesId, services: SeriesId, servers: ResourceId },
+    Arriving { service: f64, servers: ResourceId },
+    Queued { arrived: f64, service: f64, servers: ResourceId },
+    Serving { servers: ResourceId, unit: Unit },
+    Done,
+}
+
+priv fn stat_note_levels(mut sim: Sim, servers: ResourceId) {
+    sim.observe(STAT_WAITING, sim.queue_len(servers).to_f64())
+    sim.observe(STAT_BUSY, sim.in_use(servers).to_f64())
+}
+
+impl Process for StatActor {
+    fn step(move a: StatActor, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<StatActor>) -> StatActor {
+        match move a {
+            .Source { next, gaps, services, servers } => {
+                let i = next
+                if wake != Wake.Start {
+                    sim.spawn(mut born, StatActor.Arriving { service: sim.series_value(services, i), servers })
+                    i += 1
+                }
+                if i == sim.series_len(gaps) { return StatActor.Done }
+                sim.hold(pid, sim.series_value(gaps, i))
+                StatActor.Source { next: i, gaps, services, servers }
+            }
+            .Arriving { service, servers } => {
+                sim.request(servers, pid)
+                stat_note_levels(mut sim, servers)
+                StatActor.Queued { arrived: sim.now(), service, servers }
+            }
+            .Queued { arrived, service, servers } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(STAT_WAIT, sim.now() - arrived)
+                    stat_note_levels(mut sim, servers)
+                    sim.hold(pid, service)
+                    StatActor.Serving { servers, unit }
+                }
+                .None => StatActor.Queued { arrived, service, servers }
+            },
+            .Serving { servers, unit } => {
+                sim.release(move unit)
+                stat_note_levels(mut sim, servers)
+                StatActor.Done
+            }
+            .Done => StatActor.Done
+        }
+    }
+
+    fn close(move a: StatActor, pid: u64, mut sim: Sim) {
+        match move a {
+            .Serving { servers: _, unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// Runs replication `index` until the last customer has left. Arrivals and services have
+// streams of their own that do not depend on the queue, so two queues with the same seed and
+// index get the same random numbers.
+priv fn stat_run(q: StatQueue, seed: u64, index: u64) -> Report fails { ModelError } {
+    let stream = seed + 2 * index
+    let m = Model.new<StatActor>()
+    let servers = m.sim.add_resource(q.servers)
+    let gaps = m.sim.add_series(stat_exponentials(q.customers, q.arrival_rate, stream))
+    let services = m.sim.add_series(stat_exponentials(q.customers, q.service_rate, stream + 1))
+    m.spawn(StatActor.Source { next: 0, gaps, services, servers })
+    m.run()
+    Model.finish(move m)?
+}
+
+priv fn stat_mean_wait(q: StatQueue, seed: u64, index: u64) -> f64 fails { ModelError } {
+    // An empty tally would give a NaN, which no interval accepts.
+    stat_run(q, seed, index)?.tally(STAT_WAIT, q.warm_up).mean() ?? std.f64.NAN
+}
+
+// --- The steady state of M/M/c, from web/site/theory.js ----------------------------------
+
+@derive(Copy)
+priv struct StatTheory {
+    delayed: f64,
+    wait: f64,
+    waiting: f64,
+    busy: f64,
+}
+
+priv fn stat_erlang_c(q: StatQueue) -> StatTheory {
+    let load = q.arrival_rate / q.service_rate
+    let blocking: f64 = 1.0
+    for k in 1..=q.servers {
+        blocking = load * blocking / (k.to_f64() + load * blocking)
+    }
+    let c = q.servers.to_f64()
+    let delayed = blocking / (1.0 - load / c * (1.0 - blocking))
+    let wait = delayed / (c * q.service_rate - q.arrival_rate)
+    StatTheory { delayed, wait, waiting: q.arrival_rate * wait, busy: load }
+}
+
+test "the formulas give the textbook values of M/M/1 and M/M/2" {
+    // M/M/1 at utilisation 1/2: P(wait) = rho, W = rho / (mu - lambda), L = rho^2 / (1 - rho).
+    let one = stat_erlang_c(StatQueue { servers: 1, arrival_rate: 0.5, service_rate: 1.0, customers: 0, warm_up: 0.0 })
+    assert one.delayed == 0.5 && one.wait == 1.0 && one.waiting == 0.5 && one.busy == 0.5
+    // M/M/2 with load 1: P(wait) = 1/3, W = 1/3.
+    let two = stat_erlang_c(StatQueue { servers: 2, arrival_rate: 1.0, service_rate: 1.0, customers: 0, warm_up: 0.0 })
+    assert std.f64.abs(two.delayed - 1.0 / 3.0) < 0.000000000000001
+    assert std.f64.abs(two.wait - 1.0 / 3.0) < 0.000000000000001
+}
+
+// --- Exact identities (spec 4.1) ---------------------------------------------------------
+
+test "the integral of the queue length is exactly the sum of the waits, and that of the busy servers the sum of the services" {
+    for i in 0..40 {
+        let q = StatQueue { servers: 1 + i % 3, arrival_rate: 0.7 * (1 + i % 3).to_f64(), service_rate: 1.0, customers: 60, warm_up: 0.0 }
+        let r = stat_run(q, 500, i)?
+        let waits: f64 = 0.0
+        for o in r.observations {
+            if o.key == STAT_WAIT { waits = waits + o.value }
+        }
+        let services: f64 = 0.0
+        for s in stat_exponentials(q.customers, q.service_rate, 500 + 2 * i + 1) { services = services + s }
+        assert r.tally(STAT_WAIT, 0.0).count() == 60
+        assert r.time_weighted(STAT_WAITING, 0.0, 0.0)?.area() == waits
+        let busy = r.time_weighted(STAT_BUSY, 0.0, 0.0)?
+        assert busy.area() == services
+        assert (busy.max() ?? 99.0) <= q.servers.to_f64()
+    }
+}
+
+test "the integral after a warm-up is exactly the whole integral less that of the warm-up" {
+    for i in 0..20 {
+        let q = StatQueue { servers: 2, arrival_rate: 1.6, service_rate: 1.0, customers: 60, warm_up: 0.0 }
+        let r = stat_run(q, 900, i)?
+        let whole = r.time_weighted(STAT_WAITING, 0.0, 0.0)?
+        let early = TimeWeighted.new(0.0, 0.0)
+        for o in r.observations {
+            if o.key == STAT_WAITING && o.time < 12.5 { early.update(o.time, o.value)? }
+        }
+        early.close(12.5)?
+        assert r.time_weighted(STAT_WAITING, 0.0, 12.5)?.area() == whole.area() - early.area()
+    }
+}
+
+// --- Experiments -------------------------------------------------------------------------
+
+test "an experiment repeats itself to the last bit, in any order" {
+    let q = StatQueue { servers: 2, arrival_rate: 1.5, service_rate: 1.0, customers: 100, warm_up: 10.0 }
+    let r = replicate(8) { i => stat_mean_wait(q, 40, i)? }?
+    let values: Vec<f64> = Vec.filled(8, 0.0)
+    for k in 0..8 { values[7 - k] = stat_mean_wait(q, 40, 7 - k)? }
+    assert Replications.from_values(move values) == r
+    assert r.values[0] != r.values[1]
+}
+
+test "common random numbers show a difference that independent runs do not" {
+    // The second system serves 5 percent faster.
+    let slow = StatQueue { servers: 1, arrival_rate: 0.7, service_rate: 1.0, customers: 400, warm_up: 50.0 }
+    let fast = StatQueue { servers: 1, arrival_rate: 0.7, service_rate: 1.05, customers: 400, warm_up: 50.0 }
+    let a = replicate(10) { i => stat_mean_wait(slow, 60, i)? }?
+    let common = replicate(10) { i => stat_mean_wait(fast, 60, i)? }?
+    let independent = replicate(10) { i => stat_mean_wait(fast, 6000, i)? }?
+    let paired = compare_paired(a.values, common.values, 0.95)?
+    let unpaired = compare_paired(a.values, independent.values, 0.95)?
+    // The slow system has the longer waits, so a minus b is positive.
+    assert paired.low() > 0.0
+    assert unpaired.contains(0.0)
+    assert paired.half_width < 0.5 * unpaired.half_width
+}
+
+// Whether the interval at level 1 - 10^-6 contains the analytical value and is short enough
+// to say something: a relative precision of 6 percent.
+priv fn stat_agrees(name: str, values: Vec<f64>, theory: f64) -> bool fails { EstimateError } {
+    let e = Tally.from_values(values).estimate(0.999999)?
+    let ok = e.contains(theory) && (e.relative_precision() ?? 1.0) < 0.06
+    if !ok { let _ = dbg("$name: theory $theory, $e") }
+    ok
+}
+
+// Simulates `q` 40 times and compares four measures with the steady state.
+priv fn stat_meets_theory(q: StatQueue, seed: u64) -> bool fails { ModelError, BadTime, EstimateError } {
+    let waits: Vec<f64> = []
+    let delayed: Vec<f64> = []
+    let waiting: Vec<f64> = []
+    let busy: Vec<f64> = []
+    for i in 0..40 {
+        let r = stat_run(q, seed, i)?
+        waits.push(r.tally(STAT_WAIT, q.warm_up).mean() ?? std.f64.NAN)
+        let had_to_wait = Tally.new()
+        for o in r.observations {
+            if o.key == STAT_WAIT && o.time >= q.warm_up { had_to_wait.add(if o.value > 0.0 { 1.0 } else { 0.0 }) }
+        }
+        delayed.push(had_to_wait.mean() ?? std.f64.NAN)
+        waiting.push(r.time_weighted(STAT_WAITING, 0.0, q.warm_up)?.mean() ?? std.f64.NAN)
+        busy.push(r.time_weighted(STAT_BUSY, 0.0, q.warm_up)?.mean() ?? std.f64.NAN)
+    }
+    let theory = stat_erlang_c(q)
+    let ok = stat_agrees("mean wait", waits, theory.wait)?
+    ok = stat_agrees("probability of waiting", delayed, theory.delayed)? && ok
+    ok = stat_agrees("number waiting", waiting, theory.waiting)? && ok
+    stat_agrees("servers busy", busy, theory.busy)? && ok
+}
+
+@tag("slow")
+@timeout(ms: 300000)
+test "M/M/1 at utilisation 0.5 has the waits, queue and utilisation of queueing theory" {
+    assert stat_meets_theory(StatQueue { servers: 1, arrival_rate: 0.5, service_rate: 1.0, customers: 10000, warm_up: 500.0 }, 1000)?
+}
+
+@tag("slow")
+@timeout(ms: 300000)
+test "M/M/1 at utilisation 0.7 has the waits, queue and utilisation of queueing theory" {
+    assert stat_meets_theory(StatQueue { servers: 1, arrival_rate: 1.4, service_rate: 2.0, customers: 30000, warm_up: 500.0 }, 2000)?
+}
+
+@tag("slow")
+@timeout(ms: 300000)
+test "M/M/2 at utilisation 0.75 has the waits, queue and utilisation of queueing theory" {
+    assert stat_meets_theory(StatQueue { servers: 2, arrival_rate: 1.5, service_rate: 1.0, customers: 30000, warm_up: 1000.0 }, 3000)?
+}
+
+@tag("slow")
+@timeout(ms: 300000)
+test "M/M/5 at utilisation 0.8 has the waits, queue and utilisation of queueing theory" {
+    assert stat_meets_theory(StatQueue { servers: 5, arrival_rate: 4.0, service_rate: 1.0, customers: 60000, warm_up: 1000.0 }, 4000)?
+}
+
+// Spec 4.5: the output analysis itself. Each of 1,000 experiments has ten replications of an
+// M/M/1 queue at utilisation 0.5 and claims an interval for the mean wait, which is 1. If a
+// share 0.95 of the intervals covers it, the number that do is binomial, and outside 913 to
+// 980 with probability below 10^-6 (verification/stats/t_quantiles.py --band).
+@tag("slow")
+@timeout(ms: 300000)
+test "of a thousand 95 percent intervals for the mean wait in M/M/1, 95 percent cover it" {
+    let q = StatQueue { servers: 1, arrival_rate: 0.5, service_rate: 1.0, customers: 500, warm_up: 50.0 }
+    let covered: u64 = 0
+    for k in 0..1000 {
+        let r = replicate(10) { i => stat_mean_wait(q, 100000, 10 * k + i)? }?
+        if r.estimate(0.95)?.contains(1.0) { covered += 1 }
+    }
+    assert covered >= 913 && covered <= 980
+}
+
+// The example of the documentation: ten replications of an M/M/2 queue.
+priv fn mean_wait_example() -> Estimate fails { ModelError, EstimateError } {
+    let q = StatQueue { servers: 2, arrival_rate: 1.5, service_rate: 1.0, customers: 5000, warm_up: 200.0 }
+    let waits = replicate(10) { i => stat_run(q, 7, i)?.tally(STAT_WAIT, q.warm_up).mean() ?? 0.0 }?
+    waits.estimate(0.95)?
+}
+
+@tag("slow")
+test "ten replications of M/M/2 give an interval around the mean wait of queueing theory" {
+    let e = mean_wait_example()?
+    // Theory: P(wait) = 9/14 and W = P(wait) / (2 - 1.5).
+    assert e.contains(9.0 / 7.0)
+    assert (e.relative_precision() ?? 1.0) < 0.15
+    // To halve the interval takes about four times as many replications.
+    let more = e.replications_to_reach(e.half_width / 2.0)?
+    assert more >= 20 && more <= 30
+}

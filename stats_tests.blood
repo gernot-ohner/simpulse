@@ -1,0 +1,415 @@
+namespace simpulse
+
+// The collectors, against cases computed by hand and against exact integer arithmetic.
+
+// How many doubles lie between two numbers: 0 if they are equal, 1 if they are neighbours.
+priv fn stat_ulps(a: f64, b: f64) -> u64 {
+    if a == b { return 0 }
+    if a != a || b != b || (a < 0.0) != (b < 0.0) { return std.u64.MAX }
+    let x = std.f64.to_bits(std.f64.abs(a))
+    let y = std.f64.to_bits(std.f64.abs(b))
+    if x > y { x - y } else { y - x }
+}
+
+priv fn stat_near(a: Option<f64>, b: f64, ulps: u64) -> bool {
+    let .Some(x) = a else { return false }
+    stat_ulps(x, b) <= ulps
+}
+
+// Whether a mean is right to `ulps` units in the last place of the largest number that went
+// in. Measured in units of the mean itself, the error of a mean near zero has no bound.
+priv fn stat_mean_near(t: Tally, mean: f64, ulps: u64) -> bool {
+    let .Some(x) = t.mean() else { return false }
+    let largest = std.f64.max(std.f64.abs(t.min() ?? 0.0), std.f64.abs(t.max() ?? 0.0))
+    std.f64.abs(x - mean) <= ulps.to_f64() * std.f64.EPSILON * largest
+}
+
+// Whole numbers around a random centre, which can be 500,000 times the spread: a variance
+// computed from the sum of squares would lose most of its digits, and so would one from
+// Welford's method without the shift.
+priv fn draw_whole(mut t: std.Tape, most: u64) -> Vec<i64> {
+    let centre = t.pick(1000000).to_i64() - 500000
+    let spread = 1 + t.pick(1000)
+    let n = 2 + t.pick(most - 1)
+    let xs: Vec<i64> = []
+    for _ in 0..n { xs.push(centre + t.pick(spread + 1).to_i64()) }
+    xs
+}
+
+priv fn doubles_of(xs: Vec<i64>) -> Vec<f64> { [x.to_f64() for x in xs] }
+
+// Mean and variance in two passes over whole numbers: every sum is exact, and only the last
+// step rounds.
+priv fn exact_moments(xs: Vec<i64>) -> (f64, f64) {
+    let n = xs.len().to_i64()
+    let sum: i64 = 0
+    for x in xs { sum += x }
+    // Taking the first value off everywhere keeps the squares small enough for 64 bits.
+    let rest = sum - n * xs[0]
+    let squares: i64 = 0
+    for x in xs { squares += (x - xs[0]) * (x - xs[0]) }
+    let spread = n * squares - rest * rest
+    (sum.to_f64() / n.to_f64(), spread.to_f64() / (n * (n - 1)).to_f64())
+}
+
+test "a tally of eight numbers has the moments computed by hand" {
+    let t = Tally.from_values([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])
+    assert t.count() == 8
+    assert t.mean() == .Some(5.0)
+    assert t.variance() == .Some(32.0 / 7.0)
+    assert t.std_dev() == .Some(std.f64.sqrt(32.0 / 7.0))
+    assert t.min() == .Some(2.0)
+    assert t.max() == .Some(9.0)
+}
+
+test "an empty tally has no moments and one number has no variance" {
+    let t = Tally.new()
+    assert t.count() == 0
+    assert t.mean() is .None
+    assert t.variance() is .None
+    assert t.min() is .None
+    assert t.max() is .None
+    t.add(-3.5)
+    assert t.mean() == .Some(-3.5)
+    assert t.variance() is .None
+    assert t.std_dev() is .None
+    assert t.min() == .Some(-3.5)
+    assert t.max() == .Some(-3.5)
+}
+
+test "a tally keeps the variance of small differences between large numbers" {
+    let t = Tally.from_values([1000000004.0, 1000000007.0, 1000000013.0, 1000000016.0])
+    assert t.mean() == .Some(1000000010.0)
+    assert t.variance() == .Some(30.0)
+}
+
+test "a tally agrees with exact two-pass arithmetic to 16 units in the last place" {
+    verify.property(seed: 7001, trials: 400) { mut t =>
+        let xs = draw_whole(mut t, 60)
+        let (mean, variance) = exact_moments(xs)
+        let tally = Tally.from_values(doubles_of(xs))
+        tally.count() == xs.len() && stat_mean_near(tally, mean, 2) && stat_near(tally.variance(), variance, 16)
+    }
+}
+
+@tag("slow")
+test "a tally of 5,000 numbers agrees with exact two-pass arithmetic to 128 units in the last place" {
+    verify.property(seed: 7002, trials: 300) { mut t =>
+        let xs = draw_whole(mut t, 5000)
+        let (mean, variance) = exact_moments(xs)
+        let tally = Tally.from_values(doubles_of(xs))
+        stat_mean_near(tally, mean, 2) && stat_near(tally.variance(), variance, 128)
+    }
+}
+
+test "merging two tallies gives the tally of all their numbers" {
+    verify.property(seed: 7003, trials: 400) { mut t =>
+        let xs = draw_whole(mut t, 60)
+        let cut = t.pick(xs.len() + 1)
+        let a = Tally.new()
+        let b = Tally.new()
+        for i in 0..xs.len() {
+            if i < cut { a.add(xs[i].to_f64()) } else { b.add(xs[i].to_f64()) }
+        }
+        let (mean, variance) = exact_moments(xs)
+        let whole = Tally.from_values(doubles_of(xs))
+        a.merge(b)
+        a.count() == xs.len() && a.min() == whole.min() && a.max() == whole.max() && stat_mean_near(a, mean, 2) && stat_near(a.variance(), variance, 16)
+    }
+}
+
+test "merging an empty tally changes nothing, on either side" {
+    let t = Tally.from_values([0.1, 0.7, 0.2])
+    let a = t
+    a.merge(Tally.new())
+    assert a == t
+    let b = Tally.new()
+    b.merge(t)
+    assert b == t
+}
+
+test "scaling by a power of two scales the moments exactly" {
+    verify.property(seed: 7004, trials: 200) { mut t =>
+        let plain = Tally.new()
+        let scaled = Tally.new()
+        for _ in 0..2 + t.pick(40) {
+            let x = t.pick(1000003).to_f64() / 1000.0 - 300.0
+            plain.add(x)
+            scaled.add(4.0 * x)
+        }
+        let same_mean = scaled.mean() == .Some(4.0 * (plain.mean() ?? 0.0))
+        same_mean && scaled.variance() == .Some(16.0 * (plain.variance() ?? 0.0))
+    }
+}
+
+test "a number that is not one shows in every moment" {
+    let t = Tally.from_values([1.0, std.f64.NAN, 2.0])
+    assert std.f64.is_nan(t.mean() ?? 0.0)
+    assert std.f64.is_nan(t.variance() ?? 0.0)
+    assert std.f64.is_nan(t.min() ?? 0.0)
+    assert std.f64.is_nan(t.max() ?? 0.0)
+}
+
+test "a tally that is reset has forgotten everything" {
+    let t = Tally.from_values([5.0, 9.0])
+    t.reset()
+    assert t == Tally.new()
+    t.add(1.0)
+    assert t.min() == .Some(1.0)
+    assert t.max() == .Some(1.0)
+}
+
+// 2 on [0, 3), 5 on [3, 4), 1 on [4, 10).
+priv fn three_steps() -> TimeWeighted fails { BadTime } {
+    let w = TimeWeighted.new(0.0, 2.0)
+    w.update(3.0, 5.0)?
+    w.update(4.0, 1.0)?
+    w.close(10.0)?
+    w
+}
+
+test "three steps have the integral and moments computed by hand" {
+    let w = three_steps()?
+    assert w.area() == 17.0
+    assert w.duration() == 10.0
+    assert w.mean() == .Some(1.7)
+    // (3 * 4 + 1 * 25 + 6 * 1) / 10 - 1.7^2
+    assert stat_near(w.variance(), 1.41, 2)
+    assert w.min() == .Some(1.0)
+    assert w.max() == .Some(5.0)
+    assert w.value() == 1.0
+}
+
+test "a time-weighted collector has no mean before time has passed" {
+    let w = TimeWeighted.new(3.0, 2.0)
+    assert w.mean() is .None
+    assert w.variance() is .None
+    assert w.min() is .None
+    assert w.max() is .None
+    assert w.area() == 0.0
+    assert w.value() == 2.0
+}
+
+test "closing twice at one time adds nothing, and a closed collector goes on" {
+    let w = three_steps()?
+    let once = w
+    w.close(10.0)?
+    assert w == once
+    w.update(12.0, 0.0)?
+    assert w.area() == 19.0
+}
+
+test "a time that goes back or is not finite is refused and changes nothing" {
+    let w = three_steps()?
+    let before = w
+    let times: Vec<f64> = [9.5, -1.0, std.f64.NAN, std.f64.INFINITY]
+    for time in times {
+        assert (try w.update(time, 3.0)).is_err()
+        assert (try w.close(time)).is_err()
+        assert (try w.reset(time)).is_err()
+        assert w == before
+    }
+    assert (try w.update(9.5, 3.0)) == .Err(BadTime { time: 9.5, last: 10.0 })
+}
+
+test "a value that lasts no time counts for nothing" {
+    let w = TimeWeighted.new(0.0, 1.0)
+    w.update(2.0, 100.0)?
+    w.update(2.0, -100.0)?
+    w.update(2.0, 3.0)?
+    w.close(4.0)?
+    let plain = TimeWeighted.new(0.0, 1.0)
+    plain.update(2.0, 3.0)?
+    plain.close(4.0)?
+    assert w == plain
+    assert w.max() == .Some(3.0)
+}
+
+// A random step function with changes at multiples of 1/8 and whole values.
+priv struct Steps {
+    // times[i] is when the function takes values[i]. The first time is 0 and the last value
+    // ends at `end`. All in eighths.
+    times: Vec<i64>,
+    values: Vec<i64>,
+    end: i64,
+}
+
+priv fn draw_steps(mut t: std.Tape, most: u64) -> Steps {
+    let s = Steps { times: [0], values: [t.pick(20).to_i64() - 5], end: 0 }
+    let now: i64 = 0
+    for _ in 0..t.pick(most) {
+        now += t.pick(30).to_i64()
+        s.times.push(now)
+        s.values.push(t.pick(20).to_i64() - 5)
+    }
+    s.end = now + 1 + t.pick(30).to_i64()
+    s
+}
+
+priv fn eighth_of(x: i64) -> f64 { x.to_f64() / 8.0 }
+
+// The integral of the function and of its square from `from` to the end, in eighths.
+priv fn exact_integrals(s: Steps, from: i64) -> (i64, i64) {
+    let area: i64 = 0
+    let square: i64 = 0
+    for i in 0..s.times.len() {
+        let start = if s.times[i] > from { s.times[i] } else { from }
+        let stop = if i + 1 < s.times.len() { s.times[i + 1] } else { s.end }
+        if stop > start {
+            area += s.values[i] * (stop - start)
+            square += s.values[i] * s.values[i] * (stop - start)
+        }
+    }
+    (area, square)
+}
+
+// Runs the collector over the steps, with a reset at `from`.
+priv fn collect_steps(s: Steps, from: i64) -> TimeWeighted fails { BadTime } {
+    let w = TimeWeighted.new(0.0, s.values[0].to_f64())
+    let cut = false
+    for i in 1..s.times.len() {
+        if !cut && s.times[i] >= from {
+            w.reset(eighth_of(from))?
+            cut = true
+        }
+        w.update(eighth_of(s.times[i]), s.values[i].to_f64())?
+    }
+    if !cut { w.reset(eighth_of(from))? }
+    w.close(eighth_of(s.end))?
+    w
+}
+
+test "the area is exactly the integral of a random step function" {
+    verify.property(seed: 7010, trials: 500) { mut t =>
+        let s = draw_steps(mut t, 60)
+        let (area, square) = exact_integrals(s, 0)
+        let w = collect_steps(s, 0) ?? TimeWeighted.new(0.0, 0.0)
+        // The variance is (end * square - area^2) / end^2, all whole numbers.
+        let variance = (s.end * square - area * area).to_f64() / (s.end * s.end).to_f64()
+        w.area() == eighth_of(area) && w.duration() == eighth_of(s.end) && w.mean() == .Some(area.to_f64() / s.end.to_f64()) && stat_near(w.variance(), variance, 16)
+    }
+}
+
+test "after a reset the area is exactly the integral from there on" {
+    verify.property(seed: 7011, trials: 500) { mut t =>
+        let s = draw_steps(mut t, 40)
+        let from = t.pick(s.end.to_u64()).to_i64()
+        let (area, _) = exact_integrals(s, from)
+        let w = collect_steps(s, from) ?? TimeWeighted.new(0.0, 0.0)
+        w.area() == eighth_of(area) && w.duration() == eighth_of(s.end - from) && w.mean() == .Some(area.to_f64() / (s.end - from).to_f64())
+    }
+}
+
+test "a reset collector equals a new one that starts there with the same value" {
+    let w = three_steps()?
+    w.reset(12.0)?
+    assert w == TimeWeighted.new(12.0, 1.0)
+    w.update(13.0, 4.0)?
+    w.close(15.0)?
+    assert w.area() == 9.0
+    assert w.duration() == 3.0
+    assert w.min() == .Some(1.0)
+    assert w.max() == .Some(4.0)
+}
+
+test "noting a value again without a change leaves the area and the extremes alone" {
+    verify.property(seed: 7012, trials: 200) { mut t =>
+        let s = draw_steps(mut t, 30)
+        let plain = collect_steps(s, 0) ?? TimeWeighted.new(0.0, 0.0)
+        let halves = Steps { times: [], values: [], end: s.end }
+        for i in 0..s.times.len() {
+            let stop = if i + 1 < s.times.len() { s.times[i + 1] } else { s.end }
+            halves.times.push(s.times[i])
+            halves.values.push(s.values[i])
+            halves.times.push(s.times[i] + (stop - s.times[i]) / 2)
+            halves.values.push(s.values[i])
+        }
+        let w = collect_steps(halves, 0) ?? TimeWeighted.new(0.0, 0.0)
+        w.area() == plain.area() && w.min() == plain.min() && w.max() == plain.max()
+    }
+}
+
+test "the time-weighted variance survives a large offset" {
+    let w = TimeWeighted.new(0.0, 1000000004.0)
+    w.update(1.0, 1000000007.0)?
+    w.update(2.0, 1000000013.0)?
+    w.update(3.0, 1000000016.0)?
+    w.close(4.0)?
+    assert w.variance() == .Some(22.5)
+}
+
+test "a counter counts, and its rate is per unit of time since the last reset" {
+    let c = Counter.new(10.0)
+    assert c.count() == 0
+    c.increment()
+    c.add(4)
+    assert c.count() == 5
+    assert c.rate(20.0)? == .Some(0.5)
+    c.reset(20.0)?
+    assert c == Counter.new(20.0)
+    c.add(3)
+    assert c.rate(20.0)? is .None
+    assert c.rate(22.0)? == .Some(1.5)
+    assert (try c.rate(19.0)) == .Err(BadTime { time: 19.0, last: 20.0 })
+    assert (try c.reset(19.0)).is_err()
+    assert c.count() == 3
+}
+
+// A report as a model would leave it: a queue length under key 1, waits under key 2.
+priv fn small_report() -> Report {
+    let observations: Vec<Observation> = [
+        Observation { time: 1.0, key: 1, value: 1.0 },
+        Observation { time: 2.0, key: 2, value: 10.0 },
+        Observation { time: 3.0, key: 1, value: 2.0 },
+        Observation { time: 5.0, key: 2, value: 20.0 },
+        Observation { time: 6.0, key: 1, value: 0.0 },
+        Observation { time: 6.0, key: 2, value: 40.0 }
+    ]
+    Report { now: 8.0, events: 0, unfinished: 0, units_reclaimed: 0, observations, trace: "" }
+}
+
+test "a report's observations are tallied by key from the end of the warm-up on" {
+    let r = small_report()
+    assert r.tally(2, 0.0) == Tally.from_values([10.0, 20.0, 40.0])
+    // An observation at the very end of the warm-up counts.
+    assert r.tally(2, 5.0) == Tally.from_values([20.0, 40.0])
+    assert r.tally(2, 5.5) == Tally.from_values([40.0])
+    assert r.tally(3, 0.0) == Tally.new()
+}
+
+test "a report's observations are integrated by key from the end of the warm-up on" {
+    let r = small_report()
+    // 0 on [0, 1), 1 on [1, 3), 2 on [3, 6), 0 on [6, 8).
+    let whole = r.time_weighted(1, 0.0, 0.0)?
+    assert whole.area() == 8.0
+    assert whole.duration() == 8.0
+    let warm = r.time_weighted(1, 0.0, 4.0)?
+    assert warm.area() == 4.0
+    assert warm.duration() == 4.0
+    // The warm-up may end after the last change.
+    let late = r.time_weighted(1, 0.0, 7.0)?
+    assert late.area() == 0.0
+    assert late.duration() == 1.0
+    assert (try r.time_weighted(1, 0.0, 9.0)).is_err()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ten_thousand_without_heap() -> f64 {
+    let t = Tally.new()
+    let w = TimeWeighted.new(0.0, 0.0)
+    let c = Counter.new(0.0)
+    for i in 0..10000 {
+        let x = (i % 7).to_f64()
+        t.add(x)
+        w.update(i.to_f64(), x) ?? ()
+        c.increment()
+    }
+    let other = t
+    t.merge(other)
+    w.close(10000.0) ?? ()
+    (t.mean() ?? 0.0) + (w.mean() ?? 0.0) + c.count().to_f64()
+}
+
+test "ten thousand observations of each kind allocate nothing" {
+    assert ten_thousand_without_heap() > 10000.0
+}
