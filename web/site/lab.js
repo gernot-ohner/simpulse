@@ -307,7 +307,7 @@ function showLoad() {
   const enough = smallestStableServers(settings);
   const possible = enough <= LIMITS.servers.max;
   const text = overloadSentence(settings, settings.unit);
-  setText('overload-text', possible ? text : `${text} Even ${LIMITS.servers.max} machines, the most this page has, would not keep up.`);
+  setText('overload-text', possible ? text : `${text} Even ${LIMITS.servers.max} machines would not keep up.`);
   byId('overload-fix').hidden = !possible;
   byId('overload-fix').dataset.servers = enough;
   setText('overload-fix', `Use ${machines(enough)}`);
@@ -596,7 +596,7 @@ function showVerdict({ customers, wakes, ms, oracleMismatches }) {
     ? `All ${formatCount(customers)} simulated waiting times equal an exact calculation`
     : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} simulated waiting times differ from the exact calculation`;
   verdict.replaceChildren(verdictIcon(passed), text);
-  setText('speed', `Your browser took ${formatMilliseconds(ms)} ms to simulate ${formatCount(customers)} jobs (${formatCount(wakes)} steps) and check them.`);
+  setText('speed', `Simulated and checked in ${formatMilliseconds(ms)} ms: ${formatCount(customers)} jobs, ${formatCount(wakes)} steps.`);
   if (errors.size > 0) {
     byId('checked').className = 'checked';
     setText('checked', 'Still showing the last run');
@@ -644,7 +644,7 @@ function showStaffing() {
     rows.length
       ? `For a job every ${everyText(settings.arrivalRate)}, each taking ${everyText(settings.serviceRate)} to run` +
           `${keepsUp ? '' : `, ${machines(settings.servers)} cannot keep up`}. Choose a row to simulate it.`
-      : `More than ${LIMITS.servers.max}, the most this page can simulate. See the note under “Load”.`,
+      : `More than ${LIMITS.servers.max}. The note under “Load” says why.`,
   );
   byId('staffing').classList.toggle('not-run', !keepsUp);
   byId('staffing').hidden = rows.length === 0;
