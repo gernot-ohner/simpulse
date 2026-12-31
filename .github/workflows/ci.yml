@@ -68,3 +68,5 @@ jobs:
           .venv/bin/pip install --disable-pip-version-check -r ci/requirements.txt
       - name: Run every spike experiment
         run: spike/run.sh
+      - name: Compare random models with SimPy
+        run: differential/run.sh
