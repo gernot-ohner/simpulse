@@ -82,21 +82,36 @@ priv fn add_life(mut sim: Sim, pid: u64, life: Life) {
 
 // Lets the pages go that are over, before a new one is begun with process `pid`.
 priv fn sweep_lives(mut sim: Sim, pid: u64) {
-    let left: u64 = 0
-    for page in 0..pid / PER_PAGE {
-        let start = place_of_life(sim, page * PER_PAGE)
-        if start == NOTHING { continue }
-        // The end that is being told is still looked at after each process that it wakes.
-        if sim.telling / (2 * PER_PAGE) == page || !is_life_page_over(sim, page) {
-            left += 1
-            continue
+    // The next time is when there are twice as many as are left then.
+    if sim.far.is_empty() {
+        let pages = pid / PER_PAGE
+        if !has_page_to_retire(sim, pages) {
+            sim.room = (2 * pages + 1) * PER_PAGE
+            return
         }
-        if sim.far.is_empty() { move_far(mut sim) }
-        retire_lives(mut sim, page, start)
+        move_far(mut sim)
     }
-    // The next time is when there are twice as many as are left now.
-    if sim.far.is_empty() { sim.room = (2 * left + 1) * PER_PAGE } else { sim.far[0].pages.limit = 2 * left + 1 }
+    let kept: u64 = 0
+    for i in 0..sim.far[0].pages.here.len() {
+        let page = sim.far[0].pages.here[i]
+        if can_retire(sim, page) {
+            retire_lives(mut sim, page, sim.far[0].pages.starts[page])
+        } else {
+            sim.far[0].pages.here[kept] = page
+            kept += 1
+        }
+    }
+    keep_pages(mut sim.far[0].pages, kept)
+    sim.far[0].pages.limit = 2 * kept + 1
 }
+
+priv fn has_page_to_retire(sim: Sim, pages: u64) -> bool {
+    for page in 0..pages { if can_retire(sim, page) { return true } }
+    false
+}
+
+// The end that is being told is still looked at after each process that it wakes.
+priv fn can_retire(sim: Sim, page: u64) -> bool { sim.telling / (2 * PER_PAGE) != page && is_life_page_over(sim, page) }
 
 priv fn move_far(mut sim: Sim) {
     let pages = no_pages()
