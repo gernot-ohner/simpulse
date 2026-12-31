@@ -236,7 +236,7 @@ priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
     sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING })
-    sim.cal.schedule_now(.Urgent, pid, KIND_START)
+    post(mut sim.cal, .Urgent, pid, KIND_START)
     pid
 }
 

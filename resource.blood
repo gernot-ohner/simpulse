@@ -106,7 +106,7 @@ priv fn give_back(mut sim: Sim, resource: u64, serial: u64) -> bool {
 // processed, after whatever the releasing process schedules in this step.
 priv fn announce_release(mut sim: Sim, resource: u64) {
     if sim.closing { return }
-    let _ = sim.cal.schedule_now(.Normal, 0, KIND_FREED + KINDS * resource)
+    post(mut sim.cal, .Normal, 0, KIND_FREED + KINDS * resource)
 }
 
 // Grants a free unit of resource `index` to the first in line, if there is both. One

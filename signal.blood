@@ -69,7 +69,7 @@ pub fn Sim.fire(mut sim: Sim, s: SignalId, value: f64) {
     }
     sim.signals[s.index].state = .Fired
     sim.signals[s.index].value = value
-    let _ = sim.cal.schedule_now(.Normal, 0, KIND_SIGNALLED + KINDS * s.index)
+    post(mut sim.cal, .Normal, 0, KIND_SIGNALLED + KINDS * s.index)
 }
 
 /// Makes process `pid`, which must be the running process, wait for signal `s`. If the

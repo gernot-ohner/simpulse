@@ -78,6 +78,41 @@ impl<T: Time + std.Copy + std.Storable> std.Ord for Entry<T> {
     fn unordered(x: Entry<T>) -> bool { false }
 }
 
+// An event at the current time that cannot be cancelled. Its priority is that of its list.
+@derive(Copy)
+priv struct Post { seq: u64, target: u64, tag: u64 }
+
+// A queue of posts. The sequence numbers rise, so the first is the next to be executed.
+priv struct Posts {
+    list: Vec<Post>,
+    // The position of the first. The list is empty when there is none.
+    head: u64,
+}
+
+priv fn Posts.pop(mut q: Posts) -> Post {
+    let first = q.list[q.head]
+    q.head += 1
+    if q.head == q.list.len() {
+        q.list.clear()
+        q.head = 0
+    } else if q.head >= 1000 && q.head >= q.list.len() / 2 {
+        q.compact()
+    }
+    first
+}
+
+priv fn Posts.len(q: Posts) -> u64 { q.list.len() - q.head }
+
+// Gives up the room of the posts that have been taken, which matters if the list is never
+// empty.
+@cold
+priv fn Posts.compact(mut q: Posts) {
+    let left = q.list.len() - q.head
+    for i in 0..left { q.list[i] = q.list[q.head + i] }
+    q.list.truncate(left)
+    q.head = 0
+}
+
 /// The future event list and the clock.
 ///
 /// Cancelling is lazy: a cancelled event stays in the heap and is dropped when it reaches
@@ -89,17 +124,21 @@ pub struct Calendar<T: Time + std.Copy + std.Storable> {
     pub trace: Trace<T>,
     priv next_seq: u64,
     priv heap: std.BinaryHeap<Entry<T>>,
+    // Events that `post` made, by priority. They are at the current time, so that nothing but
+    // `next_entry` may move the clock while there are any.
+    priv urgent: Posts,
+    priv normal: Posts,
     // slots[i] is seq + 1 of the pending event that owns slot i, or 0 if the slot is free.
     // A heap entry whose slot no longer holds its own seq + 1 is stale.
     priv slots: Vec<u64>,
     priv free: Vec<u64>,
-    // Pending entries, stops included, and how many of them are stops.
+    // Pending entries of the heap, stops included, and how many of them are stops.
     priv pending: u64,
     priv stops: u64,
 }
 
 pub fn Calendar.new<T: Time + std.Copy + std.Storable>() -> Calendar<T> {
-    Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, heap: std.BinaryHeap.new(), slots: Vec.new(), free: Vec.new(), pending: 0, stops: 0 }
+    Calendar { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, heap: std.BinaryHeap.new(), urgent: Posts { list: [], head: 0 }, normal: Posts { list: [], head: 0 }, slots: Vec.new(), free: Vec.new(), pending: 0, stops: 0 }
 }
 
 /// Schedules an event `delay` after the current time.
@@ -114,6 +153,17 @@ pub fn Calendar.schedule<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, 
 /// Schedules an event at the current time. Unlike `schedule` it cannot fail.
 pub fn Calendar.schedule_now<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, priority: Priority, target: u64, tag: u64) -> EventId {
     c.insert(c.now, priority, target, tag, false)
+}
+
+// Schedules an event at the current time that is never cancelled. It takes its place among the
+// others as if `schedule_now` had made it, but needs no slot and does not go through the heap.
+priv fn post<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, priority: Priority, target: u64, tag: u64) {
+    let seq = c.next_seq
+    c.next_seq = seq + 1
+    match priority {
+        .Urgent => c.urgent.list.push(Post { seq, target, tag }),
+        .Normal => c.normal.list.push(Post { seq, target, tag })
+    }
 }
 
 /// Sets a stop at `time`: when `step` reaches it, it returns `Step.Stopped` and executes
@@ -176,22 +226,52 @@ pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> S
 // slot of an entry is the one it had until this call.
 priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Option<Entry<T>> {
     loop {
+        if c.post_leads() is .Some(priority) {
+            let p = match priority {
+                .Urgent => c.urgent.pop(),
+                .Normal => c.normal.pop()
+            }
+            let event = Event { time: c.now, priority, seq: p.seq, target: p.target, tag: p.tag }
+            c.log(event)
+            break .Some(Entry { event, slot: NOTHING, stop: false })
+        }
         let .Some(e) = c.heap.pop() else { break .None }
         if !c.is_pending(e) { continue }
         c.release(e.slot, e.stop)
         c.now = e.event.time
-        if !e.stop {
-            let ev = e.event
-            c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
-        }
+        if !e.stop { c.log(e.event) }
         break .Some(e)
     }
+}
+
+// Whether a post comes before everything in the heap, and in which list it is.
+priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> Option<Priority> {
+    let urgent = !c.urgent.list.is_empty()
+    if !urgent && c.normal.list.is_empty() { return .None }
+    let priority = if urgent { Priority.Urgent } else { Priority.Normal }
+    if c.heap.peek_view() is .Some(top) && !Time.before<T>(c.now, top.event.time) {
+        let seq = if urgent { c.urgent.list[c.urgent.head].seq } else { c.normal.list[c.normal.head].seq }
+        let e = top.event
+        if e.priority.rank() < priority.rank() || (e.priority == priority && e.seq < seq) { return .None }
+    }
+    .Some(priority)
+}
+
+priv fn Calendar.log<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, e: Event<T>) {
+    c.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind: e.tag, process: e.target, resource: .None, detail: 0 })
 }
 
 /// The event that `step` would execute next, or `.None` if nothing is pending or a stop
 /// comes first.
 pub fn Calendar.peek<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Option<Event<T>> {
     loop {
+        if c.post_leads() is .Some(priority) {
+            let p = match priority {
+                .Urgent => c.urgent.list[c.urgent.head],
+                .Normal => c.normal.list[c.normal.head]
+            }
+            break .Some(Event { time: c.now, priority, seq: p.seq, target: p.target, tag: p.tag })
+        }
         let top = match c.heap.peek_view() {
             .Some(e) => e,
             .None => { break .None }
@@ -203,7 +283,7 @@ pub fn Calendar.peek<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> O
 
 /// The number of events pending. Stops do not count.
 pub fn Calendar.len<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -> u64 {
-    c.pending - c.stops
+    c.pending - c.stops + c.urgent.len() + c.normal.len()
 }
 
 /// Executes events until nothing is pending or a stop is reached. Returns how many it

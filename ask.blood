@@ -68,7 +68,7 @@ priv fn new_ask(mut sim: Sim, kind: AskKind, object: u64, pid: u64) -> Ticket {
 // The ask in `slot` gets what it wants. An event tells its process.
 priv fn serve(mut sim: Sim, slot: u64) {
     sim.asks[slot].state = .Granted
-    let _ = sim.cal.schedule_now(.Normal, sim.asks[slot].pid, KIND_GRANTED + KINDS * slot)
+    post(mut sim.cal, .Normal, sim.asks[slot].pid, KIND_GRANTED + KINDS * slot)
 }
 
 priv fn free_ask(mut sim: Sim, slot: u64) {
