@@ -26,7 +26,10 @@ impl simpulse.Process for Actor {
                     sim.spawn(mut born, Actor.Arriving { id: i, service: sim.series_value(services, i), servers })
                     i += 1
                 }
-                if i == sim.series_len(gaps) { return Actor.Done }
+                if i == sim.series_len(gaps) {
+                    sim.end(pid, 0.0)
+                    return Actor.Done
+                }
                 sim.hold(pid, sim.series_value(gaps, i))
                 Actor.Source { next: i, gaps, services, servers }
             }
@@ -45,6 +48,7 @@ impl simpulse.Process for Actor {
             .Serving { id, arrived, unit } => {
                 sim.observe(system_key(id), sim.now() - arrived)
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Actor.Done
             }
             .Done => Actor.Done
@@ -60,6 +64,10 @@ impl simpulse.Process for Actor {
             .Done => {}
         }
     }
+
+    // A process ends only in the step that makes it `Done`, and `close` does nothing with that. So one
+    // that has ended never holds a unit, and the kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 /// What the simulation noted, by customer in order of arrival. A customer the run did not
@@ -74,14 +82,20 @@ pub struct Served {
     pub wakes: u64,
 }
 
-/// Runs every customer of `inputs` through a first-come-first-served queue with `servers`
-/// servers, until the last one has left.
-pub fn simulate(servers: u64, inputs: Inputs) -> Served fails { simpulse.ModelError } {
+// The model, ready to run. Its first process is the source.
+priv fn new_model(servers: u64, inputs: Inputs) -> simpulse.Model<Actor> {
     let m = simpulse.Model.new<Actor>()
     let pool = m.sim.add_resource(servers)
     let gaps = m.sim.add_series(inputs.gaps.clone())
     let services = m.sim.add_series(inputs.services.clone())
     m.spawn(Actor.Source { next: 0, gaps, services, servers: pool })
+    m
+}
+
+/// Runs every customer of `inputs` through a first-come-first-served queue with `servers`
+/// servers, until the last one has left.
+pub fn simulate(servers: u64, inputs: Inputs) -> Served fails { simpulse.ModelError } {
+    let m = new_model(servers, inputs)
     m.run()
     let report = simpulse.Model.finish(move m)?
     let n = inputs.gaps.len()
