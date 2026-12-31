@@ -17,7 +17,9 @@ import {
   everyToRate,
   LIMITS,
   nearestStop,
+  opensAtLab,
   parseState,
+  PICTURED_DAY,
   RATE_STOPS,
   rateToEvery,
   scenarioOf,
@@ -36,6 +38,7 @@ const QUIET_MS = 300; // the address changes, and a screen reader speaks, once t
 const RETRY_MS = 5000; // after the browser refused to write the address
 const PLAY_FRAME_MS = 60;
 const CONFIRM_MS = 2500;
+const stillness = matchMedia('(prefers-reduced-motion: reduce)');
 
 const byId = (id) => document.getElementById(id);
 const setText = (id, text) => { byId(id).textContent = text; };
@@ -811,7 +814,6 @@ function connectMoment() {
     writeAddress();
   });
   // Playing is motion; the slider shows the same moments one at a time.
-  const stillness = matchMedia('(prefers-reduced-motion: reduce)');
   const offerPlaying = () => {
     if (stillness.matches) stopPlaying();
     byId('play').hidden = stillness.matches;
@@ -833,6 +835,149 @@ function connectMoment() {
   new ResizeObserver(() => {
     if (current) drawLane(byId('lane'), { servers: current.model.servers, inSystem: current.result.inSystem[current.moment] });
   }).observe(byId('lane'));
+}
+
+// ---- The introduction ------------------------------------------------------
+
+/** Brings a part of the page to the top of the window. */
+const goTo = (part, behavior) => part.scrollIntoView({ behavior, block: 'start' });
+
+// The links of the introduction leave the address alone: it holds the state of the lab.
+for (const link of document.querySelectorAll(':is(.first, .story) a[href^="#"]')) {
+  link.addEventListener('click', (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; // a new tab or window
+    event.preventDefault();
+    const part = document.querySelector(link.getAttribute('href'));
+    part.focus({ preventScroll: true });
+    goTo(part, stillness.matches ? 'instant' : 'smooth');
+  });
+}
+
+/** Only the page of a public repository has a command to copy: see web/go-public.mjs. */
+function connectCommand() {
+  const button = byId('copy-command');
+  const reset = afterQuiet(CONFIRM_MS, () => { button.textContent = 'Copy'; });
+  button?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(byId('command').textContent);
+      button.textContent = 'Copied';
+      setText('announce', 'Command copied');
+      reset();
+    } catch {
+      getSelection().selectAllChildren(byId('command')); // to be copied by hand
+    }
+  });
+}
+
+const DAY_WIDTH = 260; // the picture is drawn this wide and scaled to its place
+const IN_SIGHT = 0.2; // the share of it that has to be on screen for it to move
+
+/** Runs the day in the picture on the engine, once for each line, in a worker of its own. */
+function runDay(doctors) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    const results = [];
+    const end = (settle, value) => {
+      worker.terminate();
+      settle(value);
+    };
+    worker.addEventListener('message', ({ data: { id, result, error } }) => {
+      if (error !== undefined || result.mock || result.oracleMismatches > 0) return end(reject, error);
+      results[id] = result;
+      if (results.filter(Boolean).length === doctors.length) end(resolve, results);
+    });
+    worker.addEventListener('error', (event) => {
+      event.preventDefault();
+      end(reject, event.message);
+    });
+    doctors.forEach((servers, id) => {
+      const { unit: _unit, ...model } = PICTURED_DAY;
+      worker.postMessage({ id, model: { ...model, servers } });
+    });
+  });
+}
+
+/**
+ * The file has a still picture of the day, recorded from the engine, and it stays when the
+ * engine or the motion is not to be had. Otherwise the day is run and played once while it
+ * is on screen, and rests at its longest line again.
+ */
+function connectDay() {
+  const hosts = [...document.querySelectorAll('.day .lane')];
+  const button = byId('play-day');
+  let results = null;
+  let onScreen = false;
+  let playing = false;
+  let hour = 0; // of the simulated day
+  let shownAt = 0; // when the last frame was drawn
+  let frame = null;
+
+  const step = () => results[0].endTime / (results[0].inSystem.length - 1);
+  const show = (text) => {
+    hosts.forEach((host, i) => {
+      const { inSystem, endTime } = results[i];
+      const last = inSystem.length - 1;
+      const point = Math.min(last, Math.round((hour / endTime) * last));
+      drawLane(host, { servers: Number(host.dataset.doctors), inSystem: inSystem[point] }, DAY_WIDTH);
+    });
+    setText('day-moment', `${text} ${formatDuration(hour, PICTURED_DAY.unit, PICTURED_DAY.unit)}`);
+  };
+  const showLongest = () => {
+    hour = indexOfMaximum(results[0].inSystem) * step();
+    show('The longest line, after');
+  };
+
+  // Asks for frames only while there is something to move.
+  const advance = (now) => {
+    frame = null;
+    if (!playing || !onScreen) return;
+    if (now - shownAt >= PLAY_FRAME_MS) {
+      shownAt = now;
+      hour += step();
+      if (hour > Math.max(...results.map(({ endTime }) => endTime))) {
+        setPlaying(false);
+        showLongest();
+        hour = 0;
+        return;
+      }
+      show('After');
+    }
+    frame = requestAnimationFrame(advance);
+  };
+  const setPlaying = (on) => {
+    playing = on;
+    button.textContent = on ? 'Pause' : 'Play the day';
+    if (on) frame ??= requestAnimationFrame(advance);
+  };
+  const offerPlaying = () => {
+    button.hidden = !results || stillness.matches;
+    if (results && stillness.matches) {
+      setPlaying(false);
+      showLongest();
+      hour = 0;
+    }
+  };
+  const start = async () => {
+    try {
+      results = await runDay(hosts.map((host) => Number(host.dataset.doctors)));
+    } catch {
+      return; // the recorded picture stays; the lab says what is wrong
+    }
+    setText('day-source', 'Run in your browser just now.');
+    offerPlaying();
+    if (!stillness.matches) setPlaying(true);
+  };
+
+  button.addEventListener('click', () => setPlaying(!playing));
+  stillness.addEventListener('change', offerPlaying);
+  let asked = false;
+  new IntersectionObserver((entries) => {
+    onScreen = entries.at(-1).intersectionRatio >= IN_SIGHT;
+    if (!onScreen) return;
+    if (!asked) start();
+    asked = true;
+    if (playing) setPlaying(true);
+  }, { threshold: IN_SIGHT }).observe(document.querySelector('.day'));
 }
 
 // ---- Start ----------------------------------------------------------------
@@ -871,5 +1016,12 @@ if (replaced.length > 0) {
 }
 if (link.problems.some(isBaseline)) noteNoBaseline();
 showSettings();
+// Someone who shares a result shares the lab. A reload, or Back, stays where it was, and a
+// link to a part of the page goes to that part; the browser does both.
+const opened = performance.getEntriesByType('navigation')[0]?.type ?? 'navigate';
+if (opened === 'navigate' && !location.hash && opensAtLab(link)) goTo(byId('lab'), 'instant');
+document.documentElement.classList.remove('opening');
 flushAddress();
 run();
+connectDay();
+connectCommand();

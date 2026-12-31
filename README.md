@@ -210,7 +210,7 @@ It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.
 
 ## Live queue lab
 
-`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 68,664 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts.
+`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 68,664 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts. It opens with an introduction that says what simpulse is, and a link to a changed or compared run opens at the lab below it.
 
 ```
 python3 -m http.server --directory web/site 8765
@@ -228,6 +228,18 @@ The lab is published at <https://simpulse.ohner.dev>, as the static assets of a 
 A new version took under a minute to reach the address; in the first seconds some files answered with HTTP 500.
 
 `web/build.sh` rebuilds `lab.wasm`; it needs `wasm-ld` from LLVM 21 or later (`BLOOD_WASM_LD` names it), which CI does not have. The file is therefore committed, with a fingerprint of its sources in `web/site/lab.wasm.sources`. CI runs `web/sources.sh --check`, which fails when the library or the model has changed without a rebuild, then `node web/site/engine.test.mjs` and `node web/site/page.test.mjs`. The second also drives the page in headless Chrome.
+
+### When the repository goes public
+
+The page keeps quiet about this repository while it is private. The "Install" section, the "Install" and "Source" links and the matching status are kept in `web/when-public/`, which is not published, and `web/go-public.mjs` puts them into the page. `node web/go-public.mjs --check` prints `private` or `public`.
+
+1. Make the repository public.
+2. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`.
+3. Try the command of [Install](#install) in a new package, without your own access to the repository.
+4. Run `node web/go-public.mjs`. Running it again changes nothing.
+5. In [Install](#install), take out what is only true before the release: that there is no tag yet, and what people with access can do meanwhile.
+6. Run `node web/site/page.test.mjs`. It tests the page in the state it is in, and fails when the page, this file and `package.blood` disagree about the version.
+7. Commit, and republish the page as described above.
 
 ## Contents
 

@@ -48,9 +48,13 @@ export function lineCapacity(length) {
   return Math.floor(total / DOT_SPACING) + 1;
 }
 
-/** Draws the line and the servers; returns how many waiting customers did not fit. */
-export function drawLane(host, { servers, inSystem }) {
-  const width = host.clientWidth;
+/**
+ * Draws the line and the servers; returns how many waiting customers did not fit. The
+ * picture is as wide as its host or, given a `scaledFrom`, drawn that wide and then scaled
+ * to the host as a whole.
+ */
+export function drawLane(host, { servers, inSystem }, scaledFrom = null) {
+  const width = scaledFrom ?? host.clientWidth;
   if (!width) return 0;
   const serving = Math.min(servers, inSystem);
   const waiting = inSystem - serving;
@@ -59,7 +63,8 @@ export function drawLane(host, { servers, inSystem }) {
   const size = gap * SERVER_SHARE;
   const serversWidth = columns * gap;
   const length = width - serversWidth - 14;
-  const svg = svgElement('svg', { width, height: HEIGHT, 'aria-hidden': 'true' });
+  const extent = scaledFrom ? { viewBox: `0 0 ${width} ${HEIGHT}` } : { width, height: HEIGHT };
+  const svg = svgElement('svg', { ...extent, 'aria-hidden': 'true' });
 
   const start = EDGE + TURN;
   svg.append(

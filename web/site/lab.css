@@ -87,7 +87,7 @@ html { scroll-padding-top: 7.5rem; }
 .wrap { width: min(100% - 2.5rem, 72rem); margin-inline: auto; }
 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.band :focus-visible { outline-color: var(--band-focus); }
+:is(.band, .first) :focus-visible { outline-color: var(--band-focus); }
 
 .visually-hidden {
   position: absolute;
@@ -102,6 +102,78 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; touch-action: manipulation; }
 button:disabled { cursor: default; opacity: 0.6; }
 
+/* ---- The introduction ---- */
+
+/* While a link is on its way to the lab, for a second at most: see the head of index.html. */
+.opening body { animation: opening 1s step-end; }
+@keyframes opening { from { visibility: hidden; } to { visibility: visible; } }
+
+/* The headline is read first, though the bar is above it. */
+.first { display: grid; grid-template-rows: 1fr auto; min-height: 100vh; min-height: 100svh; background: var(--band); color: var(--band-ink); }
+.opening-text { display: grid; grid-template: "bar" auto "headline" 1fr "what" auto "go" auto / minmax(0, 1fr); padding-block: 1rem 2rem; }
+.bar { grid-area: bar; display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.75rem; }
+.bar p { font: 700 1.375rem/1 var(--sign); }
+.bar nav { display: flex; gap: 0.25rem; margin-right: -0.75rem; }
+.bar a { padding: 0.6rem 0.75rem; color: var(--band-ink-2); text-decoration: none; }
+.bar a:hover { color: var(--band-ink); text-decoration: underline; text-underline-offset: 0.3em; }
+.first h1 { grid-area: headline; align-self: end; margin-block: 1.75rem 1.5rem; font-size: clamp(2.5rem, 13vw, 6.5rem); line-height: 0.98; letter-spacing: -0.015em; text-wrap: balance; }
+.what { max-width: 46rem; margin-bottom: 1.4rem; color: var(--band-ink-2); font-size: 1.25rem; line-height: 1.45; text-wrap: pretty; }
+.what strong { color: var(--band-ink); font-weight: 600; }
+.try { display: inline-block; padding: 0.7rem 1.4rem; border-radius: 8px; background: var(--chosen); color: var(--on-chosen); font-weight: 600; line-height: 1.4; text-decoration: none; }
+.try:hover { background: var(--band-ink); }
+
+.story { padding-block: 1.5rem 6rem; }
+.story section { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 1.25rem 4rem; align-items: start; padding-top: 5.5rem; scroll-margin-top: -10rem; }
+.story h2 { font-size: clamp(2rem, 6.2vw, 3.5rem); line-height: 1.02; letter-spacing: -0.01em; }
+.story section > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding-top: 0.4rem; }
+.story p { max-width: 38rem; text-wrap: pretty; }
+.story .try { background: var(--accent); color: var(--on-accent); }
+.story .try:hover { background: var(--ink); color: var(--page); }
+
+/* What is set in this face is meant literally: a measured fact, a call, a command. */
+.literal, .story code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+.literal { color: var(--ink-2); font-size: 0.8125rem; line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Both bars are drawn to the same scale. */
+.race { display: grid; gap: 0.8rem; }
+.race div { display: grid; grid-template-columns: 1fr auto; line-height: 1.4; }
+.race dd { font-variant-numeric: tabular-nums; font-weight: 600; }
+.race div::after { content: ""; grid-column: 1 / -1; height: 14px; margin-top: 0.25rem; border-radius: 3px; background: var(--earlier); }
+.race div:first-child::after { width: calc(100% * 0.12 / 5.5); min-width: 3px; background: var(--serving); }
+
+.story .parts { grid-template-columns: minmax(0, 1fr); row-gap: 2.25rem; }
+.parts h2 { max-width: 16em; }
+.parts dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.25rem 3rem; }
+.parts dt { font: 700 1.375rem/1.2 var(--sign); }
+.parts dd { margin-top: 0.35rem; text-wrap: pretty; }
+
+.command { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.5rem 0.5rem 1rem; border: 1px solid var(--control-edge); border-radius: 8px; background: var(--panel); }
+.command code { flex: 1; min-width: 0; font-size: 0.9375rem; overflow-x: auto; }
+.command span { white-space: nowrap; }
+.command button { flex: none; min-width: 5.5rem; min-height: 2.75rem; padding: 0.3rem 0.9rem; border: 1px solid var(--control-edge); border-radius: 6px; background: var(--field); }
+.command button:hover { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.story pre { max-width: 100%; margin: 0 0 0.7rem; padding: 0.9rem 1rem; overflow-x: auto; border-radius: 8px; background: var(--panel); font-size: 0.8125rem; line-height: 1.55; }
+
+/* The product itself: the lab's picture of the line, on the colour of its board. */
+.day { background: var(--board); padding-block: 1.1rem 1rem; }
+.lines { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 3rem; }
+.with { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; font-weight: 600; line-height: 1.3; }
+.with .wait { color: var(--band-ink-2); font-size: 0.875rem; font-weight: 400; }
+.with b { margin-left: 0.3rem; color: var(--band-ink); font: 700 1.75rem/1.2 var(--sign); white-space: nowrap; }
+.day .lane { min-height: 0; margin-top: 0.4rem; aspect-ratio: 260 / 78; }
+.day figcaption p { text-wrap: balance; }
+.day figcaption { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 2rem; align-items: center; margin-top: 0.7rem; color: var(--band-ink-2); font-size: 0.875rem; line-height: 1.4; }
+.day-control { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; min-height: 2.5rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day button { min-width: 7.5rem; min-height: 2.5rem; padding: 0.3rem 0.9rem; border: 1.5px solid var(--band-edge); border-radius: 8px; background: none; color: var(--band-ink); }
+.day button:hover { border-color: var(--band-ink); }
+@media (forced-colors: none) {
+  .day { --waiting: #ffc93c; --serving: var(--chosen); --rope: #17505f; }
+}
+
+/* The lab starts at the top of the window, although other targets keep clear of the board. */
+#lab { scroll-margin-top: -7.5rem; }
+:is(#lab, #install):focus { outline: none; } /* the focus comes here with the visitor, who sees where that is */
+
 /* ---- Notice and band ---- */
 
 .mock-note {
@@ -114,7 +186,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 .band { background: var(--band); color: var(--band-ink); padding-block: 1.1rem 1rem; }
 
 .intro { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem 2rem; align-items: center; }
-.intro h1 { font-size: 2.25rem; line-height: 1; white-space: nowrap; }
+.intro h2 { font-size: 2.25rem; line-height: 1; white-space: nowrap; }
 .intro p { color: var(--band-ink-2); max-width: 47rem; line-height: 1.45; text-wrap: pretty; }
 .no-script { margin-top: 1rem; font-weight: 600; }
 
@@ -395,7 +467,7 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
 
 @media (max-width: 48rem) {
   .band { padding-block: 0.9rem 0.8rem; }
-  .intro h1 { font-size: 1.75rem; }
+  .intro h2 { font-size: 1.75rem; white-space: normal; }
   .intro p { font-size: 0.9375rem; }
   .scenarios { grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.8rem; }
   .scenarios button { align-content: center; }
@@ -427,6 +499,38 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
   .staffing button { min-width: 0; padding-inline: 0.4rem; }
 }
 
+@media (max-width: 62rem) {
+  .lines { column-gap: 2rem; }
+  .story section { grid-template-columns: minmax(0, 1fr); padding-top: 4.5rem; }
+  .parts dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 48rem) {
+  .opening-text { padding-block: 0.5rem 1.25rem; }
+  .first h1 { margin-block: 1rem; }
+  .what { margin-bottom: 1rem; font-size: 1.0625rem; line-height: 1.4; }
+  .day { padding-block: 0.8rem 0.4rem; }
+  .lines { column-gap: 1.25rem; }
+  .with { font-size: 0.875rem; }
+  .with .wait { font-size: 0.75rem; }
+  .with b { margin-left: 0; font-size: 1.25rem; }
+  .day .lane { margin-top: 0.2rem; }
+  .day figcaption { grid-template-columns: minmax(0, 1fr); margin-top: 0.4rem; gap: 0; font-size: 0.8125rem; line-height: 1.35; }
+  .day-control, .day button { min-height: 2.75rem; }
+  .story { padding-block: 0 4rem; }
+  .story section { padding-top: 3.5rem; }
+}
+
+@media (max-width: 30rem) {
+  .bar p { font-size: 1.125rem; }
+  .bar nav { gap: 0; margin-right: -0.4rem; }
+  .bar a { padding-inline: 0.4rem; font-size: 0.875rem; line-height: 1.75rem; }
+  .parts dl { grid-template-columns: minmax(0, 1fr); gap: 1.6rem; }
+  .command { display: grid; padding: 0.6rem; }
+  .command code { font-size: 0.75rem; }
+  .command button { width: 100%; }
+}
+
 /* The two tables take the width they are given, whatever the visitor's fonts: columns of a
    fixed share, and text that wraps inside them where the screen is small. A table laid out
    by its content grows past its column where the fonts are wider than the ones named above. */
@@ -444,7 +548,7 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
 }
 
 @media (max-width: 22rem) {
-  .intro h1 { font-size: 1.5rem; }
+  .intro h2 { font-size: 1.5rem; }
   .copy { min-width: 0; }
   .board dd { font-size: 1.125rem; }
   .board .lead dd:not(.change) { font-size: 1.375rem; }

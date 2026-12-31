@@ -53,6 +53,12 @@ export const SCENARIOS = [
 
 export const DEFAULTS = { ...SCENARIOS[0].settings, customers: 10_000, seed: 1 };
 
+/**
+ * The day in the picture of the introduction: the clinic, for 100 patients. The seed is one
+ * whose average waits, with 3 and with 4 doctors, are close to those of the long run.
+ */
+export const PICTURED_DAY = { ...SCENARIOS[0].settings, customers: 100, seed: 710 };
+
 /** The scenario that these settings are, or undefined once one of them was changed. */
 export const scenarioOf = (settings) =>
   SCENARIOS.find((scenario) => Object.entries(scenario.settings).every(([key, value]) => settings[key] === value));
@@ -299,3 +305,9 @@ export function parseState(query) {
   }
   return state;
 }
+
+/**
+ * Whether a link with this state opens at the lab and not at the introduction: it does when
+ * it carries anything but the defaults, or something the lab has to say it replaced.
+ */
+export const opensAtLab = ({ problems, ...state }) => problems.length > 0 || stateToQuery(state) !== toQuery(DEFAULTS);
