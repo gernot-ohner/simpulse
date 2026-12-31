@@ -29,7 +29,7 @@ priv enum AskState {
     Queued,
     // It has a unit, and the event that tells the process is on the event list.
     Granted,
-    // The process has been told and has not collected the unit yet.
+    // The event of the grant has been executed, and the unit has not been collected yet.
     Parked,
     // Cancelled, while a queue or an event still names its slot.
     Cancelled,
@@ -42,6 +42,10 @@ priv struct Ask {
     pid: u64,
     resource: u64,
     state: AskState,
+    // The condition it is in; see `link_to`.
+    link: u64,
+    // The next ask of the process that is Parked, or NOTHING.
+    next: u64,
 }
 
 /// The resource this unit belongs to.
@@ -61,9 +65,8 @@ pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
 /// step that asked for it. The ticket withdraws the request (`sim.cancel`, `sim.leave`).
 pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
-    let serial = sim.next_ask
-    sim.next_ask = serial + 1
-    let ask = Ask { serial, pid, resource: r.index, state: .Queued }
+    let serial = next_serial(mut sim)
+    let ask = Ask { serial, pid, resource: r.index, state: .Queued, link: link_to(sim, pid), next: NOTHING }
     let slot = sim.free_asks.pop() catch {
         NotFound { .. } => {
             sim.asks.push(ask)
@@ -82,9 +85,18 @@ pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) -> Ticket {
 pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
     if sim.delivered == NOTHING { return .None }
     let slot = sim.delivered
-    sim.delivered = NOTHING
     let resource = sim.asks[slot].resource
-    free_ask(mut sim, slot)
+    unpark(mut sim, slot)
+    .Some(Unit { resource })
+}
+
+/// Hands over the unit of a request that was granted while it was in a condition. `.None` if
+/// the grant has not happened yet, or the unit has been collected already. The ticket of
+/// another process is a model error.
+pub fn Sim.collect_for(mut sim: Sim, t: Ticket) -> Option<Unit> {
+    if !owns(mut sim, t) || !is_parked(sim, t) { return .None }
+    let resource = sim.asks[t.slot].resource
+    unpark(mut sim, t.slot)
     .Some(Unit { resource })
 }
 
@@ -134,6 +146,31 @@ priv fn grant_next(mut sim: Sim, index: u64) {
 priv fn free_ask(mut sim: Sim, slot: u64) {
     sim.asks[slot].state = .Over
     sim.free_asks.push(slot)
+    let link = sim.asks[slot].link
+    if link % 2 == 1 { drop_member(mut sim, link / 2) }
+}
+
+// The event of the grant has been executed: the unit waits at the ask.
+priv fn park(mut sim: Sim, slot: u64) {
+    let pid = sim.asks[slot].pid
+    sim.asks[slot].state = .Parked
+    sim.asks[slot].next = sim.lives[pid].parked
+    sim.lives[pid].parked = slot
+}
+
+// The unit of a parked ask has gone, and with it the ask.
+priv fn unpark(mut sim: Sim, slot: u64) {
+    if sim.delivered == slot { sim.delivered = NOTHING }
+    let next = sim.asks[slot].next
+    let pid = sim.asks[slot].pid
+    if sim.lives[pid].parked == slot {
+        sim.lives[pid].parked = next
+    } else {
+        let at = sim.lives[pid].parked
+        while sim.asks[at].next != slot { at = sim.asks[at].next }
+        sim.asks[at].next = next
+    }
+    free_ask(mut sim, slot)
 }
 
 // See `Sim.cancel`. As in SimPy, no event is made and nobody else is served.
@@ -162,8 +199,7 @@ priv fn leave_ask(mut sim: Sim, t: Ticket) -> bool {
             true
         }
         .Parked => {
-            sim.delivered = NOTHING
-            free_ask(mut sim, t.slot)
+            unpark(mut sim, t.slot)
             give_back(mut sim, ask.resource)
             true
         }

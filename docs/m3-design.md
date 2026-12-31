@@ -82,9 +82,9 @@ A SimPy process is an event that happens when its generator returns. A state mac
 
 ### Conditions
 
-`any_of` and `all_of` take tickets and return a ticket. The members then report to the condition and no longer wake the process. When the condition is decided it makes a normal event of its own, so the process is woken one event later than the member that decided it, and what happens in between counts (5.1, 5.3). On `Met` the process asks `sim.happened(t)` about each member; that is SimPy's `t in result`, and false for a request that is granted but not processed (5.4). Nothing is cancelled (5.8). Members that have happened already count at once, and the condition still costs its event (5.6); one without members is met at once (5.7). A ticket given twice counts twice (5.5).
+`any_of` and `all_of` take tickets and return a ticket. The members then report to the condition and no longer wake the process. When the condition is decided it makes a normal event of its own, so the process is woken one event later than the member that decided it, and what happens in between counts (5.1, 5.3). On `Met` the process asks `sim.happened(t)` about each member; that is SimPy's `t in result`, and false for a request that is granted but not processed (5.4). Nothing is cancelled (5.8). Members that are over already count at once, and the condition still costs its event (5.6). simpulse cannot tell a wait that has happened from one that was given up, so a request that was cancelled in the queue counts too, where in SimPy it never happens; one without members is met at once (5.7). A ticket given twice is met by one event, as in SimPy (5.5).
 
-Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. An interrupt detaches the process and leaves the condition alone (5.14).
+Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way keeps its record of 72 bytes, so that `happened` never says it was met. An interrupt detaches the process and leaves the condition alone (5.14); the process may go back to it with `rejoin`, or use its members for another condition, but not both (`TicketInUse`).
 
 A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`. After every step, a unit on a ticket of the process that is in no condition the process still waits for is an `UncollectedGrant`. A request that lost an `any_of` is again the process's own, as after an interrupt: leave it or be woken by it. Reneging is then
 
@@ -100,7 +100,7 @@ Without `any_of`, a process may keep both tickets itself and give the other up w
 
 ## 3. What the traces show
 
-The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `any`, `all`. An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
+The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `either` (`request | timeout`), `both` (`signal & timeout`, or that `| timeout`), `pair` (two requests at once). An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
 
 ## 4. The later types
 
@@ -138,8 +138,14 @@ To be filled in at Stage 4.
 Constructs of SimPy that simpulse does not have:
 
 - **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
-- **One ticket in two live conditions**, as in `(a & b) | (a & c)`. A ticket reports to one place. For a signal or the end of a process the model waits twice, which gives two tickets; for a hold or a request it is the model error `TicketInUse`.
+- **One ticket in two conditions that the process waits for**, as in `(a & b) | (a & c)`. A ticket reports to one place. For a signal or the end of a process the model waits twice, which gives two tickets; for a hold or a request it is the model error `TicketInUse`.
 - **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
 - `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
+
+Where SimPy loses something without a word, simpulse reports it. These behaviours are listed in `docs/simpy-suspected-bugs.md`:
+
+- 1.7, releasing a request that is still queued: impossible, since there is no `Unit` to release before the grant.
+- 1.9, a grant that arrives while patience runs out: `leave` gives the unit back, and after a `cancel` that came too late the `Granted` wake brings it.
+- 2.4, the request of an interrupted process: the grant wakes the process, and `UncollectedGrant` ends the run if it ignores the unit. The same holds for a request that lost an `any_of`.
 
 Beyond SimPy: cancelling a hold, and waiting for several things without a condition.

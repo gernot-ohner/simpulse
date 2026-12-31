@@ -4,9 +4,13 @@ namespace simpulse
 @derive(Copy)
 priv struct Life {
     // Raised when the process is interrupted or ends. A wait counts only while the process
-    // has the epoch in which it began to wait; see `Sim.hold_epochs`.
+    // has the epoch in which it began to wait; see `link_to`.
     epoch: u64,
     ended: bool,
+    // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.
+    end: u64,
+    // The first of the asks whose units it has not collected, or NOTHING; see `Ask.next`.
+    parked: u64,
 }
 
 // An interrupt on its way. Interrupts are urgent events at the current time, so they are
@@ -18,9 +22,9 @@ priv struct Blow { cause: f64, by: Option<u64> }
 /// before the normal events of this time and after the step that sends the interrupt. If it
 /// has ended by then, the interrupt is dropped.
 ///
-/// The interrupt takes the target away from what it waits for, except from a request. A hold
-/// happens all the same and wakes nobody; `sim.rejoin` waits for it again and `sim.cancel`
-/// removes it. A request keeps its place in the queue and will wake the process when it is
+/// The interrupt takes the target away from what it waits for, except from a request. A
+/// hold, a signal, the end of a process or a condition happens all the same and wakes
+/// nobody; `sim.rejoin` waits for it again. A request keeps its place in the queue and will wake the process when it is
 /// granted, unless the process cancels it.
 ///
 /// Interrupting a process that has ended, or the running process itself, is a model error.
@@ -44,13 +48,32 @@ pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
 
 /// Ends process `pid`, which must be the running process and makes this call in its last
 /// step. It is never woken again. What it was waiting for happens without it, and a request
-/// that it left in a queue is a model error when it is granted.
+/// that it left in a queue is a model error when it is granted. Those who wait for the end
+/// (`sim.await_end`) are woken with `value` by a normal event, which is made when the step
+/// returns.
 ///
-/// A process that never calls this counts as alive: it can be interrupted.
+/// A process that never calls this counts as alive: it can be interrupted, and whoever waits
+/// for its end waits for ever.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
     sim.lives[pid].ended = true
     detach(mut sim, pid)
+    need_end(mut sim, pid)
+    let end = sim.lives[pid].end
+    sim.ends[end].state = .Fired
+    sim.ends[end].value = value
+    if sim.running == NOBODY { announce_end(mut sim, pid) } else { sim.ending = true }
+}
+
+/// The value with which process `pid` ended, or `.None` if it has not ended.
+pub fn Sim.end_value(sim: Sim, pid: u64) -> Option<f64> {
+    if !sim.lives[pid].ended { return .None }
+    .Some(sim.ends[sim.lives[pid].end].value)
+}
+
+priv fn announce_end(mut sim: Sim, pid: u64) {
+    sim.ending = false
+    let _ = sim.cal.schedule_now(.Normal, pid, KIND_ENDED)
 }
 
 /// Whether process `pid` has ended.
