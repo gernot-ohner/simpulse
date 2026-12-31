@@ -11,6 +11,8 @@ priv struct Life {
     end: u64,
     // The first of the asks whose units it has not collected, or NOTHING; see `Ask.next`.
     parked: u64,
+    // The latest of its asks that are Spent, or NOTHING; see `Ask.next`.
+    lost: u64,
 }
 
 // An interrupt or a preemption on its way. Interrupts are urgent events at the current time, so they are
