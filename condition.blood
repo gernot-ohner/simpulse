@@ -74,8 +74,9 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticke
             fault(mut sim, .NotYourTicket { pid, owner: t.owner })
             return void_ticket(pid)
         }
-        if is_over(sim, t) { over += 1 }
-        enlist(mut sim, t, slot)
+        let has_happened = is_over(sim, t)
+        if has_happened { over += 1 }
+        enlist(mut sim, t, slot, has_happened)
     }
     // Every member with a link is still to come, except a request whose unit is waiting.
     let need = if any { if over > 0 || tickets.len() == 0 { 0 } else { 1 } } else { to_come(sim, tickets, slot) }
@@ -98,21 +99,21 @@ priv fn to_come(sim: Sim, tickets: [Ticket], slot: u64) -> u64 {
     n
 }
 
-// Makes the wait `t` a member of condition `slot`, unless it is over.
-priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) {
-    if t.kind == ON_SIGNAL && is_due(sim, t) {
-        sim.listeners[t.slot].state = .Dropped
-        return
+// Makes the wait `t` a member of condition `slot`, unless it is over, which `over` tells.
+priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) {
+    if over {
+        if t.kind == ON_SIGNAL && is_due(sim, t) { sim.listeners[t.slot].state = .Dropped }
+        // The unit of a request that has been granted stays with the ticket.
+        if !is_parked(sim, t) { return }
     }
-    // The unit of a request that has been granted stays with the ticket.
-    if is_over(sim, t) && !is_parked(sim, t) { return }
     let link = 2 * slot + 1
-    if link_of(sim, t) == link { return }
+    let before = link_of(sim, t)
+    if before == link { return }
     if t.kind == ON_GROUP && sim.groups[t.slot].robbed {
         fault(mut sim, .TicketInUse { pid: t.owner })
         return
     }
-    if !unjoin(mut sim, t) { return }
+    if !unjoin(mut sim, t, before) { return }
     set_link(mut sim, t, link)
     sim.groups[slot].members += 1
     if t.kind == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
@@ -122,10 +123,9 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) {
     }
 }
 
-// Takes the wait `t` out of the condition it is in, if it is in one. That is refused, as a
-// model error, while the condition needs it.
-priv fn unjoin(mut sim: Sim, t: Ticket) -> bool {
-    let link = link_of(sim, t)
+// Takes the wait `t`, whose link is `link`, out of the condition it is in, if it is in one.
+// That is refused, as a model error, while the condition needs it.
+priv fn unjoin(mut sim: Sim, t: Ticket, link: u64) -> bool {
     if link % 2 == 0 { return true }
     let slot = link / 2
     let g = sim.groups[slot]

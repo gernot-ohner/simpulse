@@ -95,7 +95,7 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
         fault(mut sim, .TicketInUse { pid: t.owner })
         return false
     }
-    if !unjoin(mut sim, t) { return false }
+    if !unjoin(mut sim, t, link) { return false }
     set_link(mut sim, t, link_to(sim, t.owner))
     if t.kind == ON_SIGNAL {
         step_out(mut sim, t.slot)
