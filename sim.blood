@@ -68,6 +68,12 @@ pub enum ModelError {
     FiredTwice { signal: u64 },
     /// `signal` is the index of a signal that the model does not have.
     UnknownSignal { signal: u64 },
+    /// `resource` is the index of a resource that the model does not have.
+    UnknownResource { resource: u64 },
+    /// `container` is the index of a container that the model does not have.
+    UnknownContainer { container: u64 },
+    /// `store` is the index of a store that the model does not have.
+    UnknownStore { store: u64 },
     /// Process `pid` put a wait into a condition while it was waiting for another condition
     /// with it, or went back to a condition whose members it had used for another one.
     TicketInUse { pid: u64 },
