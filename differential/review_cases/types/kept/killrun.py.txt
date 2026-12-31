@@ -1,0 +1,12 @@
+import sys,os,subprocess,re
+S="/private/tmp/claude-502/s/183535959691/scratchpad/m3-types-review"; sys.path.insert(0,S)
+from mutants import X
+D=S+"/ms"; B=os.path.expanduser("~/.blood/bin/blood")
+for id,f,what,old,new,nth in X:
+    if id not in sys.argv[1:]: continue
+    src=open(f"{S}/base/{f}").read(); parts=src.split(old)
+    open(f"{D}/{f}","w").write(old.join(parts[:nth+1])+new+old.join(parts[nth+1:]))
+    r=subprocess.run(["perl","-e","alarm shift; exec @ARGV","200",B,"--db",S+"/db-ms","test","kill_tests.blood","-k","kill"],cwd=D,capture_output=True,text=True)
+    out=r.stdout+r.stderr
+    print(id,"|",what,"|",out.strip().split("\n")[-1],"|",re.findall(r"(?:blood trap|assert failed)[^\n]*",out)[:1],flush=True)
+    open(f"{D}/{f}","w").write(src)
