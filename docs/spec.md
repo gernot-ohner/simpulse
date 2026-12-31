@@ -102,7 +102,9 @@ Services remain the right tool for what is called rarely and where a model shoul
 | `PriorityResource` | Queue ordered by priority, then arrival |
 | `PreemptiveResource` | A higher-priority request interrupts the current holder |
 | `Container` | A level between 0 and a capacity, which can be infinite. `sim.fill` and `sim.draw` are SimPy's `put` and `get`. Two first-in-first-out queues; one event serves as many as it can from the head of one, and the first that cannot be served blocks the rest |
-| `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
+| `Store` | At most `capacity` items, which leave in the order in which they came. An item is a key and a handle, `{ key: f64, handle: u64 }`. `sim.put` and `sim.get` are SimPy's; two first-in-first-out queues, and one event serves one operation at most. A get that is served as its process gives up or is interrupted loses its item, as in SimPy |
+| `FilterStore` | A `Store` with `sim.get_where`, which takes the oldest item with a given key, a key in a range or a given handle. A get that finds none keeps its place and blocks nobody, and one event serves every get it can. A filter for a store of another kind is the model error `NoFilters` |
+| `PriorityStore` | A `Store` that hands out the smallest key. Equal keys leave in the order of Python's `heapq`, which is not that of arrival; puts that wait for room enter in the order of the calls |
 
 `Resource` is built (M2), and so is `Container` (M3). The other constructs belong to M3. Their place in the library is prepared: `priority.blood` and `store.blood` declare the public functions, which record the model error `NotBuilt` for now, and section 5 of `docs/m3-design.md` says what each has to do.
 
@@ -392,6 +394,27 @@ The differential test of section 4.4 is checked by faults planted in the library
 | Container: an interrupt cancels the operation of its target | the program stops at an assertion |
 | Container: the other queue is scanned after the process is woken | 566 |
 | Container: a fill larger than the capacity is a model error | 0; one unit test fails |
+| Store: a scan lets in every put there is room for | 2 |
+| Store: a scan of a plain or a priority store serves every get it can | 10 |
+| Store: a scan of a filter store stops after the first get it serves | 1 |
+| Store: a get that finds nothing in a filter store blocks those behind it | 632 |
+| Store: a get that finds nothing loses its place | 200 |
+| Store: a filter store hands out the newest item that fits | 915 |
+| Store: the items older than the chosen one go to the end of a filter store | 15 |
+| Store: items with equal keys leave a priority store in the order of arrival | 180 |
+| Store: of two equal children in the heap, the left one moves up | 206 |
+| Store: the event of a put does not scan the gets | 5,000 |
+| Store: the event of a get does not scan the puts | 271 |
+| Store: a put serves the waiting gets in the step that makes it | 288 |
+| Store: a cancelled put counts as the head of the line | 35 |
+| Store: a cancelled get counts as the head of the line | 275 |
+| Store: cancelling a put scans the puts | 0; one unit test fails |
+| Store: a store takes one item more than its capacity | 1,265 |
+| Store: the best of the waiting puts enters a priority store first | 26 |
+| Store: an item that nobody hears of goes back to its store | 4,999 |
+| Store: the other queue is scanned after the process is woken | 495 |
+| Store: an operation that has been served can be cancelled | 0; two unit tests fail |
+| Store: the upper end of a range of keys does not belong to it | 78 |
 
 ### 4.9 Compiler churn
 
