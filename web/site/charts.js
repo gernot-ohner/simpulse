@@ -327,9 +327,8 @@ export function inSystemSummary({ inSystem, endTime }, unit, shown) {
   const busiest = indexOfMaximum(inSystem);
   const time = (endTime * busiest) / (inSystem.length - 1);
   return (
-    `The most jobs seen at once was ${formatCount(inSystem[busiest])}, waiting or running, ` +
-    `after ${formatDuration(time, unit, shown)}. The chart looks at ${inSystem.length} evenly spaced moments, ` +
-    'so it can miss a short peak. Arrivals stop with the last job, so the queue always empties at the end.'
+    `At its busiest, the chart shows ${formatCount(inSystem[busiest])} ${inSystem[busiest] === 1 ? 'job' : 'jobs'}, waiting or running, ` +
+    `after ${formatDuration(time, unit, shown)}. Arrivals stop with the last job, so the queue always empties at the end.`
   );
 }
 
