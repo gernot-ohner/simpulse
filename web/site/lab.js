@@ -17,13 +17,14 @@ import {
   everyToRate,
   LIMITS,
   nearestStop,
-  parseQuery,
+  parseState,
   RATE_STOPS,
   rateToEvery,
   scenarioOf,
   SCENARIOS,
   serviceStops,
-  toQuery,
+  stateToQuery,
+  unitPower,
   UNITS,
 } from './settings.js';
 import { erlangC, hasSteadyState, smallestStableServers, staffing, trafficIntensity } from './theory.js';
@@ -32,6 +33,7 @@ import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, overlo
 const RUN_EVERY_MS = 80; // during a drag, runs start this often
 const BUSY_AFTER_MS = 200; // shorter runs finish without a flicker
 const QUIET_MS = 300; // the address changes, and a screen reader speaks, once the settings rest
+const RETRY_MS = 5000; // after the browser refused to write the address
 const PLAY_FRAME_MS = 60;
 const CONFIRM_MS = 2500;
 
@@ -50,27 +52,32 @@ function afterQuiet(ms, run) {
 
 // ---- State ----------------------------------------------------------------
 
-const link = parseQuery(location.search);
+const link = parseState(location.search);
 const settings = link.settings; // always usable; an unusable entry stays in `errors` only
 const errors = new Map(); // from a field to what is wrong with what was typed there
 
-// A run is { result, model, unit }: the unit is the one its times are to be read in.
+// The run on the screen: { result, model, unit, moment, scrubbed }. The unit is the one its
+// times are to be read in.
 let current = null;
-let baseline = null;
-let pinned = false; // a pinned baseline stays; otherwise it is the run before this one
+// The run it is compared with: { result, model, power }, see settings.js. One that came with
+// a link has no result until it ran.
+let baseline = link.baseline;
+let pinned = link.pinned; // a pinned baseline stays; otherwise it is the run before this one
+let linkedMoment = link.moment; // for the first run only
 let changing = false; // a drag or an entry in progress counts as one change
 let anotherQueue = false; // a scenario was chosen and has not run yet
 
 const asModel = ({ servers, arrivalRate, serviceRate, customers, seed }) => ({ servers, arrivalRate, serviceRate, customers, seed });
+const asBaseline = ({ result, model, unit }) => ({ result, model, power: unitPower(unit) });
 
-/** The same run with its times and rates in another unit. */
-function runInUnit(run, unit) {
-  if (run.unit === unit) return run;
-  const time = (value) => inUnit(value, run.unit, unit);
-  const rate = (value) => inUnit(value, unit, run.unit);
-  const { result, model } = run;
+/** The baseline with its times and rates in `unit`. */
+function baselineIn(unit) {
+  const { result, model, power } = baseline;
+  const steps = power - unitPower(unit);
+  const factor = 60 ** Math.abs(steps);
+  const time = (value) => (steps > 0 ? value * factor : value / factor);
+  const rate = (value) => (steps > 0 ? value / factor : value * factor);
   return {
-    unit,
     model: { ...model, arrivalRate: rate(model.arrivalRate), serviceRate: rate(model.serviceRate) },
     result: {
       ...result,
@@ -84,6 +91,30 @@ function runInUnit(run, unit) {
   };
 }
 
+// ---- The address ----------------------------------------------------------
+
+/** The address of the page as it is now. */
+function address() {
+  const chosen = current?.scrubbed ? current.moment : null;
+  const moment = current ? chosen : linkedMoment;
+  return new URL(stateToQuery({ settings, baseline, pinned, moment }) + location.hash, location.href).href;
+}
+
+/** Writes the address now, and returns it. */
+function flushAddress() {
+  const url = address();
+  try {
+    if (url !== location.href) history.replaceState(null, '', url);
+  } catch {
+    writeAddressLater(); // Safari allows 100 writes in 30 seconds
+  }
+  if (!byId('link-fallback').hidden) byId('link-text').value = url;
+  return url;
+}
+
+const writeAddress = afterQuiet(QUIET_MS, flushAddress);
+const writeAddressLater = afterQuiet(RETRY_MS, flushAddress);
+
 // ---- Changing the settings ------------------------------------------------
 
 /**
@@ -91,7 +122,7 @@ function runInUnit(run, unit) {
  * with `ongoing`, further changes belong to the same one until `changeEnded`.
  */
 function change(patch, { ongoing = false, field = null } = {}) {
-  if (!changing && !pinned && !anotherQueue && current) baseline = current;
+  if (!changing && !pinned && !anotherQueue && current) baseline = asBaseline(current);
   changing = ongoing;
   Object.assign(settings, patch);
   showSettings(field);
@@ -111,7 +142,7 @@ function reject(field, message, input) {
 
 function chooseScenario(scenario) {
   errors.clear();
-  runner.cancel();
+  cancelRun();
   // Another scenario is another queue, so the run before it says nothing about a change.
   if (!pinned) baseline = null;
   anotherQueue = true;
@@ -121,10 +152,9 @@ function chooseScenario(scenario) {
 /** A new name for the same numbers: nothing has to run again. */
 function relabel(unit) {
   const from = settings.unit;
-  if (baseline) baseline = runInUnit(baseline, current?.unit ?? from);
   settings.unit = unit;
   if (current?.unit === from) current = { ...current, unit };
-  if (baseline) baseline = { ...baseline, unit };
+  if (baseline) baseline = { ...baseline, power: baseline.power + unitPower(unit) - unitPower(from) };
   showSettings();
   showRun();
   writeAddress();
@@ -139,19 +169,50 @@ function schedule() {
   if (errors.size > 0) {
     clearTimeout(nextRun);
     nextRun = null;
-    runner.cancel();
+    cancelRun();
     stopBusy();
     if (current) showVerdict(current.result);
     return;
   }
+  // The chosen moment is one of the run before the change.
+  linkedMoment = null;
+  if (current) current.scrubbed = false;
   writeAddress();
   nextRun ??= setTimeout(() => {
     nextRun = null;
-    runner.request(asModel(settings));
+    run();
   }, RUN_EVERY_MS);
 }
 
-const writeAddress = afterQuiet(QUIET_MS, () => history.replaceState(null, '', toQuery(settings) + location.hash));
+let linkedModel = null; // of the baseline of a link, while it runs
+let baselineFailed = false; // it did not run; perhaps the settings do
+
+/** Runs the settings, after the baseline of a link if that has not run yet. */
+function run() {
+  if (linkedModel) return; // its end starts the next run
+  if (baseline && !baseline.result && !baselineFailed) {
+    linkedModel = baseline.model;
+    runner.request(linkedModel);
+  } else {
+    runner.request(asModel(settings));
+  }
+}
+
+/** Drops the result of the run in progress, unless it is the baseline of a link. */
+function cancelRun() {
+  if (!linkedModel) runner.cancel();
+}
+
+/** After the baseline of a link ran, or with no result when it did not. */
+function linkedRunEnded(result) {
+  // Meanwhile the visitor may have chosen another scenario, which has no baseline.
+  if (baseline?.model === linkedModel) {
+    if (result) baseline = { ...baseline, result };
+    else baselineFailed = true;
+  }
+  linkedModel = null;
+  if (errors.size === 0 && nextRun === null) run();
+}
 
 // ---- Controls -------------------------------------------------------------
 
@@ -342,7 +403,7 @@ function connectControls() {
 const resetCopy = afterQuiet(CONFIRM_MS, () => setText('copy-link', 'Copy link'));
 
 async function copyLink() {
-  const url = `${location.origin}${location.pathname}${toQuery(settings)}`;
+  const url = flushAddress();
   try {
     await navigator.clipboard.writeText(url);
     byId('link-fallback').hidden = true;
@@ -377,9 +438,12 @@ function stopBusy() {
 }
 
 function showError(message) {
+  if (linkedModel) return linkedRunEnded();
   stopBusy();
   current = null;
-  if (!pinned) baseline = null;
+  // The baseline of a link stays, to be tried again with the next change or a reload.
+  baselineFailed = false;
+  if (!pinned && baseline?.result) baseline = null;
   byId('results').hidden = true;
   byId('run-error').hidden = false;
   setText('run-error', `The simulation did not run: ${message.replace(/\.$/, '')}. Change a setting to try again.`);
@@ -390,6 +454,7 @@ function showError(message) {
   setText('compared', '');
   setText('checked', 'The simulation did not run');
   byId('checked').className = 'checked fail';
+  writeAddress();
 }
 
 // ---- Results --------------------------------------------------------------
@@ -401,9 +466,18 @@ const charts = {
 };
 
 function showResult(result, model) {
+  if (linkedModel) return linkedRunEnded(result);
   stopBusy();
+  if (baselineFailed) dropLinkedBaseline();
   anotherQueue = false;
-  current = { result, model, unit: settings.unit, moment: indexOfMaximum(result.inSystem), scrubbed: false };
+  current = {
+    result,
+    model,
+    unit: settings.unit,
+    moment: linkedMoment ?? indexOfMaximum(result.inSystem),
+    scrubbed: linkedMoment !== null,
+  };
+  linkedMoment = null;
   if (nextRun === null) {
     byId('results').classList.remove('stale');
     byId('board').classList.remove('stale');
@@ -416,6 +490,7 @@ function showResult(result, model) {
   byId('play').disabled = false;
   showRun();
   announce();
+  writeAddress();
 }
 
 /** Shows the current run, compared with the baseline if that is another one. */
@@ -423,7 +498,7 @@ function showRun() {
   if (!current) return;
   const { result, model, unit } = current;
   const theory = erlangC(model);
-  const before = baseline && runInUnit(baseline, unit);
+  const before = baseline && baselineIn(unit);
   const difference = before && differenceWords(before.model, model, unit);
   const compared = difference ? before : null;
   showBoard(result, compared, difference);
@@ -483,15 +558,17 @@ function showComparison(before, difference) {
 
 function connectComparison() {
   byId('pin').addEventListener('click', () => {
-    baseline = current;
+    baseline = asBaseline(current);
     pinned = true;
     showRun();
+    writeAddress();
     byId('clear-baseline').focus({ preventScroll: true }); // "Pin this run" is off now
   });
   byId('clear-baseline').addEventListener('click', () => {
     baseline = null;
     pinned = false;
     showRun();
+    writeAddress();
     byId('pin').focus({ preventScroll: true });
   });
 }
@@ -684,6 +761,7 @@ function showMoment(index) {
 let playing = null;
 
 function stopPlaying() {
+  if (playing) writeAddress(); // not for every frame
   clearInterval(playing);
   playing = null;
   setText('play', 'Play the run');
@@ -694,6 +772,7 @@ function connectMoment() {
     stopPlaying();
     current.scrubbed = true;
     showMoment(target.valueAsNumber);
+    writeAddress();
   });
   // Playing is motion; the slider shows the same moments one at a time.
   const stillness = matchMedia('(prefers-reduced-motion: reduce)');
@@ -730,9 +809,29 @@ byId('copy-link').addEventListener('click', copyLink);
 for (const details of document.querySelectorAll('.chart details')) {
   details.addEventListener('toggle', () => fillTable(details));
 }
-if (link.problems.length > 0) {
-  byId('link-note').hidden = false;
-  setText('link-note', `This link had settings the page cannot use (${link.problems.join(', ')}). They were replaced; check the settings below.`);
+
+/** Adds to what the page says about the link it was opened with. */
+function noteOnLink(text) {
+  const note = byId('link-note');
+  note.textContent = note.hidden ? text : `${note.textContent} ${text}`;
+  note.hidden = false;
 }
+const noteNoBaseline = () => noteOnLink('The run this link compares with cannot be used, so there is no comparison.');
+
+function dropLinkedBaseline() {
+  baselineFailed = false;
+  if (!baseline) return;
+  baseline = null;
+  pinned = false;
+  noteNoBaseline();
+}
+
+const isBaseline = (name) => name === 'pinned' || name === 'before';
+const replaced = link.problems.filter((name) => !isBaseline(name));
+if (replaced.length > 0) {
+  noteOnLink(`This link had settings the page cannot use (${replaced.join(', ')}). They were replaced; check the settings below.`);
+}
+if (link.problems.some(isBaseline)) noteNoBaseline();
 showSettings();
-runner.request(asModel(settings));
+flushAddress();
+run();

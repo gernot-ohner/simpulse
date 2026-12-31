@@ -18,7 +18,10 @@ import { linearScale, nearestIndex, referenceLabelY, runningMeanSummary, stillWa
 import { formatPercent } from './format.js';
 import { lineCapacity, pointInLine } from './lane.js';
 import { BINS, loadEngine, POINTS } from './mock-engine.js';
-import { DEFAULTS, everyToRate, LIMITS, nearestStop, parseQuery, RATE_STOPS, rateToEvery, SCENARIOS, serviceStops, toQuery } from './settings.js';
+import {
+  DEFAULTS, everyToRate, LIMITS, MOMENTS, nearestStop, parseQuery, parseState, RATE_STOPS, rateToEvery, SCENARIOS, serviceStops,
+  SIZES, stateToQuery, toQuery, unitPower,
+} from './settings.js';
 import { erlangC, growthRate, hasSteadyState, smallestStableServers, staffing } from './theory.js';
 import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, overloadSentence, resultSentence } from './words.js';
 
@@ -146,6 +149,124 @@ test('a link with missing, unusable or extreme settings still gives usable ones'
   const garbage = parseQuery('?scenario=__proto__&servers=NaN&arrivals=<script>&served=1/0&per=constructor&customers=&seed=1e999');
   assert.deepEqual(garbage.settings, DEFAULTS);
   assert.deepEqual(garbage.problems, ['scenario', 'servers', 'arrivals', 'served', 'per', 'customers', 'seed']);
+});
+
+// ---- The whole state ------------------------------------------------------
+
+const modelOf = ({ unit: _unit, ...rest }) => rest;
+const DEFAULT_QUERY = '?scenario=clinic&servers=3&arrivals=10&served=4&per=hour&customers=10000&seed=1';
+const plain = (settings) => ({ settings, baseline: null, pinned: false, moment: null });
+const hours = (patch) => ({ model: { ...modelOf(DEFAULTS), ...patch }, power: unitPower('h') });
+
+test('the address names the baseline by what differs from the settings', () => {
+  const settings = { ...DEFAULTS, servers: 4 };
+  const query = '?servers=4&arrivals=10&served=4&per=hour&customers=10000&seed=1';
+  const cases = [
+    [plain(DEFAULTS), DEFAULT_QUERY],
+    [{ ...plain(settings), baseline: hours() }, `${query}&before=servers:3`],
+    [{ ...plain(settings), baseline: hours(), pinned: true }, `${query}&pinned=servers:3`],
+    [{ ...plain(settings), baseline: hours({ servers: 4 }), pinned: true }, `${query}&pinned=this`],
+    [{ ...plain(settings), baseline: hours({ arrivalRate: 60 / 7, seed: 9 }), pinned: true, moment: 120 }, `${query}&pinned=servers:3,arrivals:60/7,seed:9&moment=120`],
+    [{ ...plain(settings), baseline: { ...hours(), power: 1 }, pinned: true }, `${query}&pinned=servers:3,per:minute`],
+    // A baseline renamed along with settings in another unit can end up in a unit without a name.
+    [{ ...plain(settings), baseline: { ...hours(), power: 3 }, pinned: true }, `${query}&pinned=servers:3,per:216000`],
+    [{ ...plain(settings), baseline: { ...hours(), power: -1 }, pinned: true }, `${query}&pinned=servers:3,per:1/60`],
+  ];
+  for (const [state, expected] of cases) {
+    assert.equal(stateToQuery(state), expected);
+    assert.deepEqual(parseState(expected), { ...state, problems: [] });
+  }
+  // The run before that is the same run again compares nothing, on the page as in the address.
+  assert.equal(stateToQuery({ ...plain(DEFAULTS), baseline: hours() }), DEFAULT_QUERY);
+  assert.deepEqual(parseState(`${DEFAULT_QUERY}&before=this`), { ...plain(DEFAULTS), problems: [] });
+});
+
+/** Repeatable random numbers. */
+function randomFrom(seed) {
+  let state = seed;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const whole = (min, max) => min + Math.floor(next() * (max - min + 1));
+  return { next, whole, pick: (list) => list[whole(0, list.length - 1)] };
+}
+
+test('any state survives the way through the address, and always has the same one', () => {
+  const { next, whole, pick } = randomFrom(20261230);
+  const rate = () => pick([
+    () => pick(RATE_STOPS),
+    () => Math.max(0.01, Math.min(100, pick([1, 60, 3600]) / whole(1, 400))),
+    () => 10 ** (next() * 4 - 2),
+    () => pick([0.01, 100]),
+  ])();
+  const settingsAnyhow = () => (next() < 0.2 ? { ...DEFAULTS, ...pick(SCENARIOS).settings } : {
+    servers: whole(1, 30), arrivalRate: rate(), serviceRate: rate(), unit: pick(['s', 'min', 'h']),
+    customers: pick(SIZES), seed: pick([0, 1, whole(0, 1e6), Number.MAX_SAFE_INTEGER]),
+  });
+  let compared = 0;
+  for (let i = 0; i < 5000; i++) {
+    const settings = settingsAnyhow();
+    const pinned = next() < 0.4;
+    // Often one change away from the settings, as on the page.
+    const other = next() < 0.5 ? settingsAnyhow() : { ...settings, [pick(['servers', 'seed'])]: whole(1, 30) };
+    const same = Object.keys(settings).every((key) => settings[key] === other[key]);
+    const wanted = pinned || (next() < 0.6 && !same);
+    const power = next() < 0.2 ? whole(-14, 16) : unitPower(other.unit);
+    const state = {
+      settings,
+      baseline: wanted ? { model: modelOf(other), power } : null,
+      pinned,
+      moment: next() < 0.3 ? whole(MOMENTS.min, MOMENTS.max) : null,
+    };
+    if (wanted) compared++;
+    const query = stateToQuery(state);
+    assert.deepEqual(parseState(query), { ...state, problems: [] }, query);
+    assert.equal(stateToQuery(parseState(query)), query);
+    assert.match(query, /^\?[\w=&.:,/%-]+$/, 'only characters that every program keeps in a link');
+  }
+  assert.ok(compared > 1500, `${compared} states with a baseline`);
+});
+
+test('a link from before baselines were in the address means what it meant', () => {
+  const { pick, next } = randomFrom(7);
+  const values = {
+    scenario: ['clinic', 'checkout', 'callcentre', 'overloaded', 'nonsense'],
+    servers: ['1', '4', '30', '31', '2.5', '-1', '', 'x'],
+    arrivals: ['10', '60/35', '1e1', '0', '1/0', '1000', '0.5'],
+    served: ['4', '60/7', '3.14159', '1/2/3'],
+    per: ['second', 'minute', 'hour', 'day'],
+    customers: ['1000', '5000', '1000000', '-3'],
+    seed: ['1', '9007199254740991', '1.5', 'NaN'],
+    utm_source: ['mail'],
+  };
+  for (let i = 0; i < 2000; i++) {
+    const query = `?${Object.entries(values).filter(() => next() < 0.6).map(([name, list]) => `${name}=${pick(list)}`).join('&')}`;
+    const { settings, problems } = parseQuery(query);
+    assert.deepEqual(parseState(query), { ...plain(settings), problems }, query);
+  }
+});
+
+test('an unusable baseline in a link is left out and named, the settings stay', () => {
+  const unusable = [
+    '', 'that', 'servers', 'servers:', 'servers:99', 'servers:2.5', 'servers:3,', ',servers:3', 'servers:3,servers:4', 'arrivals:0', 'arrivals:1/0',
+    'served:1e9', 'per:day', 'per:61', 'per:0', 'per:-60', 'customers:5000', 'seed:-1', 'scenario:clinic', 'constructor:1', '__proto__:1', '<script>:1', 'servers:3:4',
+  ];
+  for (const name of ['pinned', 'before']) {
+    for (const value of unusable) {
+      const query = `${DEFAULT_QUERY}&${name}=${encodeURIComponent(value)}`;
+      assert.deepEqual(parseState(query), { ...plain(DEFAULTS), problems: [name] }, query);
+    }
+  }
+});
+
+test('the moment of a link: a point of the run', () => {
+  assert.deepEqual(MOMENTS, { min: 0, max: POINTS - 1 });
+  for (const [text, moment, problems] of [['0', 0, []], ['239', 239, []], ['240', 239, ['moment']], ['-1', 0, ['moment']], ['1.4', 1, ['moment']], ['x', null, ['moment']]]) {
+    assert.deepEqual(parseState(`?moment=${text}`), { ...plain(DEFAULTS), moment, problems }, text);
+  }
 });
 
 // ---- Words ----------------------------------------------------------------
@@ -361,6 +482,7 @@ const VARIANTS = {
   mismatch: altered(`return { ...engine.run(model), oracleMismatches: 1234 };`),
   marked: altered(`return { ...engine.run(model), mock: true };`),
   unmarked: altered(`return { ...engine.run(model), mock: undefined };`),
+  refusing: altered(`if (model.seed === 13) throw new Error('not this one'); return engine.run(model);`),
   slow: altered(`const until = Date.now() + 700; while (Date.now() < until); return engine.run(model);`),
   missing: null,
 };
@@ -436,7 +558,7 @@ async function startChrome() {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Opens a page in a tab of its own and records its errors and requests. */
-async function openPage(chrome, url, { width = 1280, height = 800, dark = false, still = false, scripts = true } = {}) {
+async function openPage(chrome, url, { width = 1280, height = 800, dark = false, still = false, scripts = true, before = '' } = {}) {
   const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await chrome.send('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => chrome.send(method, params, sessionId);
@@ -459,6 +581,7 @@ async function openPage(chrome, url, { width = 1280, height = 800, dark = false,
       { name: 'prefers-reduced-motion', value: still ? 'reduce' : 'no-preference' },
     ],
   });
+  if (before) await send('Page.addScriptToEvaluateOnNewDocument', { source: before });
   const page = {
     problems,
     requests,
@@ -505,6 +628,19 @@ async function openPage(chrome, url, { width = 1280, height = 800, dark = false,
 }
 
 const SETTLED = `document.querySelector('#results')?.getAttribute('aria-busy') === 'false' && !document.querySelector('#results').classList.contains('stale')`;
+// Everything the page shows that belongs to the settings: all but how long the run took.
+const SHOWN = `(() => {
+  const all = (selector, read) => [...document.querySelectorAll(selector)].map(read);
+  return {
+    fields: all('#controls input, #controls select, #moment', (e) => [e.id || e.name + e.value, e.type === 'radio' ? e.checked : e.value]),
+    texts: all('#scenario-about, #mean-wait, #waited, #utilisation, .change, #compared, #checked, #load, #sentence, #difference, #verdict, #staffing, #numbers, #moment-caption, #moment-time, .about-figure, #running-mean-baseline', (e) => e.id + ': ' + e.textContent),
+    pressed: all('#presets [aria-pressed="true"] strong', (e) => e.textContent),
+    buttons: [document.getElementById('pin').disabled, document.getElementById('clear-baseline').hidden, document.getElementById('play').textContent],
+    curves: all('.plot path', (e) => e.getAttribute('d')),
+    lane: document.getElementById('lane').innerHTML,
+  };
+})()`;
+const ADDRESS_RESTS = 450; // longer than the quiet period of the address
 const OVERFLOW = `document.documentElement.scrollWidth - document.documentElement.clientWidth`;
 
 let chrome;
@@ -781,22 +917,27 @@ browserTest('the staffing table shows theory beside the run and sets the servers
 
 browserTest('the address carries the settings, and a link brings them back', async () => {
   let address;
-  await withPage('/', {}, async (page) => {
+  await withPage('/#about-heading', {}, async (page) => {
     await page.settled();
     await page.set('servers', 4);
     await page.set('serviceEvery', 7);
     await page.until(`location.search.includes('served=60/7')`);
     address = await page.evaluate('location.search');
-    assert.equal(address, '?servers=4&arrivals=10&served=60/7&per=hour&customers=10000&seed=1');
+    assert.equal(address, '?servers=4&arrivals=10&served=60/7&per=hour&customers=10000&seed=1&before=servers:3,served:4');
     await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } })`);
     await page.evaluate(`document.getElementById('copy-link').click()`);
     await page.until(`document.getElementById('copy-link').textContent === 'Link copied'`);
-    assert.equal(await page.evaluate('copied'), `${site}/${address}`);
+    assert.equal(await page.evaluate('copied'), `${site}/${address}#about-heading`);
+    assert.equal(await page.evaluate('copied'), await page.evaluate('location.href'));
     assert.equal(await page.text('announce'), 'Link copied');
     // Without the clipboard, the link is shown to be copied by hand.
     await page.evaluate(`navigator.clipboard.writeText = async () => { throw new Error('denied'); }; document.getElementById('copy-link').click()`);
     await page.until(`!document.getElementById('link-fallback').hidden`);
-    assert.equal(await page.value('link-text'), `${site}/${address}`);
+    assert.equal(await page.value('link-text'), `${site}/${address}#about-heading`);
+    // The link that is shown keeps up with the page.
+    await page.set('servers', 5);
+    await page.until(`location.search.includes('servers=5')`);
+    assert.equal(await page.value('link-text'), await page.evaluate('location.href'));
   });
   await withPage(`/${address}`, {}, async (page) => {
     await page.settled();
@@ -813,6 +954,253 @@ browserTest('a link with garbage still gives a working page, and says so', () =>
     assert.equal(await page.value('arrivalRate'), '10');
     assert.match(await page.text('verdict'), /^All 1,000 /);
     assert.match(await page.text('link-note'), /scenario, servers, arrivals, served, per, customers, seed/);
+    assert.deepEqual(page.problems, []);
+  }));
+
+const search = (page) => page.evaluate('location.search');
+const click = (page, selector) => page.evaluate(`document.querySelector('${selector}').click()`);
+const chooseUnit = (page, unit) =>
+  page.evaluate(`(() => { const e = document.getElementById('unit'); e.value = '${unit}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+
+browserTest('the bare address gets the settings at once, and strangers are dropped', async () => {
+  await withPage('/', {}, async (page) => {
+    await page.until(`document.querySelector('#presets button')`);
+    assert.equal(await search(page), DEFAULT_QUERY, 'before the first run is over');
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    assert.equal(await search(page), DEFAULT_QUERY);
+  });
+  await withPage('/?utm_source=mail&seed=5&fbclid=x#about-heading', {}, async (page) => {
+    await page.settled();
+    assert.equal(await page.evaluate('location.href'), `${site}/${DEFAULT_QUERY.replace('seed=1', 'seed=5')}#about-heading`);
+    assert.equal(await page.evaluate(`document.getElementById('link-note').hidden`), true);
+  });
+});
+
+browserTest('a link with values out of range is rewritten to what the page shows', () =>
+  withPage('/?servers=999&arrivals=1e9&served=4&per=hour&customers=700000&seed=-4&pinned=servers:77', {}, async (page) => {
+    await page.settled();
+    assert.equal(await search(page), '?servers=30&arrivals=100&served=4&per=hour&customers=1000000&seed=0');
+    assert.match(await page.text('link-note'), /\(servers, arrivals, customers, seed\)\. They were replaced.* The run this link compares with cannot be used, so there is no comparison\.$/);
+    assert.deepEqual(page.problems, []);
+  }));
+
+// What a visitor can operate. A new control must be added here, and to the walk below if it
+// changes what the page shows.
+const WALKED = ['servers', 'arrivalRate', 'arrivalEvery', 'arrivals-range', 'serviceEvery', 'serviceRate', 'service-range', 'overload-fix', 'unit', 'seed', 'new-seed', 'pin', 'clear-baseline', 'play', 'moment'];
+const NOT_STATE = ['copy-link', 'link-text'];
+
+browserTest('after every control, the address opens the same page in a new tab', () =>
+  withPage('/', {}, async (page) => {
+    await page.settled();
+    const ids = await page.evaluate(`[...document.querySelectorAll('button[id], input[id], select, textarea')].map((e) => e.id)`);
+    assert.deepEqual(ids.sort(), [...WALKED, ...NOT_STATE].sort(), 'a control this test does not know');
+
+    const entries = await page.evaluate('history.length');
+    const enter = (id, value) => async () => {
+      await page.set(id, value);
+      await page.evaluate(`document.getElementById('${id}').dispatchEvent(new Event('change', { bubbles: true }))`);
+    };
+    const press = (selector) => () => click(page, selector);
+    const steps = {
+      'nothing yet': async () => {},
+      'one server more': press('[data-step="1"]'),
+      'servers typed': enter('servers', 6),
+      'one server fewer': press('[data-step="-1"]'),
+      'arrival rate': enter('arrivalRate', 12.5),
+      'arrival interval': enter('arrivalEvery', 7),
+      'arrivals slider': enter('arrivals-range', 70),
+      'service time': enter('serviceEvery', 13),
+      'service rate': enter('serviceRate', 3.7),
+      'service slider': enter('service-range', 61),
+      'a moment': enter('moment', 77),
+      'customers': press('input[value="100000"]'),
+      'seed typed': enter('seed', 9007199254740991),
+      'a new seed': press('#new-seed'),
+      'minutes': () => chooseUnit(page, 'min'),
+      'a pin': press('#pin'),
+      'a change after the pin': press('input[value="1000"]'),
+      'and another': press('[data-step="1"]'),
+      'a scenario': press('#presets button:last-child'),
+      'the way out of the overload': press('#overload-fix'),
+      'seconds, with a pin in another unit': () => chooseUnit(page, 's'),
+      'a scenario in minutes, with that pin': press('#presets button:nth-of-type(2)'),
+      'hours, with that pin': () => chooseUnit(page, 'h'),
+      'minutes and that pin again': press('#presets button:nth-of-type(2)'),
+      'seconds again': () => chooseUnit(page, 's'),
+      'minutes once more': press('#presets button:nth-of-type(2)'),
+      'seconds once more: the pin is now in a unit without a name': () => chooseUnit(page, 's'),
+      'a row of the staffing table': press('#staffing tr:last-child button'),
+      'the run played and paused': async () => {
+        await click(page, '#play');
+        await page.until(`document.getElementById('moment').valueAsNumber > 3`);
+        await click(page, '#play');
+      },
+      'no comparison': press('#clear-baseline'),
+      'the first scenario': press('#presets button'),
+      'a pin and no change': press('#pin'),
+      'the line at the start': enter('moment', 0),
+    };
+    const seen = [];
+    for (const [name, step] of Object.entries(steps)) {
+      await step();
+      await page.settled();
+      await sleep(ADDRESS_RESTS);
+      const href = await page.evaluate('location.href');
+      assert.notEqual(href, seen.at(-1), `${name}: the address did not change`);
+      seen.push(href);
+      const shown = await page.evaluate(SHOWN);
+      await withPage(href.slice(site.length), {}, async (copy) => {
+        await copy.settled();
+        assert.deepEqual(await copy.evaluate(SHOWN), shown, `${name}: ${href}`);
+        assert.equal(await copy.evaluate('location.href'), href, name);
+        assert.equal(await copy.evaluate(`document.getElementById('link-note').hidden`), true, name);
+        assert.deepEqual(copy.problems, [], name);
+      });
+    }
+    assert.ok(seen.some((href) => /per:(\d|1\/)/.test(href)), 'a baseline in a unit without a name was among them');
+    assert.equal(await page.evaluate('history.length'), entries, 'no entries for the Back button');
+    assert.deepEqual(page.problems, []);
+  }));
+
+browserTest('a unit chosen before the new scenario ran renames the pinned run as it does afterwards', async () => {
+  const outcomes = [];
+  for (const wait of [true, false]) {
+    await withPage('/', {}, async (page) => {
+      await page.settled();
+      await click(page, '#pin');
+      if (wait) {
+        await click(page, '#presets button:nth-of-type(2)');
+        await page.settled();
+        await chooseUnit(page, 's');
+      } else {
+        await page.evaluate(`document.querySelector('#presets button:nth-of-type(2)').click(); (() => { const e = document.getElementById('unit'); e.value = 's'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      }
+      await page.settled();
+      await sleep(ADDRESS_RESTS);
+      outcomes.push([await search(page), await page.evaluate(SHOWN)]);
+    });
+  }
+  assert.match(outcomes[0][0], /&pinned=servers:3,arrivals:10,served:4,per:minute$/);
+  assert.deepEqual(outcomes[1], outcomes[0]);
+});
+
+browserTest('a reload brings back the settings and the pinned run', () =>
+  withPage('/', {}, async (page) => {
+    await page.settled();
+    await click(page, '#pin');
+    await click(page, '[data-step="1"]');
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    const shown = await page.evaluate(SHOWN);
+    assert.match(await page.text('difference'), /with 3 servers, the run you pinned\.$/);
+    await page.evaluate('window.old = true');
+    await page.send('Page.reload');
+    await page.until(`!window.old && ${SETTLED}`);
+    assert.deepEqual(await page.evaluate(SHOWN), shown);
+  }));
+
+const RECORD_RUNS = `{
+  const post = Worker.prototype.postMessage;
+  window.runs = [];
+  Worker.prototype.postMessage = function (message) { runs.push(message.model.servers); return post.call(this, message); };
+}`;
+
+browserTest('a link runs its baseline first, and changes made meanwhile are not lost', async () => {
+  const link = `/${DEFAULT_QUERY.replace('scenario=clinic&servers=3', 'servers=4')}&pinned=servers:3`;
+  await withPage(link, { before: RECORD_RUNS }, async (page) => {
+    await page.settled();
+    assert.deepEqual(await page.evaluate('runs'), [3, 4]);
+    assert.equal(await page.text('compared'), '3 servers');
+  });
+  await withPage(`/variant/slow${link}`, { before: RECORD_RUNS }, async (page) => {
+    await page.until('window.runs?.length === 1');
+    await page.set('servers', 40);
+    await page.set('servers', 5);
+    await sleep(200);
+    await page.set('servers', 6);
+    await page.settled();
+    assert.deepEqual(await page.evaluate('runs'), [3, 6]);
+    assert.equal(await page.text('compared'), '3 servers');
+    await sleep(ADDRESS_RESTS);
+    assert.match(await search(page), /^\?servers=6&.*&pinned=servers:3$/);
+  });
+  // Another scenario is no comparison with the run before, not even one that still runs.
+  await withPage(`/variant/slow${link.replace('pinned', 'before')}`, { before: RECORD_RUNS }, async (page) => {
+    await page.until('window.runs?.length === 1');
+    await click(page, '#presets button:nth-of-type(2)');
+    await page.settled();
+    assert.equal(await page.text('compared'), '');
+    assert.equal(await page.evaluate('runs.length'), 2);
+    assert.doesNotMatch(await search(page), /before/);
+  });
+});
+
+browserTest('a baseline that does not run is dropped; a broken engine does not cost the link its baseline', async () => {
+  await withPage(`/variant/refusing/${DEFAULT_QUERY}&pinned=seed:13`, {}, async (page) => {
+    await page.settled();
+    assert.match(await page.text('verdict'), /^All 10,000 /);
+    assert.equal(await page.text('link-note'), 'The run this link compares with cannot be used, so there is no comparison.');
+    assert.equal(await page.evaluate(`document.getElementById('run-error').hidden`), true);
+    await sleep(ADDRESS_RESTS);
+    assert.equal(await search(page), DEFAULT_QUERY);
+  });
+  for (const extra of ['&pinned=servers:4&moment=7', '&before=servers:4']) {
+    await withPage(`/variant/missing/${DEFAULT_QUERY}${extra}`, {}, async (page) => {
+      await page.until(`!document.getElementById('run-error').hidden`);
+      await sleep(ADDRESS_RESTS);
+      assert.equal(await search(page), DEFAULT_QUERY + extra, 'a reload may still work');
+    });
+  }
+});
+
+browserTest('a drag writes the address once, and Copy link does not wait for it', () =>
+  withPage('/', { before: `{ const write = history.replaceState; window.writes = 0; history.replaceState = function (...all) { writes++; return write.apply(this, all); }; }` }, async (page) => {
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    const before = await page.evaluate('writes');
+    await page.evaluate(`(async () => {
+      const slider = document.getElementById('service-range');
+      for (let value = 40; value < 90; value++) {
+        slider.value = value;
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    })()`);
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    assert.ok((await page.evaluate('writes')) - before <= 2, `${await page.evaluate('writes')} writes`);
+    const [copied, href] = await page.evaluate(`(async () => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } });
+      document.querySelector('[data-step="1"]').click();
+      document.getElementById('copy-link').click();
+      return [copied, location.href];
+    })()`);
+    assert.equal(copied, href);
+    assert.match(copied, /servers=4&/);
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    assert.equal(await page.evaluate('location.href'), copied, 'the write that was pending changes nothing');
+  }));
+
+browserTest('a browser that refuses to write the address does not break the page', () =>
+  withPage('/', { before: `window.write = history.replaceState; history.replaceState = () => { throw new DOMException('100 times per 30 seconds', 'SecurityError'); };` }, async (page) => {
+    await page.settled();
+    await click(page, '[data-step="1"]');
+    await page.settled();
+    await click(page, '#pin');
+    await click(page, '[data-step="1"]');
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    assert.equal(await page.text('compared'), '4 servers');
+    assert.equal(await search(page), '');
+    const url = `${site}/${DEFAULT_QUERY.replace('scenario=clinic&servers=3', 'servers=5')}&pinned=servers:4`;
+    await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } })`);
+    await click(page, '#copy-link');
+    assert.equal(await page.evaluate('copied'), url, 'the link is right all the same');
+    // The page tries again by itself.
+    await page.evaluate('history.replaceState = write');
+    await page.until(`location.href === '${url}'`);
     assert.deepEqual(page.problems, []);
   }));
 
