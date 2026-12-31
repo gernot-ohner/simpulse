@@ -9,7 +9,7 @@ namespace simpulse
 /// Names a store of a model. A call with one that the model does not have is the model error
 /// `UnknownStore`.
 @derive(Copy, Eq, Show)
-pub struct StoreId { pub index: u64 }
+pub struct StoreId { priv index: u64 }
 
 /// What a store holds. `handle` is for the model, for example an index into a table of its
 /// own. `key` is what a filter looks at and what a priority store orders by, smaller first.

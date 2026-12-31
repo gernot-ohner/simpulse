@@ -3,7 +3,7 @@ namespace simpulse
 /// Names a resource of a model. A call with one that the model does not have is the model error
 /// `UnknownResource`.
 @derive(Copy, Eq, Show)
-pub struct ResourceId { pub index: u64 }
+pub struct ResourceId { priv index: u64 }
 
 /// One unit of a resource, held by a process. It is linear: the only ways to be rid of it
 /// are to keep it in the process's state or to hand it to `Sim.release`, so a process cannot
