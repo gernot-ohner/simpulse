@@ -1,0 +1,61 @@
+namespace simpulse
+
+// The driver, on functions that need no simulation. queueing_tests.blood has the models.
+
+priv fn seventh(i: u64) -> f64 { 1.0 / (i + 7).to_f64() }
+
+test "replications come back in order of their index with their tally" {
+    let r = replicate(10) { i => seventh(i) }
+    assert r.values.len() == 10
+    for i in 0..10 { assert r.values[i] == seventh(i) }
+    assert r.tally == Tally.from_values(r.values)
+    assert r.estimate(0.95)? == r.tally.estimate(0.95)?
+}
+
+test "the result does not depend on the order in which the replications ran" {
+    let r = replicate(50) { i => seventh(i) }
+    let values: Vec<f64> = Vec.filled(50, 0.0)
+    for k in 0..50 {
+        // 27 is prime to 50, so this visits every index once.
+        let i = (27 * k + 13) % 50
+        values[i] = seventh(i)
+    }
+    assert Replications.from_values(move values) == r
+}
+
+test "each index is run once" {
+    let runs: Vec<u64> = Vec.filled(20, 0)
+    let _ = replicate(20) { i =>
+        runs[i] += 1
+        i.to_f64()
+    }
+    for n in runs { assert n == 1 }
+}
+
+test "no replications leave no values and no interval" {
+    let r = replicate(0) { i => seventh(i) }
+    assert r.values.is_empty()
+    assert (try r.estimate(0.95)) == .Err(EstimateError.TooFew { count: 0 })
+}
+
+priv fn fails_at_three(i: u64) -> f64 fails { BadTime } {
+    if i == 3 { fail BadTime { time: 0.0, last: 3.0 } }
+    i.to_f64()
+}
+
+test "a replication that fails ends the experiment with its error" {
+    let reached: u64 = 0
+    let r: Result<Replications, BadTime> = try replicate(10) { i =>
+        reached = i
+        fails_at_three(i)?
+    }
+    assert r is .Err(_)
+    assert reached == 3
+}
+
+test "a replication can return more than a number" {
+    let rows = replicate_each(4) { i => (i, seventh(i)) }
+    assert rows.len() == 4
+    assert rows[2].0 == 2
+    assert rows[2].1 == seventh(2)
+}

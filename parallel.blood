@@ -1,0 +1,83 @@
+namespace simpulse
+
+// Replications on worker tasks (spec 3.7).
+//
+// The library asks for `std.tasks.Tasks` and does not provide it, as Blood refuses a fetched
+// package that does. The application writes in its `main`
+//
+//     provide { std.tasks.PoolTasks } { .. }
+//
+// Each replication builds and owns its whole simulation, and the workers share nothing but the
+// list of the replications that are still to be run.
+
+/// Like `Experiment.run`, with up to `workers` replications at a time. The results are the same
+/// to the last bit, for any number of workers and whichever replication is over first: each
+/// record goes to the place of its index, and the estimates are computed from the records in
+/// that order. A failure is the same as well: the one with the lowest index.
+///
+/// `one` runs on several threads at once. It can read what it captures and not change it; the
+/// compiler sees to that. It must depend on nothing but the replication, or the promise above
+/// is void.
+///
+/// Workers beyond `std.tasks.Tasks.width()` bring nothing. All replications that are running
+/// are in memory together.
+pub fn Experiment.run_parallel<R: Measures + std.Portable, E: std.Show + std.Portable>(e: Experiment, workers: u64, one: |Replication| -> Result<R, E> from {}) -> Results<R> needs { std.tasks.Tasks } fails { ExperimentError } {
+    run_in_order(e, workers, [i for i in 0..e.replications], one)?
+}
+
+// Hands the replications out in the order of the list `order`, which has each index once.
+//
+// The tasks are forked here and not in `std.tasks.for_n_bounded`: Blood 0.0.28 lets a fork
+// capture `one`, but refuses a closure that captures `one` as the argument of a function that
+// forks (docs/experiments.md).
+priv fn run_in_order<R: Measures + std.Portable, E: std.Show + std.Portable>(e: Experiment, workers: u64, order: Vec<u64>, one: |Replication| -> Result<R, E> from {}) -> Results<R> needs { std.tasks.Tasks } fails { ExperimentError } {
+    check_experiment(e)?
+    if workers == 0 { fail .NoWorkers }
+    let next = std.sync.Atomic.new(0u64)
+    // The lowest index that is known to have failed. A replication above it need not run. One
+    // below it still has to, so that the failure reported is the lowest of all.
+    let failed = std.sync.Atomic.new(std.u64.MAX)
+    let results: Vec<Option<Result<R, E>>> = []
+    for _ in order { results.push(.None) }
+    scope {
+        let tasks = Vec.new<std.tasks.Task<Vec<(u64, Result<R, E>)>, std.tasks.NoError>>()
+        for _ in 0..std.num.min(workers, order.len()) {
+            tasks.push(fork {
+                // The index stays with the result, as nothing else says whose it is.
+                let mine: Vec<(u64, Result<R, E>)> = []
+                loop {
+                    let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                    if k >= order.len() { break }
+                    let index = order[k]
+                    if index > failed.load(std.sync.Ordering.Acquire) { continue }
+                    let result = one(e.replication(index))
+                    if result is .Err(_) { lower(failed, index) }
+                    mine.push((index, result))
+                }
+                mine
+            })
+        }
+        for t in move tasks {
+            for (index, result) in move std.tasks.Task.join_ok(move t) { results[index] = .Some(result) }
+        }
+    }
+    let records = Vec.with_capacity<R>(order.len())
+    for r in move results {
+        match move r {
+            .Some(.Ok(record)) => records.push(record),
+            .Some(.Err(error)) => fail .Failed { replication: records.len(), reason: "$error" },
+            // Only what lies above a failure is left out, and the failure comes first.
+            .None => {}
+        }
+    }
+    summarize(e, move records)?
+}
+
+priv fn lower(lowest: std.sync.Atomic<u64>, index: u64) {
+    let seen = lowest.load(std.sync.Ordering.Acquire)
+    while index < seen {
+        let (now, done) = lowest.compare_exchange(seen, index, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+        if done { return }
+        seen = now
+    }
+}

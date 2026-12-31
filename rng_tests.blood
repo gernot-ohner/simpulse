@@ -1,0 +1,469 @@
+namespace simpulse
+
+// The published values are those of RngStreams: its output file test2RngStream.res and its two
+// test programs (github.com/umontreal-simul/RngStreams, commit b47f576, directory tests). The
+// checksums at the end come from differential/mrg32k3a_vectors.py, a second implementation
+// that shares nothing with rng.blood but the recurrences.
+
+priv fn seed_of(x0: u64, x1: u64, x2: u64, y0: u64, y1: u64, y2: u64) -> RngState {
+    RngState.new(x0, x1, x2, y0, y1, y2) catch { BadSeed {} => RngState.default() }
+}
+
+priv fn all_ones() -> RngState { seed_of(1, 1, 1, 1, 1, 1) }
+
+// The number after `skipped` others.
+priv fn draw_after(mut s: RngStream, skipped: u64) -> f64 {
+    for _ in 0..skipped { s.next() }
+    s.next()
+}
+
+priv fn sum_of(mut s: RngStream, n: u64) -> f64 {
+    let sum: f64 = 0.0
+    for _ in 0..n { sum += s.next() }
+    sum
+}
+
+// Whether `got` rounds to the published `want`, whose last digit is worth `unit`.
+priv fn prints_as(got: f64, want: f64, unit: f64) -> bool { std.f64.abs(got - want) <= 0.501 * unit }
+
+test "mrg32k3a: the streams start at the published states" {
+    let streams = RngStreams.new()
+    assert streams.open().state() == RngState.default()
+    assert streams.open().state() == seed_of(3692455944, 1366884236, 2968912127, 335948734, 4161675175, 475798818)
+    assert streams.open().state() == seed_of(1015873554, 1310354410, 2249465273, 994084013, 2912484720, 3876682925)
+}
+
+test "mrg32k3a: the streams of another seed start at the published states" {
+    let streams = RngStreams.seeded(all_ones())
+    assert streams.open().state() == all_ones()
+    assert streams.open().state() == seed_of(2662865579, 741857976, 4206142246, 3352832365, 2519202871, 655500294)
+    assert streams.open().state() == seed_of(3784663252, 802042081, 160569404, 3391851556, 2150317468, 54240022)
+    assert streams.open().state() == seed_of(3276123839, 3170955788, 1470482105, 884064067, 1017894425, 16401881)
+}
+
+test "mrg32k3a: a stream opened by its number is the one opened in turn" {
+    let streams = RngStreams.seeded(all_ones())
+    for n in 0..20 {
+        assert RngStream.nth(all_ones(), n).state() == streams.open().state()
+    }
+}
+
+test "mrg32k3a: 35 steps lead to the published state, one by one and in one jump" {
+    let want = seed_of(1040577685, 3747037609, 277208355, 1712706441, 627445683, 2408037141)
+    let s = RngStream.new(RngState.default())
+    for _ in 0..34 { s.next() }
+    assert s.state() == seed_of(2633078466, 1040577685, 3747037609, 3152585150, 1712706441, 627445683)
+    s.next()
+    assert s.state() == want
+    assert RngState.default().after(35) == want
+    assert prints_as(s.next(), 0.07941673614985, 1e-14)
+}
+
+test "mrg32k3a: the published numbers of a stream" {
+    let s = RngStream.nth(RngState.default(), 2)
+    let want: Vec<f64> = [0.7285097861965, 0.9655872822837, 0.9961841304801, 0.1149884161813, 0.9731454191297]
+    for w in want { assert prints_as(s.next(), w, 1e-13) }
+}
+
+test "mrg32k3a: the published numbers of the fourth next substream" {
+    let want: Vec<f64> = [0.1734545396358, 0.03286351608942, 0.2643169129682, 0.3059403602117, 0.5476303035177]
+    let s = RngStream.nth(RngState.default(), 2)
+    for _ in 0..4 { s.reset_next_substream() }
+    for w in want { assert prints_as(s.next(), w, 1e-13) }
+    s.reset_to_substream(4)
+    for w in want { assert prints_as(s.next(), w, 1e-13) }
+}
+
+test "mrg32k3a: the published sum of a hundred numbers" {
+    let s = RngStream.nth(RngState.default(), 2)
+    // The published program has drawn one number before.
+    s.next()
+    assert prints_as(sum_of(mut s, 100), 53.98590159232, 1e-11)
+}
+
+// `RandInt(1, 10)` of RngStreams.
+priv fn one_to_ten(u: f64) -> f64 { 1.0 + std.f64.floor(10.0 * u) }
+
+// The numbers of 53 bits that RngStreams makes from two draws in its mode of increased
+// precision. The library has no such mode; the published sums need it.
+priv fn next_of_53_bits(mut s: RngStream, antithetic: bool) -> f64 {
+    let u = s.next()
+    let v = s.next()
+    if antithetic {
+        let w = u + (v - 1.0) * 5.9604644775390625e-8
+        if w < 0.0 { w + 1.0 } else { w }
+    } else {
+        let w = u + v * 5.9604644775390625e-8
+        if w < 1.0 { w } else { w - 1.0 }
+    }
+}
+
+priv fn sum_of_53_bits(mut s: RngStream, n: u64, antithetic: bool) -> f64 {
+    let sum: f64 = 0.0
+    for _ in 0..n { sum += next_of_53_bits(mut s, antithetic) }
+    sum
+}
+
+@tag("slow")
+test "mrg32k3a: the published sums of 100,000 numbers" {
+    let g2 = RngStream.nth(RngState.default(), 1)
+    assert prints_as(sum_of_53_bits(mut g2, 100000, false), 50098.22414959, 1e-8)
+    let g3 = RngStream.nth(RngState.default(), 2)
+    g3.reset_to_substream(4)
+    // The published program has drawn six numbers before.
+    for _ in 0..6 { g3.next() }
+    g3.set_antithetic(true)
+    assert prints_as(sum_of(mut g3, 100000), 50017.2231775, 1e-7)
+}
+
+// The first test program of RngStreams, line by line.
+@tag("slow")
+test "mrg32k3a: the first program of RngStreams gives its published total" {
+    let streams = RngStreams.new()
+    let g1 = streams.open()
+    let g2 = streams.open()
+    let g3 = streams.open()
+    let total = g2.next() + g3.next()
+    // AdvanceState(5, 3), and then 35 times AdvanceState(0, 1).
+    total += 2.0 * draw_after(mut g1, 35)
+    g1.reset_start_stream()
+    let ints: f64 = 0.0
+    for _ in 0..35 { ints += one_to_ten(g1.next()) }
+    assert ints == 186.0
+    total += ints / 100.0
+    total += sum_of(mut g3, 100) / 10.0
+    g3.reset_start_stream()
+    total += sum_of(mut g3, 5)
+    for _ in 0..4 { g3.reset_next_substream() }
+    total += sum_of(mut g3, 5)
+    g3.reset_start_substream()
+    total += sum_of(mut g3, 5)
+    g2.reset_next_substream()
+    total += sum_of(mut g2, 100000) / 10000.0
+    g3.set_antithetic(true)
+    total += sum_of(mut g3, 100000) / 10000.0
+
+    let named = RngStreams.seeded(all_ones())
+    let poisson = named.open()
+    let laplace = named.open()
+    let galois = named.open()
+    let cantor = named.open()
+    total += poisson.next() + laplace.next() + galois.next() + cantor.next()
+    // AdvanceState(-127, 0): one draw past the start of Galois, minus 2^127 steps, is one draw
+    // past the start of Laplace.
+    let before_galois = RngStream.nth(all_ones(), 1)
+    total += draw_after(mut before_galois, 1)
+    galois.reset_next_substream()
+    total += sum_of_53_bits(mut galois, 100000, false) / 10000.0
+    galois.set_antithetic(true)
+    total += sum_of_53_bits(mut galois, 100000, true) / 10000.0
+    galois.set_antithetic(false)
+    total += poisson.next() + laplace.next() + galois.next() + cantor.next()
+    assert prints_as(total, 39.697547445251, 1e-12)
+}
+
+test "mrg32k3a: the jump matrices are the powers of the one-step matrices" {
+    let x = X_STEP
+    let y = Y_STEP
+    for doublings in 1..128 {
+        x = times_mod(x, x, M1)
+        y = times_mod(y, y, M2)
+        if doublings == 76 { assert x == X_SUBSTREAM && y == Y_SUBSTREAM }
+    }
+    assert x == X_STREAM && y == Y_STREAM
+}
+
+test "mrg32k3a: every number lies strictly between 0 and 1" {
+    // From these states the two recurrences give 1 and 0, and then 0 and 0.
+    let least = RngStream.new(seed_of(0, 3747216340, 1, 0, 1, 0))
+    assert least.next() == 1.0 / 4294967088.0
+    let greatest = RngStream.new(seed_of(0, 0, 1, 0, 1, 0))
+    let u = greatest.next()
+    assert u < 1.0
+    assert u == 4294967087.0 * (1.0 / 4294967088.0)
+    greatest.reset_start_stream()
+    greatest.set_antithetic(true)
+    assert greatest.next() > 0.0
+}
+
+test "rng state: the seeds that RngStreams refuses are refused" {
+    assert (try RngState.new(0, 0, 0, 1, 1, 1)).is_err()
+    assert (try RngState.new(1, 1, 1, 0, 0, 0)).is_err()
+    assert (try RngState.new(4294967087, 1, 1, 1, 1, 1)).is_err()
+    assert (try RngState.new(1, 4294967087, 1, 1, 1, 1)).is_err()
+    assert (try RngState.new(1, 1, 4294967087, 1, 1, 1)).is_err()
+    assert (try RngState.new(1, 1, 1, 4294944443, 1, 1)).is_err()
+    assert (try RngState.new(1, 1, 1, 1, 4294944443, 1)).is_err()
+    assert (try RngState.new(1, 1, 1, 1, 1, 4294944443)).is_err()
+    assert (try RngState.new(4294967086, 0, 0, 4294944442, 0, 0)).is_ok()
+    assert (try RngState.new(0, 0, 1, 0, 0, 1)).is_ok()
+}
+
+test "rng state: jumps add up" {
+    let s = all_ones()
+    assert s.after(0) == s
+    assert s.after(1000).after(234) == s.after(1234)
+    assert s.after(std.u64.MAX).after(1) == s.after(std.u64.MAX - 6).after(7)
+    assert s.substream(3).substream(4) == s.substream(7)
+    assert s.stream(3).stream(4) == s.stream(7)
+    assert s.stream(2).substream(5).after(9) == s.after(9).substream(5).stream(2)
+}
+
+test "rng stream: the resets go back to where they say" {
+    let s = RngStream.nth(all_ones(), 5)
+    let start = s.state()
+    s.next()
+    s.reset_next_substream()
+    let second = s.state()
+    assert second == start.substream(1)
+    let a = s.next()
+    s.next()
+    s.reset_start_substream()
+    assert s.state() == second
+    assert s.next() == a
+    s.reset_next_substream()
+    assert s.state() == start.substream(2)
+    s.reset_to_substream(1)
+    assert s.next() == a
+    s.reset_next_substream()
+    assert s.state() == start.substream(2)
+    s.reset_start_stream()
+    assert s.state() == start
+    s.reset_next_substream()
+    assert s.state() == second
+}
+
+test "rng stream: a number and its antithetic one add up to exactly 1" {
+    let s = RngStream.nth(all_ones(), 3)
+    let mirrored = RngStream.nth(all_ones(), 3)
+    mirrored.set_antithetic(true)
+    for _ in 0..5000 { assert s.next() + mirrored.next() == 1.0 }
+    // The switch does not move the stream.
+    assert s.state() == mirrored.state()
+    mirrored.set_antithetic(false)
+    assert s.next() == mirrored.next()
+}
+
+test "rng stream: the antithetic switch survives the resets" {
+    let s = RngStream.new(RngState.default())
+    s.set_antithetic(true)
+    let u = s.next()
+    s.reset_start_substream()
+    assert s.next() == u
+    s.reset_start_stream()
+    assert s.next() == u
+    s.reset_next_substream()
+    s.reset_to_substream(0)
+    assert s.next() == u
+}
+
+test "tape: the numbers come in order, then NaN" {
+    let t = RngStream.from_variates([[3.5, 0.25, -1.0]])
+    assert t.next() == 3.5
+    assert t.next() == 0.25
+    assert t.next() == -1.0
+    assert t.overrun() == 0
+    assert std.f64.is_nan(t.next())
+    assert std.f64.is_nan(t.next())
+    assert t.overrun() == 2
+}
+
+test "tape: each list is a substream" {
+    let t = RngStream.from_variates([[1.0, 2.0], [3.0, 4.0]])
+    t.next()
+    t.reset_start_substream()
+    assert t.next() == 1.0
+    t.reset_next_substream()
+    assert t.next() == 3.0
+    t.reset_start_substream()
+    assert t.next() == 3.0
+    assert t.next() == 4.0
+    t.reset_next_substream()
+    // There is no third list. A replication without a tape does not get another one's.
+    assert std.f64.is_nan(t.next())
+    t.reset_to_substream(1)
+    assert t.next() == 3.0
+    t.reset_start_stream()
+    assert t.next() == 1.0
+}
+
+test "tape: the end of a list does not lead into the next one" {
+    let t = RngStream.from_variates([[1.0], [2.0, 3.0]])
+    assert t.next() == 1.0
+    assert std.f64.is_nan(t.next())
+    assert std.f64.is_nan(t.next())
+    assert t.overrun() == 2
+    t.reset_next_substream()
+    assert t.overrun() == 0
+    assert t.next() == 2.0
+}
+
+test "tape: a tape of uniforms can be antithetic, one of variates cannot" {
+    let t = RngStream.from_uniforms([[0.25, 0.75]])?
+    t.set_antithetic(true)
+    assert t.next() == 0.75
+    let v = RngStream.from_variates([[0.25]])
+    v.set_antithetic(true)
+    assert std.f64.is_nan(v.next())
+}
+
+test "tape: uniforms outside 0 to 1 are refused" {
+    let refused: Vec<f64> = [0.0, 1.0, -0.5, 1.5, std.f64.NAN, std.f64.INFINITY]
+    for bad in refused {
+        assert (try RngStream.from_uniforms([[0.5], [0.5, bad]])) is .Err(e) && e == BadUniform { substream: 1, index: 1 }
+    }
+}
+
+test "tape: a tape of a stream's numbers replays the stream" {
+    let s = RngStream.new(RngState.default())
+    let numbers: Vec<f64> = []
+    for _ in 0..100 { numbers.push(s.next()) }
+    s.reset_start_stream()
+    let t = RngStream.from_uniforms([numbers])?
+    for _ in 0..100 { assert t.next() == s.next() }
+}
+
+// Everything that the checksums cover, for one program; the same steps as `checksum` in
+// mrg32k3a_vectors.py. Every change has to be made in both.
+
+@derive(Copy)
+priv struct RngGen { state: u64 }
+
+priv fn RngGen.bits(mut g: RngGen) -> u64 {
+    g.state = vector_lcg(g.state)
+    g.state >> 33
+}
+
+priv fn RngGen.pick(mut g: RngGen, n: u64) -> u64 { g.bits() % n }
+
+priv fn RngGen.wide(mut g: RngGen) -> u64 {
+    let high = g.bits()
+    (high << 33) | g.bits()
+}
+
+priv fn RngGen.term(mut g: RngGen, m: u64) -> u64 {
+    match g.pick(8) {
+        0 => 0,
+        1 => 1,
+        2 => m - 1,
+        _ => g.wide() % m
+    }
+}
+
+priv fn RngGen.count(mut g: RngGen) -> u64 { if g.pick(4) == 0 { g.wide() } else { g.pick(10) } }
+
+priv fn RngGen.seed(mut g: RngGen) -> RngState {
+    let x: [u64; 3] = [g.term(4294967087), g.term(4294967087), g.term(4294967087)]
+    let y: [u64; 3] = [g.term(4294944443), g.term(4294944443), g.term(4294944443)]
+    if x == [0, 0, 0] { x[0] = 1 }
+    if y == [0, 0, 0] { y[0] = 1 }
+    seed_of(x[0], x[1], x[2], y[0], y[1], y[2])
+}
+
+priv fn mix_state(h: u64, s: RngState) -> u64 {
+    let out = h
+    for word in s.words() { out = vector_mix(out, word) }
+    out
+}
+
+priv fn rng_checksum(number: u64) -> u64 {
+    let g = RngGen { state: number }
+    let seed = g.seed()
+    let h = mix_state(0, seed.after(g.count()))
+    let s = RngStream.nth(seed, g.count())
+    let antithetic = false
+    for _ in 0..1 + g.pick(24) {
+        match g.pick(8) {
+            0 => s.reset_start_stream(),
+            1 => s.reset_start_substream(),
+            2 => s.reset_next_substream(),
+            3 => s.reset_to_substream(g.count()),
+            4 => {
+                antithetic = !antithetic
+                s.set_antithetic(antithetic)
+            }
+            _ => {
+                for _ in 0..1 + g.pick(8) { h = vector_mix(h, std.f64.to_bits(s.next())) }
+            }
+        }
+    }
+    mix_state(h, s.state())
+}
+
+test "mrg32k3a: 128 random programs agree with the reference" {
+    let want = fast_rng_vectors()
+    assert want.len() == 128
+    let differ: Vec<u64> = []
+    for number in 0..want.len() {
+        if rng_checksum(number) != want[number] { differ.push(number) }
+    }
+    assert differ == []
+}
+
+@tag("slow")
+test "mrg32k3a: 2,000 more random programs agree with the reference" {
+    let want = slow_rng_vectors()
+    assert want.len() == 20
+    let differ: Vec<u64> = []
+    for block in 0..want.len() {
+        let sum: u64 = 0
+        for i in 0..100 { sum = vector_mix(sum, rng_checksum(128 + block * 100 + i)) }
+        if sum != want[block] { differ.push(block) }
+    }
+    assert differ == []
+}
+
+// Drawing allocates nothing.
+@budget(max_heap_allocs: 0)
+priv fn draw_many(mut s: RngStream, n: u64) -> f64 {
+    let sum = sum_of(mut s, n)
+    s.reset_next_substream()
+    sum + s.next()
+}
+
+test "rng stream: drawing and going to the next substream allocate nothing" {
+    let s = RngStream.new(RngState.default())
+    assert draw_many(mut s, 1000) > 0.0
+}
+
+// The output of `python -I differential/mrg32k3a_vectors.py`.
+
+priv fn fast_rng_vectors() -> Vec<u64> {
+    [
+        0x33fe6f1d81491f91, 0x3ad17ea12fa7f587, 0x531c23ebad6f9e31, 0xe9d67785b739f567, 0x7887a8e4fbf69690,
+        0xfe39e91ce2c3dae4, 0x8f416d0f92dec1c6, 0x82e09b7f22326c98, 0xff61e015fa1524ac, 0x7577650a176d7ed1,
+        0xce2c37f134ac607a, 0xb3dd7adceaf9fd9a, 0x1a00c1ea0345fd08, 0x3a527830f4cc1bf5, 0x1b9d86eb8ddbeb7c,
+        0x5eea1864fafcd02a, 0xd6b12063b62dfd33, 0x3d33c4a2b1f77105, 0xb064b771e1e376c2, 0xacbd06774524b6c6,
+        0x903245fc7541d64d, 0xa19e09b0cd38f17c, 0xa93649ff0e587165, 0xbf70f07a1fabcd27, 0xa3795316b4104fd1,
+        0x59430e7b96c08657, 0x0a350869019e38b0, 0xdb2cb61a271e947d, 0xa9eed43bc15dcca1, 0x264ef78ff74571b6,
+        0xde161d02ba5173ae, 0x513f9ef90ec33dbc, 0xc3123816a70696c0, 0xffc8b38802892a60, 0xe938cebf9368514c,
+        0xdfb37e8d319ab3c8, 0x1719a70de5f5fd50, 0x4179770f10c90b02, 0xad5d320c3a49ea91, 0x84732466d26b79fe,
+        0x096bbc930e73bef4, 0xed5ee0e09b33aaef, 0x80f62df73f5d9b45, 0x51e25213f8154695, 0x75074406d3183579,
+        0x5e55c39fd56f3e46, 0xc368e34bbda01c64, 0x5025a796a5dbb67a, 0x4e5ba6b28ce0c518, 0xcec0f8556f2b93a6,
+        0xe81d519a9bf8db1c, 0xf2836286c876336b, 0xb432b9326d96ab0d, 0x58d77589fd9d92f0, 0x12819d056b3dfa36,
+        0x3c2ca6b3f5dfa147, 0x81f49c50c475ab4d, 0x9727df46d1bd90f4, 0x379ee2d8a654d3c8, 0x05faf3625be44410,
+        0xa44b8974d8cfa0c9, 0xabc61146966f38ba, 0xbcc25a4a00d58822, 0xd965b637e85e1918, 0xbe5446d07e53726b,
+        0x0c723d9d86002627, 0xfb606bb39ef81ec0, 0xf6b132c98100be74, 0x9ab9f5de86f2cc2e, 0xf00e2095d1933a98,
+        0x4b7ac0166d0f288b, 0xfc985c23d553f640, 0xf76030dd1c038730, 0x7e8928886353761f, 0x5aa2d1bb3d647aae,
+        0x2b6c0c7beb31a2bc, 0x86ff691e184c6d4d, 0xff1a87eb6eab6f98, 0x1c241da2325f2848, 0x5873a2a8f550c0d9,
+        0x71463c9ab7412d7c, 0x5e1c3bdb72613d5e, 0x08623dda404aa2f6, 0x5fc32709cc3a095e, 0x0f10b47cbbae37b3,
+        0x65083807560dff23, 0x3e34ef524a731214, 0x78a4d11c2031b60f, 0xf38b35c154ee2f0f, 0x7ba3c9e9b776157f,
+        0x04e5e3fa1757da46, 0xd963d4fcbbdb92ba, 0x77a2174c9586306b, 0x6ff69633e3be0168, 0xc227f75c8a7998fa,
+        0x1f691b1d4686af27, 0xf9ecbd0692f17ee1, 0x331e287a8a274348, 0xfc00f887d917c5a3, 0x9801f68ca150f295,
+        0xabb12f31bb245830, 0xea3f46f3e0819690, 0xa586a6ecf4d6ea85, 0x10b2636239d12bf8, 0x21bc88824f6acacd,
+        0x082ff61417b295c1, 0xfcc12094175cc7e5, 0x355ca5fb332ba790, 0x8306e7bf4a44c18e, 0x6a2bc1b42603b8c0,
+        0xf35c9910b2a37ccf, 0x4d7799da69218291, 0x98ea2222357fa119, 0xd42c0c3f18a4d3af, 0x94e35ba05daf3205,
+        0xbd0e4a4b8cd1a4f7, 0x45446a3ba139db0b, 0xc07232b93ddb7b11, 0x0ef5be997ef7b968, 0xb3d1b10e4d1bc233,
+        0x1a78edc41e79bf78, 0x561bd047aa2b32ac, 0xd5bf060dd4e1f580, 0xf94b8accaba71947, 0xef5b070f2e3a2764,
+        0x963142d2ba708efd, 0x974dd2c340391c43, 0x073fa925701be211,
+    ]
+}
+
+priv fn slow_rng_vectors() -> Vec<u64> {
+    [
+        0x5bb901061e3ae39a, 0xd847e65f2194f26e, 0xf29f2ffc5e5d6ddb, 0x9f10d29412caf27a, 0x57b01a3fa5649dca,
+        0x5e7d4ab4f38e3cae, 0x0dd8a2f4e7177229, 0xec962587e6978979, 0x3270365b30a855a0, 0xc2956afcd83a2857,
+        0xdb20a6e5de9c53b1, 0xf2789b06390f321c, 0x172586434f87afe5, 0x4a8363096466843a, 0x3cecf7af34b74146,
+        0xac5323a507d55c65, 0x35400f9f292a022c, 0xec6e05f3cbec0db2, 0xa34bacdf2fe1f13f, 0x4e266a831d11a1c4,
+    ]
+}
