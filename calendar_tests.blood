@@ -145,3 +145,64 @@ test "a stop at a time that is not a number is refused" {
     assert r.is_err()
     assert c.now == 0.0
 }
+
+@overflow(wrap)
+priv fn scramble(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+// Does the same random things to two calendars and compares what they do: one schedules the
+// events of the current time with `post`, the other with `schedule_now`. Returns
+// how many events both executed, or 0 if they differ.
+priv fn same_as_schedule_now(seed: u64) -> u64 fails { BadDelay, InPast } {
+    let a = Calendar.new<f64>()
+    let b = Calendar.new<f64>()
+    // The events that can be cancelled, in each calendar.
+    let in_a: Vec<EventId> = []
+    let in_b: Vec<EventId> = []
+    let executed: u64 = 0
+    let state = scramble(seed)
+    for i in 0..400 {
+        state = scramble(state)
+        let what = (state >> 33) % 12
+        let priority = if (state >> 40) % 3 == 0 { Priority.Urgent } else { Priority.Normal }
+        if what < 4 {
+            post(mut a, priority, i, what)
+            b.schedule_now(priority, i, what)
+        } else if what < 6 {
+            let delay = ((state >> 45) % 3).to_f64()
+            in_a.push(a.schedule(delay, priority, i, what)?)
+            in_b.push(b.schedule(delay, priority, i, what)?)
+        } else if what == 6 {
+            let time = a.now + ((state >> 45) % 3).to_f64()
+            in_a.push(a.stop_at(time)?)
+            in_b.push(b.stop_at(time)?)
+        } else if what == 7 && in_a.len() > 0 {
+            let which = (state >> 45) % in_a.len()
+            if a.cancel(in_a[which]) != b.cancel(in_b[which]) { return 0 }
+        } else if what == 8 {
+            if a.peek() != b.peek() { return 0 }
+        } else {
+            let step = a.step()
+            if step != b.step() || a.now != b.now { return 0 }
+            if step is .Event(_) { executed += 1 }
+        }
+        if a.len() != b.len() { return 0 }
+    }
+    executed
+}
+
+test "a post takes the place of a schedule_now, whatever else happens" (seed: u64) {
+    for i in 0..50 { assert same_as_schedule_now(100 * seed + i)? > 40 }
+}
+
+// The list never becomes empty here, and has to give up the room of the posts it has handed
+// out.
+test "a list of posts that is never empty stays short and in order" {
+    let c = Calendar.new<f64>()
+    for i in 0..10 { post(mut c, .Normal, i, 0) }
+    for i in 0..5000 {
+        assert c.step() == Step.Event(Event { time: 0.0, priority: .Normal, seq: i, target: i, tag: 0 })
+        post(mut c, .Normal, 10 + i, 0)
+        assert c.len() == 10
+        assert c.normal.list.len() < 100
+    }
+}
