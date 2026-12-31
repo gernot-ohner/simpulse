@@ -1,0 +1,57 @@
+namespace porting
+
+// The example of docs/porting-from-simpy.md, kept running. Change both together.
+
+linear enum Customer {
+    Arriving { counter: simpulse.ResourceId },
+    Waiting,
+    Served { unit: simpulse.Unit },
+    Gone,
+}
+
+impl simpulse.Process for Customer {
+    fn step(move c: Customer, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Customer>) -> Customer {
+        match move c {
+            .Arriving { counter } => {
+                sim.request(counter, pid)
+                Customer.Waiting
+            }
+            .Waiting => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(pid, sim.now())
+                    sim.hold(pid, 3.0)
+                    Customer.Served { unit }
+                }
+                .None => Customer.Waiting
+            },
+            .Served { unit } => {
+                sim.release(move unit)
+                Customer.Gone
+            }
+            .Gone => Customer.Gone
+        }
+    }
+
+    fn close(move c: Customer, pid: u64, mut sim: simpulse.Sim) {
+        match move c {
+            .Served { unit } => sim.release(move unit),
+            .Arriving { .. } => {}
+            .Waiting => {}
+            .Gone => {}
+        }
+    }
+}
+
+test "the example of the porting guide prints what the guide says" {
+    let m = simpulse.Model.new<Customer>()
+    let counter = m.sim.add_resource(1)
+    m.spawn(Customer.Arriving { counter })
+    m.spawn(Customer.Arriving { counter })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    let out = ""
+    for o in report.observations {
+        out.push("customer ${o.key} served at ${o.value}\n")
+    }
+    assert out == "customer 0 served at 0.0\ncustomer 1 served at 3.0\n"
+}
