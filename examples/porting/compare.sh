@@ -22,7 +22,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 limited() { perl -e 'alarm shift; exec @ARGV or die "cannot run $ARGV[0]\n"' "$LIMIT" "$@"; }
 
-command -v "$PYTHON" >/dev/null || fail "no SimPy environment at $PYTHON; see the README"
+command -v "$PYTHON" >/dev/null || fail "no SimPy environment at $PYTHON; see docs/maintaining.md"
 [ "$COUNT" -gt 0 ] || fail "COUNT must be at least 1"
 "$BLOOD" build "$NAME.main" -o "$TMP/port" >"$TMP/build" 2>&1 || { cat "$TMP/build" >&2; fail "the port does not build"; }
 

@@ -16,7 +16,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-command -v "$PYTHON" >/dev/null || fail "no SimPy environment at $PYTHON; see the README"
+command -v "$PYTHON" >/dev/null || fail "no SimPy environment at $PYTHON; see docs/maintaining.md"
 [ "$COUNT" -gt 0 ] || fail "COUNT must be at least 1"
 
 "$BLOOD" build differential.main -o "$TMP/differential" >"$TMP/build" 2>&1 || { cat "$TMP/build" >&2; fail "the Blood program does not build"; }

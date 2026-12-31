@@ -368,7 +368,7 @@ test('the numbers of the introduction are the ones stated at the end of the page
 });
 
 test('the speed, the comparison and the experiments are as the README has them', async () => {
-  // What has been built, by milestone, moved from the README to docs/status.md.
+  // What has been built, by milestone, is in docs/status.md.
   const readme = (await readFile(join(SITE, '../../README.md'), 'utf8')) + (await readFile(join(SITE, '../../docs/status.md'), 'utf8'));
   const story = textOf('<div class="wrap story"', '<section class="band" id="lab"');
   const [, fastest, slowest] = /the event loop took (\d+) to (\d+) ms/.exec(readme);
@@ -443,14 +443,17 @@ test('the version to install is the same on the page, in the README and in the p
   assert.deepEqual([...new Set(readme.match(command))], [shown]);
   assert.match(await read('web/when-public/status.html'), new RegExp(`Version ${version.replaceAll('.', '\\.')} `));
   assert.ok(install.includes(`needs Blood ${toolchain}.`));
-  assert.ok(readme.includes(`git tag v${version} && git push origin v${version}`));
+  // How to release moved from the README to docs/maintaining.md. It has the install command for a commit only.
+  const maintaining = await read('docs/maintaining.md');
+  assert.ok(maintaining.includes(`git tag v${version} && git push origin v${version}`));
+  assert.deepEqual([...new Set(maintaining.match(command) ?? [])], []);
   // The whole command, with its flags, is the README's: a flag missing on the page gives a package
   // that `blood check` refuses.
   const onPage = /<code id="command">(.*?)<\/code>/.exec(install)[1].replace(/<[^>]+>/g, '');
   assert.equal(onPage, /^blood pkg add github:\S+@v\S+.*$/m.exec(readme)[0]);
-  // The first program is the README's.
+  // The first program is that of docs/concepts.md, "The kernel", which the README had before.
   const program = /<pre[^>]*><code>([^]*?)<\/code>/.exec(install)[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>');
-  assert.ok(readme.includes(program), 'another program than in the README');
+  assert.ok((await read('docs/concepts.md')).includes(program), 'another program than in docs/concepts.md');
 });
 
 const { loadEngine: loadReal } = await import('./engine.js');
