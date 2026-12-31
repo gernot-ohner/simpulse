@@ -596,3 +596,21 @@ test "the event of an operation does not serve its own queue" {
         assert r.unfinished == 1
     }
 }
+
+test "a container that the model does not have is a model error" {
+    for index in [1u64, std.u64.MAX] {
+        for call in 0..3 {
+            let m = idlers(1)
+            m.sim.add_container(5.0, 2.0)
+            let c = ContainerId { index }
+            match call {
+                0 => { assert m.sim.happened(m.sim.fill(c, 1.0, 0)) }
+                1 => { assert m.sim.happened(m.sim.draw(c, 1.0, 0)) }
+                _ => { assert m.sim.level(c) == 0.0 }
+            }
+            m.run()
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.UnknownContainer { container: index })
+        }
+    }
+}

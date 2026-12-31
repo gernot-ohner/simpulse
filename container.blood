@@ -1,6 +1,7 @@
 namespace simpulse
 
-/// Names a container of a model.
+/// Names a container of a model. A call with one that the model does not have is the model error
+/// `UnknownContainer`.
 @derive(Copy, Eq, Show)
 pub struct ContainerId { pub index: u64 }
 
@@ -45,7 +46,7 @@ pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId
 /// SimPy, that serves nobody: if the fill blocked others that would fit, they wait for the
 /// next event or call that serves their queue.
 pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
-    if !may_move(mut sim, amount, pid) { return void_ticket(pid) }
+    if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Fill, c.index, pid)
     sim.containers[c.index].fills.push_back(Portion { slot: ticket.slot, amount })
     scan_fills(mut sim, c.index)
@@ -57,7 +58,7 @@ pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 /// the two queues exchanged. In particular, what a process has drawn without hearing of it
 /// is gone.
 pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
-    if !may_move(mut sim, amount, pid) { return void_ticket(pid) }
+    if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Draw, c.index, pid)
     sim.containers[c.index].draws.push_back(Portion { slot: ticket.slot, amount })
     scan_draws(mut sim, c.index)
@@ -65,13 +66,20 @@ pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 }
 
 /// What container `c` holds.
-pub fn Sim.level(sim: Sim, c: ContainerId) -> f64 { sim.containers[c.index].level }
+pub fn Sim.level(mut sim: Sim, c: ContainerId) -> f64 { if has_container(mut sim, c.index) { sim.containers[c.index].level } else { 0.0 } }
 
-// Whether process `pid` can ask for `amount` to be moved. SimPy accepts two amounts that this
+// Whether there is a container `index`. If not, that is a model error.
+priv fn has_container(mut sim: Sim, index: u64) -> bool {
+    if index < sim.containers.len() { return true }
+    fault(mut sim, .UnknownContainer { container: index })
+    false
+}
+
+// Whether process `pid` can ask container `c` for `amount` to be moved. SimPy accepts two amounts that this
 // refuses. It never serves one that is not a number. An infinite one can leave the level not a
 // number (inf - inf), and then the container serves nobody any more.
-priv fn may_move(mut sim: Sim, amount: f64, pid: u64) -> bool {
-    if !may_wait(mut sim, pid) { return false }
+priv fn may_move(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> bool {
+    if !may_wait(mut sim, pid) || !has_container(mut sim, c.index) { return false }
     if amount > 0.0 && amount < std.f64.INFINITY { return true }
     fault(mut sim, .BadAmount { pid })
     false
