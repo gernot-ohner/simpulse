@@ -184,6 +184,15 @@ test "a victim that heard of no grant does not wait after the preemption" {
     assert Model.finish(move m)?.unfinished == 1
 }
 
+test "a victim that goes back to its request after a preemption waits for it" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 9, 3.0, .GoOn)
+    enter_as(mut m, r, 0, 5.0, .Leave)
+    m.run_until(0.0)
+    assert Model.finish(move m)?.unfinished == 2
+}
+
 // Rule 7.11. At 5 the hold of process 0 comes first, and process 1 is done, but its hold is
 // still on the event list.
 test "a victim whose work ends at the instant of the preemption is preempted" {

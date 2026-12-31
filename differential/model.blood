@@ -149,14 +149,16 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
 }
 
 // Three rounds at the first resource that preempts, each after a hold and with another one while
-// it has the unit.
+// it has the unit. One round in four takes a unit of the other one too.
 priv fn Gen.rival(mut g: Gen) -> Vec<u64> {
     let program: Vec<u64> = []
     for _ in 0..3 {
         program.push(HOLD + g.pick(4))
-        g.take(mut program, PLAIN)
+        let both = g.pick(4) == 0
+        if both { program.push(g.rank(PLAIN) + PAIR + 10 * PLAIN) } else { g.take(mut program, PLAIN) }
         program.push(HOLD + 1 + g.pick(4))
         program.push(RELEASE + 10 * PLAIN)
+        if both { program.push(RELEASE + 10 * partner(PLAIN)) }
     }
     program
 }
