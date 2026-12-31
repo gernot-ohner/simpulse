@@ -53,7 +53,7 @@ pub enum Step<T: Time + std.Copy + std.Storable> {
     Empty,
 }
 
-// An entry of the heap. `slot` says where the calendar records whether the event is still
+// What `next_entry` returns. `slot` says where the calendar recorded that the event was
 // pending; see `Calendar.slots`.
 @derive(Copy)
 priv struct Entry<T: Time + std.Copy + std.Storable> {
@@ -63,19 +63,41 @@ priv struct Entry<T: Time + std.Copy + std.Storable> {
     stop: bool,
 }
 
+// The same in the heap, where size and comparisons count.
+@derive(Copy)
+priv struct Packed<T: Time + std.Copy + std.Storable> {
+    time: T,
+    // From the highest bit: the rank of the priority, 62 bits of the sequence number, and
+    // whether it is a stop. Entries of equal time are in the order of these numbers.
+    order: u64,
+    target: u64,
+    tag: u64,
+    slot: u64,
+}
+
+priv fn order_of(priority: Priority, seq: u64, stop: bool) -> u64 {
+    let last: u64 = if stop { 1 } else { 0 }
+    (priority.rank().to_u64() << 63) | (seq << 1) | last
+}
+
+priv fn Packed.seq<T: Time + std.Copy + std.Storable>(p: Packed<T>) -> u64 { (p.order << 1) >> 2 }
+
+priv fn Packed.is_stop<T: Time + std.Copy + std.Storable>(p: Packed<T>) -> bool { p.order & 1 == 1 }
+
+priv fn Packed.event<T: Time + std.Copy + std.Storable>(p: Packed<T>) -> Event<T> {
+    let priority = if p.order >> 63 == 0 { Priority.Urgent } else { Priority.Normal }
+    Event { time: p.time, priority, seq: p.seq(), target: p.target, tag: p.tag }
+}
+
 // Reversed, because std.BinaryHeap pops its greatest entry: the event that is earlier in
 // (time, priority, sequence) order compares as greater.
-impl<T: Time + std.Copy + std.Storable> std.Ord for Entry<T> {
-    fn cmp(x: Entry<T>, y: Entry<T>) -> std.Ordering {
-        let a = x.event
-        let b = y.event
+impl<T: Time + std.Copy + std.Storable> std.Ord for Packed<T> {
+    fn cmp(a: Packed<T>, b: Packed<T>) -> std.Ordering {
         if Time.before<T>(a.time, b.time) { return .Greater }
         if Time.before<T>(b.time, a.time) { return .Less }
-        if a.priority.rank() < b.priority.rank() { return .Greater }
-        if a.priority.rank() > b.priority.rank() { return .Less }
-        if a.seq < b.seq { .Greater } else if a.seq > b.seq { .Less } else { .Equal }
+        if a.order < b.order { .Greater } else if a.order > b.order { .Less } else { .Equal }
     }
-    fn unordered(x: Entry<T>) -> bool { false }
+    fn unordered(x: Packed<T>) -> bool { false }
 }
 
 // An event at the current time that cannot be cancelled. Its priority is that of its list.
@@ -123,7 +145,7 @@ pub struct Calendar<T: Time + std.Copy + std.Storable> {
     /// Records each executed event once it has been started with `trace.start()`.
     pub trace: Trace<T>,
     priv next_seq: u64,
-    priv heap: std.BinaryHeap<Entry<T>>,
+    priv heap: std.BinaryHeap<Packed<T>>,
     // Events that `post` made, by priority. They are at the current time, so that nothing but
     // `next_entry` may move the clock while there are any.
     priv urgent: Posts,
@@ -187,7 +209,7 @@ priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, t
     c.slots[slot] = seq + 1
     c.pending += 1
     if stop { c.stops = c.stops + 1 }
-    c.heap.push(Entry { event: Event { time, priority, seq, target, tag }, slot, stop })
+    c.heap.push(Packed { time, order: order_of(priority, seq, stop), target, tag, slot })
     EventId { seq, slot, stop }
 }
 
@@ -206,8 +228,8 @@ priv fn Calendar.release<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, 
     if stop { c.stops = c.stops - 1 }
 }
 
-priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, e: Entry<T>) -> bool {
-    c.slots[e.slot] == e.event.seq + 1
+priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, p: Packed<T>) -> bool {
+    c.slots[p.slot] == p.seq() + 1
 }
 
 // Whether the event with sequence number `seq`, which was given `slot`, is still pending.
@@ -235,12 +257,14 @@ priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Opt
             c.log(event)
             break .Some(Entry { event, slot: NOTHING, stop: false })
         }
-        let .Some(e) = c.heap.pop() else { break .None }
-        if !c.is_pending(e) { continue }
-        c.release(e.slot, e.stop)
-        c.now = e.event.time
-        if !e.stop { c.log(e.event) }
-        break .Some(e)
+        let .Some(p) = c.heap.pop() else { break .None }
+        if !c.is_pending(p) { continue }
+        let stop = p.is_stop()
+        let event = p.event()
+        c.release(p.slot, stop)
+        c.now = p.time
+        if !stop { c.log(event) }
+        break .Some(Entry { event, slot: p.slot, stop })
     }
 }
 
@@ -249,10 +273,9 @@ priv fn Calendar.post_leads<T: Time + std.Copy + std.Storable>(c: Calendar<T>) -
     let urgent = !c.urgent.list.is_empty()
     if !urgent && c.normal.list.is_empty() { return .None }
     let priority = if urgent { Priority.Urgent } else { Priority.Normal }
-    if c.heap.peek_view() is .Some(top) && !Time.before<T>(c.now, top.event.time) {
+    if c.heap.peek_view() is .Some(top) && !Time.before<T>(c.now, top.time) {
         let seq = if urgent { c.urgent.list[c.urgent.head].seq } else { c.normal.list[c.normal.head].seq }
-        let e = top.event
-        if e.priority.rank() < priority.rank() || (e.priority == priority && e.seq < seq) { return .None }
+        if top.order < order_of(priority, seq, false) { return .None }
     }
     .Some(priority)
 }
@@ -276,7 +299,7 @@ pub fn Calendar.peek<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> O
             .Some(e) => e,
             .None => { break .None }
         }
-        if c.is_pending(top) { break if top.stop { .None } else { .Some(top.event) } }
+        if c.is_pending(top) { break if top.is_stop() { .None } else { .Some(top.event()) } }
         let _ = c.heap.pop()
     }
 }
