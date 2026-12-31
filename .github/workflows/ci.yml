@@ -32,6 +32,9 @@ jobs:
         run: blood check
       - name: Lint
         run: blood lint
+      # The docs are what a user, or an agent, sees of the library; `blood lint` has no rule for them.
+      - name: Every public item has a doc comment
+        run: ci/check-docs.py
       # The default run sends each test to an engine that can execute it.
       - name: Test the workspace
         run: blood test
