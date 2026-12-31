@@ -578,3 +578,18 @@ test "the kernel copies no buffer while it runs a priority queue" {
     // One is preempted, and its work ends unheard.
     assert ranked_crowd_within_copy_budget(true) == 900
 }
+
+// Rule 6.1. The first to ask has the greatest pid.
+test "equal keys are served in the order of the calls and not of the pids" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    for _ in 0..4 { m.spawn(Rival.Idle) }
+    m.sim.request_with(r, 0, 0, true)
+    let asks: Vec<Ticket> = []
+    for pid in [3u64, 1, 2] { asks.push(m.sim.request_with(r, pid, 4, true)) }
+    let served: Vec<u64> = []
+    for rank in m.sim.ranked[0].line.clone().into_sorted_vec() { served.push(rank.pid) }
+    // The heap has the best on top, so the sorted list begins with the worst.
+    assert served == [2, 1, 3]
+    let _ = Model.finish(move m)?
+}

@@ -524,3 +524,58 @@ test "the kernel copies no buffer while processes fill and draw" {
     // 200 starts, 1,000 fills and 1,000 draws.
     assert bucket_chain_within_copy_budget() == 2200
 }
+
+// An infinite container that is full: SimPy computes the room as inf - inf, which is not a
+// number, and serves no fill.
+test "infinite amounts follow the arithmetic of SimPy" {
+    let inf = std.f64.INFINITY
+    assert tank_log(inf, 0.0, [[.Fill { amount: inf }, .Draw { amount: inf }, .Look]])? == "p0 filled inf@0.0; p0 drew NaN@0.0; p0 level NaN@0.0; "
+    assert tank_log(inf, inf, [[.Fill { amount: 1.0 }]])? == ""
+}
+
+test "the smallest amount there is can be moved" {
+    assert tank_log(1.0, 0.0, [[.Fill { amount: 5e-324 }, .Draw { amount: 5e-324 }]])? == "p0 filled 5e-324@0.0; p0 drew 0.0@0.0; "
+}
+
+// Rules 8.2 and 8.5 for a container that is not the first.
+test "the event of an operation serves the queue of its own container" {
+    let crew: Vec<(f64, Vec<Chore>)> = [
+        (0.0, [.Draw { amount: 1.0 }]),
+        (0.0, [.Fill { amount: 1.0 }]),
+        (5.0, [.Fill { amount: 1.0 }]),
+        (5.0, [.Draw { amount: 1.0 }]),
+    ]
+    for i in [0u64, 2] {
+        let m = Model.new<Tanker>()
+        m.sim.add_container(5.0, 3.0)
+        let (level, _) = crew[i]
+        let tank = m.sim.add_container(5.0, level)
+        for j in i..i + 2 {
+            let (_, chores) = crew[j]
+            m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: chores.clone() })
+        }
+        m.run()
+        assert Model.finish(move m)?.unfinished == 0
+    }
+}
+
+// Rules 8.2 and 8.7. Process 0 makes an operation that is served and one that blocks its queue,
+// and process 2 makes it cancel the second one before the event of the first. Process 1 then is at
+// the head of the queue and would be served, but that event looks at the other queue only.
+test "the event of an operation does not serve its own queue" {
+    let calls: Vec<Vec<Chore>> = [
+        [.AskFill { amount: 1.0 }, .AskFill { amount: 9.0 }, .Await, .Cancel],
+        [.Fill { amount: 1.0 }],
+        [.AskDraw { amount: 1.0 }, .AskDraw { amount: 9.0 }, .Await, .Cancel],
+        [.Draw { amount: 1.0 }],
+    ]
+    for i in [0u64, 2] {
+        let m = tank_model(5.0, 2.5, [calls[i].clone(), calls[i + 1].clone(), [.Strike { target: 0 }]])
+        m.run()
+        let level = m.sim.level(ContainerId { index: 0 })
+        let r = Model.finish(move m)?
+        assert level == if i == 0 { 3.5 } else { 1.5 }
+        assert sights(r) == "p0 struck $level@0.0; p0 gave-up 1.0@0.0; "
+        assert r.unfinished == 1
+    }
+}

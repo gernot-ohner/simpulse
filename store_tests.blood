@@ -482,3 +482,25 @@ test "a store copies no buffer while thousands of items go through it" {
         assert seen == expected
     }
 }
+
+// Rules 9.2 and 9.3. The put of process 1 waits for room, and process 2 makes some. The event of
+// the put of process 0 comes first and lets nobody in, so the hold that process 0 begins then is
+// over before process 1 hears of its put.
+test "the event of a put does not let in another one" {
+    for kind in 0..3 {
+        let m = Model.new<Trader>()
+        let s = match kind { 0 => m.sim.add_store(1), 1 => m.sim.add_filter_store(1), _ => m.sim.add_priority_store(1) }
+        trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Pause { delay: 0.0 }])
+        trade(mut m, s, [.Put { key: 0.0, handle: 2 }])
+        trade(mut m, s, [.Take])
+        assert trades(move m)? == "0.0: p0.put p2.got1/0.0 p0.held p1.put "
+    }
+}
+
+// The slot of the put had an item in it before.
+test "a put in a condition brings no item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Put { key: 5.0, handle: 9 }, .Take, .Rest, .Rest, .Put { key: 3.0, handle: 1 }, .Pause { delay: 1.0 }, .Any { n: 2, or: 3 }, .Rest, .Collect { n: 2 }])
+    assert trades(move m)? == "0.0: p0.put p0.got9/5.0 p0.met p0.nothing "
+}

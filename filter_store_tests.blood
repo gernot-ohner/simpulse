@@ -158,3 +158,12 @@ test "cancelled gets are dropped although the store stays empty" {
         assert Model.finish(move m)?.unfinished == 0
     }
 }
+
+test "a filter for a handle passes over older items with greater handles" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.Put { key: 0.0, handle: 5 }, .Put { key: 0.0, handle: 3 }, .Put { key: 0.0, handle: 4 }, .TakeWhere { filter: .HandleIs { handle: 4 } }])
+    m.run()
+    assert m.sim.stored(s) == 2
+    assert trades(move m)? == "0.0: p0.put p0.put p0.put p0.got4/0.0 "
+}
