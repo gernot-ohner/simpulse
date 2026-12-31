@@ -30,9 +30,9 @@ Some differences from SimPy are deliberate. [Section 6 of the M3 design](docs/m3
 - A container refuses an amount that is infinite or not a number.
 - An id or a ticket of another model is not always noticed, and can then name the wrong object.
 
-Two limits are not deliberate:
+One limit is not deliberate:
 
-- **Memory grows without bound in some long-running loops**, because some records are never used again. An example is a loop that waits for a signal or one time unit, whichever comes first, when the signal is not fired: 1,000,000 rounds took 213 MB in the review. Cancelling the wait that lost, with `sim.cancel`, avoids that. Other causes are waits that are interrupted again and again, operations cancelled behind one that blocks the queue, long holds that are cancelled at once, and new signals and processes made all the time. [The kernel review](docs/reviews/m3-kernel.md#4-memory) has the measurements, and OPEN-18 in [section 6 of the spec](docs/spec.md#6-open-questions) covers part of them.
+- **A process that ends still costs memory until the run is over**, unless its type says that closing it needs no care. The kernel keeps the last state of every ended process, because `Model.finish` hands it to `Process.close`. A type whose `close` only consumes the state can declare `fn closes_quietly() -> bool { true }`; the kernel then closes ended processes during the run. A process that stops without calling `sim.end` counts as alive and is kept in any case, which is what the customers of the example and of the live lab do. Records of finished waits, signals and conditions are used again, so the loops that grew without bound before no longer do: `differential/growth_tests.blood` measures them, and [section 7 of the M3 design](docs/m3-design.md#7-records-that-are-used-again) lists the few bytes that still remain per page of records.
 
 ## Install
 
@@ -216,7 +216,7 @@ It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.
 python3 -m http.server --directory web/site 8765
 ```
 
-Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 300 to 350 ms in Chrome on an Apple M1 Pro, measured with the library as of M2. The page was checked in Chrome only.
+Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 300 ms in Chrome on an Apple M1 Pro (31 December 2026). The page was checked in Chrome only.
 
 The lab is published at <https://simpulse.ohner.dev>, as the static assets of a Cloudflare Worker named `simpulse-lab` (first published 30 December 2026). Nothing republishes it automatically. It was last republished on 31 December 2026, from `main` at commit eaded1b, with the library as of M3 and the faster kernel. To republish after a change, follow Cloudflare's [direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/) steps:
 
@@ -280,7 +280,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 534 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 577 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
 
