@@ -1,30 +1,145 @@
 # simpulse
 
-A discrete-event simulation library for the Blood language, aiming at feature parity with the core of SimPy 4.1. Its distinguishing property is meant to be evidence of correctness: every kernel and resource behaviour is checked against an independent oracle, and the checks ship with the library.
+simpulse is a discrete-event simulation library for the Blood language: processes that wait for time, for each other and for limited resources, on a simulated clock. Use it to simulate queues, shops, factories, networks or anything else in which things arrive, wait, take time and leave. It has the resource types, events and interrupts of SimPy, with SimPy's order of events, and adds random-number streams, replications and confidence intervals. Blood is pre-alpha and simpulse is at version 0.1.0, so names can still change.
 
-The name combines SimPy and pulse: an event is a discrete beat.
+## Install
 
-## Status
+You need Blood 0.0.28. Blood has no central registry: a package is added straight from its Git repository. In a new package:
 
-The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+```sh
+blood new shop
+cd shop
+blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
+```
 
-- M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](docs/spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](spike/README.md).
-- M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
-- M2 is complete and merged into `main`. It has processes, a first-in-first-out `Resource`, and an example. The waiting times of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and the exact metamorphic relations built so far pass.
-- M3 is built. The library now has:
-  - SimPy's seven resource types: `Resource`, `PriorityResource`, `PreemptiveResource`, `Container`, `Store`, `FilterStore` and `PriorityStore`;
-  - giving up a wait, and so customers who renege;
-  - interrupts, signals (SimPy's `env.event()`), waiting for a process to end, and the conditions `any_of` and `all_of`.
-- M3 is compared with SimPy 4.1.2 in two ways. `differential/run.sh` runs 5,000 random models on both sides, and none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows; SimPy still gives every one of these logs. Two independent reviews of M3 are in [docs/reviews/](docs/reviews/). The defects they found are fixed, except the two limits below on memory and speed.
-- M4 is merged into `main`. The library now has:
-  - the generator MRG32k3a with streams and substreams, so that each source of randomness and each replication has numbers of its own. Its output equals a second implementation in Python, bit for bit;
-  - twelve distributions (`Dist`), drawn by inversion and checked against quantiles computed to 40 digits;
-  - the collectors `Tally`, `TimeWeighted` and `Counter`, and confidence intervals from Student's t (`Estimate`, `compare_paired`).
-- The first part of M5 is merged into `main`: experiments. An `Experiment` runs a model several times, in turn or on worker tasks, and gives an interval for each measure. The results are the same, bit for bit, for any number of workers. [docs/experiments.md](docs/experiments.md) is the guide, and [examples/mmc/](examples/mmc/) the example.
-- The rest of M5 is not built: model checking of protocols, and the job-shop and machine-repair examples of the spec.
-- The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
+The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library. **simpulse is not released yet, and the tag `v0.1.0` does not exist yet**; [Before the release](#before-the-release) says what works until then.
 
-### Known limits
+## A first model
+
+A shop: a customer comes every 4 minutes on average and needs a clerk for 6 minutes on average, both at random. How long do customers wait with two clerks, and with three? Put this into `main.blood` and call `blood run`:
+
+<!-- code: docs/code/main.blood -->
+```blood
+namespace shop
+
+// Every process is a variant of one enum: a variant for each point at which it waits, with what
+// it needs to go on.
+linear enum Actor {
+    Source { left: u64, gaps: simpulse.RngStream, services: simpulse.RngStream, gap: simpulse.Dist, service: simpulse.Dist, clerks: simpulse.ResourceId },
+    Arriving { service: f64, clerks: simpulse.ResourceId },
+    Queued { arrived: f64, service: f64 },
+    Served { unit: simpulse.Unit },
+    Gone,
+}
+
+const WAIT: u64 = 0
+
+impl simpulse.Process for Actor {
+    // Called each time the process is woken. Returns the state in which it waits next.
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { left, gaps, services, gap, service, clerks } => {
+                if wake is .Held { .. } {
+                    sim.spawn(mut born, Actor.Arriving { service: services.draw(service), clerks })
+                    left -= 1
+                }
+                if left == 0 {
+                    sim.end(pid, 0.0)
+                    return Actor.Gone
+                }
+                sim.hold(pid, gaps.draw(gap))
+                Actor.Source { left, gaps, services, gap, service, clerks }
+            }
+            .Arriving { service, clerks } => {
+                sim.request(clerks, pid)
+                Actor.Queued { arrived: sim.now(), service }
+            }
+            .Queued { arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(WAIT, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Actor.Served { unit }
+                }
+                .None => Actor.Queued { arrived, service }
+            },
+            .Served { unit } => {
+                sim.release(move unit)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    // Called for each process when the model is finished: a unit still held goes back.
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Served { unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Gone => {}
+        }
+    }
+
+    // `Gone` holds nothing, so the memory of customers who have left can be used again.
+    fn closes_quietly() -> bool { true }
+}
+
+// One replication: 10,000 customers. Returns their mean wait in minutes.
+fn mean_wait(clerks: u64, replication: u64) -> f64 fails { simpulse.DistError, simpulse.ModelError } {
+    let gap = simpulse.Dist.exponential(4.0)?
+    let service = simpulse.Dist.exponential(6.0)?
+    let gaps = simpulse.RngStream.nth(simpulse.RngState.default(), 0)
+    let services = simpulse.RngStream.nth(simpulse.RngState.default(), 1)
+    gaps.reset_to_substream(replication)
+    services.reset_to_substream(replication)
+    let m = simpulse.Model.new<Actor>()
+    let desk = m.sim.add_resource(clerks)
+    m.spawn(Actor.Source { left: 10000, gaps, services, gap, service, clerks: desk })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    report.tally(WAIT, 0.0).mean() ?? 0.0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.ModelError, simpulse.EstimateError } {
+    for clerks in 2..=3 {
+        let e = simpulse.replicate(20) { r => mean_wait(clerks, r)? }?.estimate(0.95)?
+        let mean = std.text.fmt_f64_fixed(e.mean, 2)
+        let half_width = std.text.fmt_f64_fixed(e.half_width, 2)
+        std.sys.Stdio.write_out("$clerks clerks: mean wait $mean min, 95% interval +/- $half_width\n")?
+    }
+}
+```
+
+It prints:
+
+<!-- output of: shop.main -->
+```
+2 clerks: mean wait 7.85 min, 95% interval +/- 0.40
+3 clerks: mean wait 0.96 min, 95% interval +/- 0.04
+```
+
+This is twenty independent runs of 10,000 customers for each number of clerks. Queueing theory (Erlang C) gives 7.71 and 0.95 minutes. `ci/check_docs.py` fails if the code or the output above differs from the tested package in [docs/code/](docs/code/).
+
+## Where to go next
+
+- **Coming from SimPy:** [docs/simpy-to-simpulse.md](docs/simpy-to-simpulse.md) has the simpulse call for each SimPy call, and the rules a SimPy user does not expect. [docs/porting-from-simpy.md](docs/porting-from-simpy.md) is a longer guide with recipes and pitfalls.
+- **Examples:** [examples/](examples/) has whole models: a single-server queue ([queue](examples/queue/)), a clinic with an experiment ([mmc](examples/mmc/)), and ports of seven SimPy tutorials, such as [carwash](examples/carwash/), [bank_renege](examples/bank_renege/) and [machine_shop](examples/machine_shop/).
+- **Experiments:** [docs/experiments.md](docs/experiments.md) covers warm-up, several measures, runs on several processors and the comparison of two systems.
+- **Signatures:** `blood map --sig 'simpulse.*'` lists every call, and `blood show --docs simpulse.Sim.request` explains one.
+
+## How it is checked
+
+What the library does is compared with other sources:
+
+- **SimPy 4.1.2.** `differential/run.sh` runs 5,000 random models on both sides and compares them event by event; none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows.
+- **Queueing theory.** The waits of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and random queues are compared with Erlang C.
+- **A second implementation.** The event list is compared with a naive one, and the random-number generator with one in Python, bit for bit.
+
+[docs/status.md](docs/status.md) has the details and what is not built yet.
+
+## Known limits
 
 Some differences from SimPy are deliberate. [Section 6 of the M3 design](docs/m3-design.md#6-gaps) has the full list. The main ones are:
 
@@ -38,24 +153,31 @@ Some differences from SimPy are deliberate. [Section 6 of the M3 design](docs/m3
 
 One limit is not deliberate:
 
-- **A process that ends still costs memory until the run is over**, unless its type says that closing it needs no care. The kernel keeps the last state of every ended process, because `Model.finish` hands it to `Process.close`. A type whose `close` only consumes the state can declare `fn closes_quietly() -> bool { true }`; the kernel then closes ended processes during the run. A process that stops without calling `sim.end` counts as alive and is kept in any case. The customers of the example and of the live lab do both, call `sim.end` and close quietly, so one that has left costs next to nothing. Records of finished waits, signals and conditions are used again, so the loops that grew without bound before no longer do: `differential/growth_tests.blood` measures them, and [section 7 of the M3 design](docs/m3-design.md#7-records-that-are-used-again) lists the few bytes that still remain per page of records.
+- **A process that ends still costs memory until the run is over**, unless its type says that closing it needs no care. The kernel keeps the last state of every ended process, because `Model.finish` hands it to `Process.close`. A type whose `close` only consumes the state can declare `fn closes_quietly() -> bool { true }`; the kernel then closes ended processes during the run. A process that stops without calling `sim.end` counts as alive and is kept in any case. The customers of the first model, of `examples/queue` and of the live lab do both, call `sim.end` and close quietly, so one that has left costs next to nothing. Records of finished waits, signals and conditions are used again, so the loops that grew without bound before no longer do: `differential/growth_tests.blood` measures them, and [section 7 of the M3 design](docs/m3-design.md#7-records-that-are-used-again) lists the few bytes that still remain per page of records.
 
-## Install
+## Processes and resources
 
-simpulse is not released yet. These steps work once this repository is public and the
-release is tagged `v0.1.0`; until then they work only for people with access to it (see the
-end of this section).
+A process is a value of the model's own type, usually an enum with one variant per waiting point. It implements the `Process` trait: `step` takes the state and returns the next one, and `close` consumes a process when the model is finished. [The first model](#a-first-model) shows one.
 
-You need Blood 0.0.28. Blood has no central registry: a package is added straight from its
-Git repository. In your own package:
+- `Model<P>` owns the simulation state (`Sim`) and the processes. `Model.run` and `Model.run_until` execute wakes, and `Model.finish` closes every process and returns a `Report`.
+- A process asks to be woken with `sim.hold`, `sim.request` or one of the calls in [the table](docs/simpy-to-simpulse.md). A granted request is always an event: the process is woken and takes its unit with `sim.collect()`. A release is an event too, as in SimPy: the next in line is granted when it is processed.
+- Every call that waits returns a `Ticket`, and the wake that ends the wait carries the same ticket. An interrupt and a preemption are not answers to a wait and carry none.
+- A process can wait for several things at once and compare tickets to see which one happened. `sim.cancel` gives a wait up, and `sim.leave` gives a request up in any state. Do so with every wait that is no longer wanted: an old time limit that is still running, and is not part of a condition, wakes the process in a later state.
+- Inside a step, the pid that a waiting call takes must be that of the running process. Another one is a model error.
+- A `Unit` is linear, so a process that drops one does not compile.
+- Nothing on a `Model` or a `Sim` fails except `Model.finish`, which reports the first model error.
+- `in_use`, `queue_len`, `level`, `stored`, `has_ended` and `end_value` take the simulation state as `mut`, because a resource, container, store or process that the model does not have is a model error.
+- The index in a `ResourceId`, `ContainerId` or `StoreId` is private. `r.number()` gives the number of a resource, for a table in a series for example, and `sim.resource_at(n)` is the way back. `container_at` and `store_at` do the same for the other two.
+- Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
+- Keep lists out of process states. When Blood 0.0.28 takes such a state apart with `match move`, it copies every owned field except the one bound last in the pattern, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead. `spike/copies` has the smallest case.
 
-```sh
-blood pkg add github:gernot-ohner/simpulse@v0.1.0
-```
+[Section 3.5 of the spec](docs/spec.md#35-resources) has the whole process, the reasons for these rules and the list of model errors.
 
-That adds simpulse to `deps` in your `package.blood` and pins it in `package.lock`. A first
-program, which schedules three events out of order and gets them back in time order:
+## The kernel
 
+Below the processes is an event list that can be used by itself. This program schedules three events out of order and gets them back in time order:
+
+<!-- code: docs/code/calendar.blood as app -->
 ```blood
 namespace app
 
@@ -81,23 +203,14 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.BadDelay
 }
 ```
 
-`blood run` prints `1.0:10 2.0:20 3.0:30`. From here, [Processes and resources](#processes-and-resources)
-shows a model with processes, and [Coming from SimPy](#coming-from-simpy) maps SimPy's
-names to simpulse's.
+It prints:
 
-These steps were run on 30 December 2026 in a fresh package made with `blood new`, against
-commit 8466774 of this repository: adding, `blood check`, `blood test` and `blood run` all
-worked. The tag `v0.1.0` does not exist yet, so the command above was run with the commit in
-place of the tag.
-
-While the repository is private, people with access can install a commit the same way
-after `gh auth login` and `gh auth setup-git`:
-
-```sh
-blood pkg add github:gernot-ohner/simpulse@<40-digit commit>
+<!-- output of: shop.calendar.main -->
+```
+1.0:10 2.0:20 3.0:30
 ```
 
-## The kernel
+Events can be cancelled, and traced:
 
 ```
 let c = simpulse.Calendar.new<f64>()
@@ -119,92 +232,7 @@ match c.step() {
 - `c.trace.text()` gives the canonical trace, one line per executed event.
 - `Reference<T>` is a second, deliberately naive implementation with the same functions. The tests require the two to agree on every random script.
 
-## Processes and resources
-
-A process is a value of the model's own type, usually an enum with one variant per waiting point. It implements the `Process` trait: `step` takes the state and returns the next one, and `close` consumes a process when the model is finished. These are two of the states of a customer in [examples/queue/bank.blood](examples/queue/bank.blood):
-
-```
-.Queued { id, arrived, service } => match sim.collect() {
-    .Some(unit) => {
-        sim.observe(id, sim.now() - arrived)
-        sim.hold(pid, service)
-        Actor.Serving { unit }
-    }
-    .None => Actor.Queued { id, arrived, service }
-},
-.Serving { unit } => {
-    sim.release(move unit)
-    Actor.Done
-}
-```
-
-- `Model<P>` owns the simulation state (`Sim`) and the processes. `Model.run` and `Model.run_until` execute wakes, and `Model.finish` closes every process and returns a `Report`.
-- A process asks to be woken with `sim.hold`, `sim.request` or one of the calls in the [table below](#coming-from-simpy). A granted request is always an event: the process is woken and takes its unit with `sim.collect()`. A release is an event too, as in SimPy: the next in line is granted when it is processed.
-- Every call that waits returns a `Ticket`, and the wake that ends the wait carries the same ticket. An interrupt and a preemption are not answers to a wait and carry none.
-- A process can wait for several things at once and compare tickets to see which one happened. `sim.cancel` gives a wait up, and `sim.leave` gives a request up in any state. Do so with every wait that is no longer wanted: an old time limit that is still running, and is not part of a condition, wakes the process in a later state.
-- Inside a step, the pid that a waiting call takes must be that of the running process. Another one is a model error.
-- A `Unit` is linear, so a process that drops one does not compile.
-- Nothing on a `Model` or a `Sim` fails except `Model.finish`, which reports the first model error.
-- `in_use`, `queue_len`, `level`, `stored`, `has_ended` and `end_value` take the simulation state as `mut`, because a resource, container, store or process that the model does not have is a model error.
-- The index in a `ResourceId`, `ContainerId` or `StoreId` is private. `r.number()` gives the number of a resource, for a table in a series for example, and `sim.resource_at(n)` is the way back. `container_at` and `store_at` do the same for the other two.
-- Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
-- Keep lists out of process states. When Blood 0.0.28 takes such a state apart with `match move`, it copies every owned field except the one bound last in the pattern, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead. `spike/copies` has the smallest case.
-
-[Section 3.5 of the spec](docs/spec.md#35-resources) has the whole process, the reasons for these rules and the list of model errors.
-
-## Coming from SimPy
-
-A customer who asks for a server and gives up when patience runs out, SimPy's `yield req | env.timeout(patience)`. The states are shortened from `Chooser` in [condition_tests.blood](condition_tests.blood), where the tests run it:
-
-```
-.Arriving { server, patience, service } => {
-    let ask = sim.request(server, pid)
-    let limit = sim.hold(pid, patience)
-    sim.any_of(pid, [ask, limit])
-    Customer.Waiting { ask, limit, service }
-}
-.Waiting { ask, limit, service } => match sim.collect_for(ask) {
-    .Some(unit) => {
-        sim.cancel(limit)
-        sim.hold(pid, service)
-        Customer.Served { unit }
-    }
-    .None => {
-        sim.leave(ask)
-        Customer.Done
-    }
-},
-.Served { unit } => {
-    sim.release(move unit)
-    Customer.Done
-}
-```
-
-`any_of` cancels nothing, as in SimPy, so the process gives up what it no longer wants. SimPy cannot cancel a timeout: without `sim.cancel(limit)` the time limit still ends and moves the clock, as it does there. The same model without a condition, where the first of the two wakes ends the other wait, is in [renege_tests.blood](renege_tests.blood). A machine that breaks down, with interrupts, is in [machine_tests.blood](machine_tests.blood).
-
-| SimPy | simpulse | Wake |
-| --- | --- | --- |
-| `Resource(env, n)`, `request()` | `sim.add_resource(n)`, `sim.request(r, pid)` | `Granted` |
-| `PriorityResource(env, n)`, `request(priority, preempt)` | `sim.add_priority_resource(n)`, `sim.request_with(r, pid, priority, preempt)` | `Granted` |
-| `PreemptiveResource(env, n)` | `sim.add_preemptive_resource(n)`, `sim.request_with(..)` | `Granted`; the victim gets `Preempted` and still releases its unit |
-| `release(req)`, or leaving `with` | `sim.release(move unit)`; before the unit is collected, `sim.leave(ticket)` | |
-| `req.cancel()` | `sim.cancel(ticket)` | |
-| `Container(env, capacity, init)`, `put(x)`, `get(x)` | `sim.add_container(capacity, level)`, `sim.fill(c, x, pid)`, `sim.draw(c, x, pid)` | `Filled`, `Drawn` |
-| `Store(env, n)`, `put(item)`, `get()` | `sim.add_store(n)`, `sim.put(s, item, pid)`, `sim.get(s, pid)` | `Stored`, `Got` |
-| `FilterStore(env, n)`, `get(filter)` | `sim.add_filter_store(n)`, `sim.get_where(s, filter, pid)` with `Filter.Any`, `KeyIs`, `KeyBetween` or `HandleIs` | `Got` |
-| `PriorityStore(env, n)` | `sim.add_priority_store(n)`; the smallest `key` leaves first | `Got` |
-| `yield env.timeout(d)` | `sim.hold(pid, d)` | `Held` |
-| `yield a \| b` | `sim.any_of(pid, [a, b])` | `Met` |
-| `yield a & b` | `sim.all_of(pid, [a, b])` | `Met` |
-| `event in result` | `sim.happened(ticket)`; `sim.collect_for(ticket)` for a unit, `sim.collect_item(ticket)` for an item | |
-| `process.interrupt(cause)` | `sim.interrupt(target, cause)` | `Interrupted` |
-| `yield` the same event again after an interrupt | `sim.rejoin(ticket)`; `false` if it is over | as before |
-| `env.event()`, `event.succeed(v)`, `yield event` | `sim.add_signal()`, `sim.fire(s, v)`, `sim.wait(s, pid)` | `Signalled` |
-| `return v`, `yield process` | `sim.end(pid, v)`, `sim.await_end(target, pid)` | `Ended` |
-
-A process that never calls `sim.end` counts as alive, so whoever waits for its end waits for ever. An item is `Item { key, handle }`: `key` is what filters and priority stores look at, and `handle` is for the model, for example an index into a table of its own.
-
-## Example
+## Speed
 
 `examples/queue` is a single-server queue: a source, its customers and one server. It is a package of its own that depends on the library by name, and it checks its waiting times against the Lindley recursion.
 
@@ -243,16 +271,65 @@ A new version took under a minute to reach the address; in the first seconds som
 
 The page keeps quiet about this repository while it is private. The "Install" section, the "Install" and "Source" links and the matching status are kept in `web/when-public/`, which is not published, and `web/go-public.mjs` puts them into the page. `node web/go-public.mjs --check` prints `private` or `public`.
 
-1. Make the repository public.
+1. Make the repository public, and turn on private vulnerability reporting in its settings, because [SECURITY.md](SECURITY.md) points to it.
 2. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`.
 3. Try the command of [Install](#install) in a new package, without your own access to the repository.
 4. Run `node web/go-public.mjs`. Running it again changes nothing.
-5. In [Install](#install), take out what is only true before the release: that there is no tag yet, and what people with access can do meanwhile.
+5. In [Install](#install), take out that there is no tag yet, and remove the section [Before the release](#before-the-release).
 6. Run `node web/site/page.test.mjs`. It tests the page in the state it is in, and fails when the page, this file and `package.blood` disagree about the version.
 7. Commit, and republish the page as described above.
 
+## Before the release
+
+simpulse can be installed as described under [Install](#install) once this repository is public and the release is tagged `v0.1.0`. Until then only people with access can install it, and with a commit in place of the tag, after `gh auth login` and `gh auth setup-git`:
+
+```sh
+blood pkg add github:gernot-ohner/simpulse@<40-digit commit> --caps Scheduler
+```
+
+This was done on 30 December 2026 in a fresh package made with `blood new`, against commit 8466774 of this repository, which did not need `--caps` yet, and with the program of [The kernel](#the-kernel): adding, `blood check`, `blood test` and `blood run` all worked. `ci/check_docs.py` repeats adding and `blood check` with the first model, from a local clone in place of GitHub.
+
+## Development
+
+The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
+
+```
+blood check
+blood test
+blood lint
+```
+
+`blood test` last gave 732 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+
+`ci/check_docs.py` fails when the first model or its output in this file differs from [docs/code/](docs/code/), or when [the SimPy table](docs/simpy-to-simpulse.md) has a name that the library does not have or code that is not compiled, or when the command of [Install](#install) does not give a package that `blood check` accepts. `ci/check_docs_tests.py` plants the faults it has to notice.
+
+The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
+
+```
+blood test simpulse --engine vm --skip-tag slow --skip-tag native-only
+```
+
+Blood ships an agent skill inside its toolchain, in `~/.blood/default/share/skill/`. The code follows the style table of that skill; read it before writing Blood here.
+
+SimPy is the reference implementation for the differential tests. It lives in a virtual environment that git ignores:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install 'simpy==4.1.2'
+```
+
+`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. All three need the Python environment above. The cases were recorded with Python 3.11.
+
+Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third runs `spike/run.sh`, `differential/run.sh` and `differential/simpy_cases/check.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
+
+The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
+
 ## Contents
 
+- [docs/simpy-to-simpulse.md](docs/simpy-to-simpulse.md): SimPy's calls and the simpulse calls that do the same.
+- [docs/porting-from-simpy.md](docs/porting-from-simpy.md): a guide written while porting seven SimPy tutorials.
+- [docs/code/](docs/code/): a package with the code that this file and the SimPy table show, and its tests. `ci/check_docs.py` compares them.
+- [docs/status.md](docs/status.md): what has been built, by milestone.
 - [docs/spec.md](docs/spec.md): the specification, draft 0.4 (30 December 2026). It covers purpose and scope, the oracles used as ground truth, the design, the verification plan, milestones, open questions and risks.
 - [docs/m3-design.md](docs/m3-design.md): the design of M3. It covers tickets, interrupts, signals, conditions and the resource types, and where they differ from SimPy.
 - [docs/simpy-semantics.md](docs/simpy-semantics.md): what SimPy 4.1.2 does, event by event, as numbered rules with source lines and cases.
@@ -273,7 +350,7 @@ The page keeps quiet about this repository while it is private. The "Install" se
   - `script_tests.blood`, `laws_check_tests.blood` and `mutant_tests.blood` are utilities that the kernel's property tests share.
   - `oracle_tests.blood` has the two queueing recursions, and `relations_tests.blood` has the oracle check and the metamorphic relations.
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
-- [examples/queue/](examples/queue/): the example above, with its tests.
+- [examples/queue/](examples/queue/): the single-server queue of [Speed](#speed), with its tests.
 - [examples/mmc/](examples/mmc/): an experiment, a clinic with two doctors run thirty times.
 - [docs/experiments.md](docs/experiments.md): how to write an experiment and what its results guarantee.
 - [verification/stats/](verification/stats/): the script that plants faults in the statistics and experiments, and the one that computes the table of t quantiles.
@@ -284,51 +361,10 @@ The page keeps quiet about this repository while it is private. The "Install" se
 - [workspace.blood](workspace.blood): groups the library with the example, the lab's model, the differential package and the spike packages, and pins the Blood version.
 - [blood-lint.json](blood-lint.json): switches on the linter's naming rules.
 - [spike/](spike/README.md): the M0 experiments, with a script that reproduces them.
-- [ci/](ci/) and [.github/workflows/ci.yml](.github/workflows/ci.yml): the CI pipeline and the script that installs the pinned Blood toolchain.
+- [ci/](ci/) and [.github/workflows/ci.yml](.github/workflows/ci.yml): the CI pipeline, the script that installs the pinned Blood toolchain, and the check of the documentation with its tests.
+- [SECURITY.md](SECURITY.md): how to report a security problem.
 - [AGENTS.md](AGENTS.md): pointers for coding agents, also generated by `blood new`.
 
-## Development
+## Licence
 
-The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
-
-```
-blood check
-blood test
-blood lint
-```
-
-`blood test` last gave 710 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
-
-The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
-
-```
-blood test simpulse --engine vm --skip-tag slow --skip-tag native-only
-```
-
-Blood ships an agent skill inside its toolchain, in `~/.blood/default/share/skill/`. The code follows the style table of that skill; read it before writing Blood here.
-
-SimPy is the reference implementation for the differential tests. It lives in a virtual environment that git ignores:
-
-```
-python3 -m venv .venv
-.venv/bin/pip install 'simpy==4.1.2'
-```
-
-`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. All three need the Python environment above. The cases were recorded with Python 3.11.
-
-Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third runs `spike/run.sh`, `differential/run.sh` and `differential/simpy_cases/check.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
-
-The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
-
-## Milestones
-
-| Milestone | Content |
-| --- | --- |
-| M0 | Feasibility spike on the open questions (done) |
-| M1 | Event-scheduling core, naive reference kernel, trace (done) |
-| M2 | Process layer and `Resource` (complete) |
-| M3 | Remaining resource types, interrupts, condition events, SimPy harness (built) |
-| M4 | Generator, variates, statistics (done) |
-| M5 | Experiment runner (done), examples (one of three), WebAssembly build (done); model checking of protocols (not started) |
-
-Exit criteria for each are in [section 5 of the spec](docs/spec.md#5-milestones).
+simpulse is under the [MIT licence](LICENSE).

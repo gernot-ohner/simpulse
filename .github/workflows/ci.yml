@@ -33,6 +33,12 @@ jobs:
       # The default run sends each test to an engine that can execute it.
       - name: Test the workspace
         run: blood test
+      # The code in README.md and docs/simpy-to-simpulse.md is the code of docs/code, and every
+      # name of the library in the second exists. The first line plants faults for the script to find.
+      - name: Check the documentation
+        run: |
+          python3 ci/check_docs_tests.py
+          python3 ci/check_docs.py
       # The library's own tests must run on both engines; a test that one engine
       # refuses makes these steps fail.
       - name: Test the library on the native engine

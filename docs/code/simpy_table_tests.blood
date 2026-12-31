@@ -1,0 +1,538 @@
+namespace shop
+
+// Every piece of code in the simpulse column of docs/simpy-to-simpulse.md is in this file or its
+// neighbours, word for word; ci/check_docs.py compares them. The tests also check what the table
+// says about each call. `Guest` is what the table calls the process type of the reader.
+
+linear enum Guest {
+    // Holds for `d` and ends with the value 7.
+    Arriving { d: f64 },
+    Leaving,
+    // Creates a guest who holds for 2, and waits for its end.
+    Parent,
+    Watching { child: u64 },
+    // Fires `s` with the value 3 after 4.
+    Bell { s: simpulse.SignalId },
+    Ringing { s: simpulse.SignalId },
+    Listener { s: simpulse.SignalId, after: f64 },
+    Listening { s: simpulse.SignalId },
+    // Interrupts `target` after `at`.
+    Striker { target: u64, at: f64 },
+    Striking { target: u64 },
+    // Holds for 5. An interrupt either ends that or, if `stubborn`, makes it go back to the hold.
+    Sleeper { stubborn: bool },
+    Sleeping { t: simpulse.Ticket, stubborn: bool },
+    // Holds a, b and c in the condition (a & b) | c.
+    Chooser { a: f64, b: f64, c: f64 },
+    Choosing { a: simpulse.Ticket, b: simpulse.Ticket, c: simpulse.Ticket },
+    // Waits for a unit of `r` for at most `patience`, then uses it for 10.
+    Customer { r: simpulse.ResourceId, patience: f64 },
+    Deciding { r: simpulse.ResourceId, ask: simpulse.Ticket, limit: simpulse.Ticket },
+    // Asks at `at` with a priority and uses the unit for 10.
+    Ranked { r: simpulse.ResourceId, at: f64, priority: i64, preempt: bool },
+    Asking { r: simpulse.ResourceId, priority: i64, preempt: bool },
+    Queued { r: simpulse.ResourceId },
+    Using { r: simpulse.ResourceId, unit: simpulse.Unit },
+    // Withdraws a request in the step that made it.
+    Fickle { r: simpulse.ResourceId },
+    Tanker { c: simpulse.ContainerId },
+    Tanking { c: simpulse.ContainerId, step: u64 },
+    Producer { s: simpulse.StoreId, first: simpulse.Item, second: simpulse.Item },
+    Producing { s: simpulse.StoreId, second: simpulse.Item },
+    Consumer { s: simpulse.StoreId, filter: simpulse.Filter },
+    Consuming,
+    // Takes an item, for at most `limit`.
+    Hurried { s: simpulse.StoreId, limit: f64 },
+    Hurrying { got: simpulse.Ticket, limit: simpulse.Ticket },
+    Reader { s: simpulse.SeriesId },
+    Done,
+}
+
+impl simpulse.Process for Guest {
+    fn step(move g: Guest, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Guest>) -> Guest {
+        match move g {
+            .Arriving { d } => {
+                sim.hold(pid, d)
+                Guest.Leaving
+            }
+            .Leaving => {
+                sim.end(pid, 7.0)
+                Guest.Done
+            }
+            .Parent => {
+                let child = sim.spawn(mut born, Guest.Arriving { d: 2.0 })
+                assert !sim.has_ended(child)
+                assert sim.end_value(child) is .None
+                sim.await_end(child, pid)
+                Guest.Watching { child }
+            }
+            .Watching { child } => {
+                if wake is .Ended { value, .. } { sim.observe(pid, value) }
+                assert sim.has_ended(child)
+                assert sim.end_value(child) == .Some(7.0)
+                Guest.Done
+            }
+            .Bell { s } => {
+                sim.hold(pid, 4.0)
+                Guest.Ringing { s }
+            }
+            .Ringing { s } => {
+                assert sim.signal_value(s) is .None
+                sim.fire(s, 3.0)
+                assert sim.signal_value(s) == .Some(3.0)
+                Guest.Done
+            }
+            .Listener { s, after } => {
+                if after > 0.0 && wake is .Start {
+                    sim.hold(pid, after)
+                    return Guest.Listener { s, after }
+                }
+                sim.wait(s, pid)
+                Guest.Listening { s }
+            }
+            .Listening { s: _ } => {
+                if wake is .Signalled { value, .. } { sim.observe(pid, sim.now() * 10.0 + value) }
+                Guest.Done
+            }
+            .Striker { target, at } => {
+                sim.hold(pid, at)
+                Guest.Striking { target }
+            }
+            .Striking { target } => {
+                sim.interrupt(target, 1.0)
+                Guest.Done
+            }
+            .Sleeper { stubborn } => {
+                let t = sim.hold(pid, 5.0)
+                Guest.Sleeping { t, stubborn }
+            }
+            .Sleeping { t, stubborn } => {
+                if wake is .Interrupted { cause, .. } {
+                    sim.observe(pid, sim.now() * 10.0 + cause)
+                    if stubborn {
+                        assert sim.rejoin(t)
+                        return Guest.Sleeping { t, stubborn }
+                    }
+                    assert sim.cancel(t)
+                    return Guest.Done
+                }
+                sim.observe(pid, sim.now() * 10.0)
+                Guest.Done
+            }
+            .Chooser { a: da, b: db, c: dc } => {
+                let a = sim.hold(pid, da)
+                let b = sim.hold(pid, db)
+                let c = sim.hold(pid, dc)
+                let both = sim.all_of(pid, [a, b])
+                sim.any_of(pid, [both, c])
+                Guest.Choosing { a, b, c }
+            }
+            .Choosing { a, b, c } => {
+                assert wake is .Met { .. }
+                let seen: f64 = 0.0
+                if sim.happened(a) { seen += 100.0 }
+                if sim.happened(b) { seen += 10.0 }
+                if sim.happened(c) { seen += 1.0 }
+                sim.observe(pid, seen)
+                Guest.Done
+            }
+            .Customer { r, patience } => {
+                let ask = sim.request(r, pid)
+                let limit = sim.hold(pid, patience)
+                sim.any_of(pid, [ask, limit])
+                Guest.Deciding { r, ask, limit }
+            }
+            .Deciding { r, ask, limit } => match sim.collect_for(ask) {
+                .Some(unit) => {
+                    sim.cancel(limit)
+                    sim.hold(pid, 10.0)
+                    Guest.Using { r, unit }
+                }
+                .None => {
+                    assert sim.queue_len(r) == 1
+                    sim.leave(ask)
+                    assert sim.queue_len(r) == 0
+                    sim.observe(pid, sim.now())
+                    Guest.Done
+                }
+            },
+            .Ranked { r, at, priority, preempt } => {
+                sim.hold(pid, at)
+                Guest.Asking { r, priority, preempt }
+            }
+            .Asking { r, priority, preempt } => {
+                sim.request_with(r, pid, priority, preempt)
+                Guest.Queued { r }
+            }
+            .Queued { r } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(pid, sim.now())
+                    sim.hold(pid, 10.0)
+                    Guest.Using { r, unit }
+                }
+                .None => Guest.Queued { r }
+            },
+            .Using { r, unit } => {
+                if wake is .Preempted { by, since, .. } { sim.observe(100 + by, since) }
+                sim.observe(200, sim.in_use(r).to_f64())
+                sim.release(move unit)
+                Guest.Done
+            }
+            .Fickle { r } => {
+                let ask = sim.request(r, pid)
+                assert sim.cancel(ask)
+                Guest.Done
+            }
+            .Tanker { c } => {
+                sim.draw(c, 30.0, pid)
+                Guest.Tanking { c, step: 0 }
+            }
+            .Tanking { c, step } => {
+                sim.observe(step, sim.level(c))
+                if step == 0 {
+                    assert wake is .Drawn { .. }
+                    sim.fill(c, 45.0, pid)
+                    return Guest.Tanking { c, step: 1 }
+                }
+                assert wake is .Filled { .. }
+                Guest.Done
+            }
+            .Producer { s, first, second } => {
+                sim.put(s, first, pid)
+                Guest.Producing { s, second }
+            }
+            .Producing { s, second } => {
+                assert wake is .Stored { .. }
+                sim.put(s, second, pid)
+                sim.end(pid, 0.0)
+                Guest.Done
+            }
+            .Consumer { s, filter } => {
+                if wake is .Start {
+                    sim.hold(pid, 1.0)
+                    return Guest.Consumer { s, filter }
+                }
+                assert sim.stored(s) == 2
+                if filter == simpulse.Filter.Any { sim.get(s, pid) } else { sim.get_where(s, filter, pid) }
+                Guest.Consuming
+            }
+            .Consuming => {
+                if wake is .Got { item, .. } { sim.observe(item.handle, item.key) }
+                Guest.Done
+            }
+            .Hurried { s, limit: patience } => {
+                let got = sim.get(s, pid)
+                let limit = sim.hold(pid, patience)
+                sim.any_of(pid, [got, limit])
+                Guest.Hurrying { got, limit }
+            }
+            .Hurrying { got, limit } => {
+                match sim.collect_item(got) {
+                    .Some(item) => {
+                        sim.cancel(limit)
+                        sim.observe(item.handle, item.key)
+                    }
+                    .None => {
+                        sim.cancel(got)
+                        sim.observe(99, sim.now())
+                    }
+                }
+                Guest.Done
+            }
+            .Reader { s } => {
+                for i in 0..sim.series_len(s) { sim.observe(i, sim.series_value(s, i)) }
+                Guest.Done
+            }
+            .Done => Guest.Done
+        }
+    }
+
+    fn close(move g: Guest, pid: u64, mut sim: simpulse.Sim) {
+        match move g {
+            .Using { r: _, unit } => sim.release(move unit),
+            .Arriving { .. } => {}
+            .Leaving => {}
+            .Parent => {}
+            .Watching { .. } => {}
+            .Bell { .. } => {}
+            .Ringing { .. } => {}
+            .Listener { .. } => {}
+            .Listening { .. } => {}
+            .Striker { .. } => {}
+            .Striking { .. } => {}
+            .Sleeper { .. } => {}
+            .Sleeping { .. } => {}
+            .Chooser { .. } => {}
+            .Choosing { .. } => {}
+            .Customer { .. } => {}
+            .Deciding { .. } => {}
+            .Ranked { .. } => {}
+            .Asking { .. } => {}
+            .Queued { .. } => {}
+            .Fickle { .. } => {}
+            .Tanker { .. } => {}
+            .Tanking { .. } => {}
+            .Producer { .. } => {}
+            .Producing { .. } => {}
+            .Consumer { .. } => {}
+            .Consuming => {}
+            .Hurried { .. } => {}
+            .Hurrying { .. } => {}
+            .Reader { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// What the model noted, as "key:value ".
+fn notes(report: simpulse.Report) -> str {
+    let out = ""
+    for o in report.observations { out.push("${o.key}:${o.value} ") }
+    out
+}
+
+test "environment: a clock that starts at 5, and a run in steps until a process ends" {
+    let m = simpulse.Model.new<Guest>()
+    m.run_until(5.0)
+    assert m.sim.now() == 5.0
+    let p = m.spawn(Guest.Arriving { d: 2.0 })
+    m.spawn(Guest.Arriving { d: 50.0 })
+    while m.sim.failure() is .None && !m.sim.has_ended(p) { m.run_until(m.sim.now() + 1.0) }
+    // The guest leaves at 7, and a run until 7 stops before the events of that time.
+    assert m.sim.now() == 8.0
+    assert m.sim.end_value(p) == .Some(7.0)
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    assert report.now == 55.0
+}
+
+test "environment: an event at the time of the stop does not happen" {
+    let m = simpulse.Model.new<Guest>()
+    let p = m.spawn(Guest.Arriving { d: 2.0 })
+    m.run_until(2.0)
+    assert !m.sim.has_ended(p)
+    let _ = simpulse.Model.finish(move m)?
+}
+
+test "environment: the calendar can be stepped and peeked at" {
+    let c = simpulse.Calendar.new<f64>()
+    c.schedule(3.0, .Normal, 7, 0)?
+    let .Some(next) = c.peek() else { fail simpulse.BadDelay {} }
+    assert next.time == 3.0
+    match c.step() {
+        .Event(e) => { assert e.target == 7 }
+        .Stopped => { assert false }
+        .Empty => { assert false }
+    }
+}
+
+test "environment: the trace has a line for every wake" {
+    let m = simpulse.Model.new<Guest>()
+    m.sim.trace.start()
+    m.spawn(Guest.Arriving { d: 2.0 })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    assert report.trace.lines().len() == 2
+    assert report.events == 2
+}
+
+test "events: a signal wakes who waits, and who comes later at once" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_signal()
+    m.spawn(Guest.Listener { s, after: 0.0 })
+    m.spawn(Guest.Bell { s })
+    m.spawn(Guest.Listener { s, after: 6.0 })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:43.0 2:63.0 "
+}
+
+test "processes: waiting for the end of another one, and its value" {
+    let m = simpulse.Model.new<Guest>()
+    m.spawn(Guest.Parent)
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:7.0 "
+}
+
+test "processes: an interrupt, given in to and not" {
+    let m = simpulse.Model.new<Guest>()
+    let soft = m.spawn(Guest.Sleeper { stubborn: false })
+    let hard = m.spawn(Guest.Sleeper { stubborn: true })
+    m.spawn(Guest.Striker { target: soft, at: 2.0 })
+    m.spawn(Guest.Striker { target: hard, at: 3.0 })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:21.0 1:31.0 1:50.0 "
+}
+
+test "conditions: (a & b) | c, decided by either side" {
+    let m = simpulse.Model.new<Guest>()
+    m.spawn(Guest.Chooser { a: 1.0, b: 2.0, c: 3.0 })
+    m.spawn(Guest.Chooser { a: 1.0, b: 3.0, c: 2.0 })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "1:101.0 0:110.0 "
+}
+
+test "resources: a customer who gives up, and a request withdrawn" {
+    let m = simpulse.Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Customer { r, patience: 4.0 })
+    m.spawn(Guest.Customer { r, patience: 4.0 })
+    m.spawn(Guest.Fickle { r })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    let report = simpulse.Model.finish(move m)?
+    assert notes(report) == "1:4.0 200:1.0 "
+    // Both time limits are over or cancelled, so the last event is the release at 10.
+    assert report.now == 10.0
+}
+
+test "resources: the smaller priority goes first" {
+    let m = simpulse.Model.new<Guest>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Guest.Ranked { r, at: 0.0, priority: 5, preempt: true })
+    m.spawn(Guest.Ranked { r, at: 1.0, priority: 2, preempt: true })
+    m.spawn(Guest.Ranked { r, at: 2.0, priority: 1, preempt: true })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:0.0 200:1.0 2:10.0 200:1.0 1:20.0 200:1.0 "
+}
+
+test "resources: a better request takes the unit away unless it does not want to" {
+    for preempt in [true, false] {
+        let m = simpulse.Model.new<Guest>()
+        let r = m.sim.add_preemptive_resource(1)
+        m.spawn(Guest.Ranked { r, at: 1.0, priority: 5, preempt: true })
+        m.spawn(Guest.Ranked { r, at: 3.0, priority: 1, preempt })
+        m.run()
+        let want = if preempt { "0:1.0 101:1.0 200:1.0 1:3.0 200:1.0 " } else { "0:1.0 200:1.0 1:11.0 200:1.0 " }
+        assert notes(simpulse.Model.finish(move m)?) == want
+    }
+}
+
+test "containers: a draw and a fill" {
+    let m = simpulse.Model.new<Guest>()
+    let c = m.sim.add_container(100.0, 50.0)
+    m.spawn(Guest.Tanker { c })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:20.0 1:65.0 "
+    let unlimited = simpulse.Model.new<Guest>()
+    let tank = unlimited.sim.add_container(std.f64.INFINITY, 0.0)
+    assert unlimited.sim.level(tank) == 0.0
+    let _ = simpulse.Model.finish(move unlimited)?
+}
+
+// Which of two items, 1 with key 9 and 2 with key 4, a consumer gets first.
+fn first_out(kind: u64, filter: simpulse.Filter) -> str fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Guest>()
+    let s = match kind {
+        0 => m.sim.add_store(std.u64.MAX),
+        1 => m.sim.add_filter_store(5),
+        _ => m.sim.add_priority_store(5),
+    }
+    m.spawn(Guest.Producer { s, first: simpulse.Item { key: 9.0, handle: 1 }, second: simpulse.Item { key: 4.0, handle: 2 } })
+    m.spawn(Guest.Consumer { s, filter })
+    m.run()
+    notes(simpulse.Model.finish(move m)?)
+}
+
+test "stores: first in, chosen by a filter, or smallest key" {
+    assert first_out(0, .Any)? == "1:9.0 "
+    assert first_out(1, .Any)? == "1:9.0 "
+    assert first_out(1, simpulse.Filter.KeyIs { key: 4.0 })? == "2:4.0 "
+    assert first_out(1, simpulse.Filter.KeyBetween { low: 3.0, high: 5.0 })? == "2:4.0 "
+    assert first_out(1, simpulse.Filter.HandleIs { handle: 2 })? == "2:4.0 "
+    assert first_out(2, .Any)? == "2:4.0 "
+}
+
+test "stores: a get with a time limit" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_store(5)
+    m.spawn(Guest.Producer { s, first: simpulse.Item { key: 9.0, handle: 1 }, second: simpulse.Item { key: 4.0, handle: 2 } })
+    m.spawn(Guest.Hurried { s, limit: 3.0 })
+    m.spawn(Guest.Hurried { s, limit: 3.0 })
+    m.spawn(Guest.Hurried { s, limit: 3.0 })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "1:9.0 2:4.0 99:3.0 "
+}
+
+test "patterns: a table of numbers for all processes" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_series([2.5, 1.5])
+    m.spawn(Guest.Reader { s })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "0:2.5 1:1.5 "
+}
+
+test "patterns: random numbers" {
+    let seed = simpulse.RngState.new(1, 2, 3, 4, 5, 6)?
+    let stream = simpulse.RngStream.nth(seed, 0)
+    let u = stream.next()
+    assert u > 0.0 && u < 1.0
+    let dists = [
+        simpulse.Dist.exponential(4.0)?,
+        simpulse.Dist.uniform(2.0, 5.0)?,
+        simpulse.Dist.normal(10.0, 2.0)?,
+        simpulse.Dist.triangular(1.0, 2.0, 6.0)?,
+        simpulse.Dist.lognormal(0.0, 0.5)?,
+        simpulse.Dist.gamma(2.0, 3.0)?,
+        simpulse.Dist.weibull(1.5, 3.0)?,
+        simpulse.Dist.discrete([1.0, 2.0], [0.7, 0.3])?,
+        simpulse.Dist.empirical([3.1, 2.7, 4.4])?,
+    ]
+    for dist in dists {
+        let x = stream.draw(dist)
+        assert std.f64.is_finite(x)
+    }
+    // The order and the meaning of the parameters, by the median.
+    assert std.f64.abs(simpulse.Dist.exponential(4.0)?.quantile(0.5) - 4.0 * std.f64.ln(2.0)) < 1e-12
+    assert std.f64.abs(simpulse.Dist.weibull(1.5, 3.0)?.quantile(1.0 - std.f64.exp(-1.0)) - 3.0) < 1e-9
+}
+
+// What one replication measures.
+@derive(Copy, Eq, Show)
+struct Day { wait: f64 }
+
+impl simpulse.Measures for Day {
+    fn list(d: Day) -> Vec<simpulse.Measure> { [simpulse.Measure { name: "mean wait", value: d.wait }] }
+}
+
+fn one_day(r: simpulse.Replication) -> Day fails { simpulse.DistError } {
+    let stream = r.stream(0)
+    Day { wait: stream.draw(simpulse.Dist.uniform(2.0, 5.0)?) }
+}
+
+test "patterns: replications, intervals and two systems compared" {
+    let a = simpulse.replicate(20) { r => mean_wait(2, r)? }?
+    let b = simpulse.replicate(20) { r => mean_wait(3, r)? }?
+    let e = a.estimate(0.95)?
+    assert e.low() < e.mean && e.mean < e.high()
+    let gain = simpulse.compare_paired(a.values, b.values, 0.95)?
+    assert gain.low() > 0.0
+    let experiment = simpulse.Experiment { replications: 30, warm_up: 200.0, stop_time: 5200.0, seed: simpulse.RngState.default() }
+    let results = experiment.run() { r => try one_day(r) }?
+    assert results.estimate("mean wait")?.contains(3.5)
+    provide { std.tasks.PoolTasks } {
+        let on_tasks = experiment.run_parallel(4) { r => try one_day(r) }?
+        assert on_tasks.table() == results.table()
+    }
+}
+
+test "patterns: a mean over customers and a mean over time" {
+    let m = simpulse.Model.new<Guest>()
+    m.sim.observe(0, 2.0)
+    m.run_until(4.0)
+    m.sim.observe(0, 6.0)
+    m.run_until(8.0)
+    let report = simpulse.Model.finish(move m)?
+    assert report.tally(0, 0.0).mean() == .Some(4.0)
+    // From 0 to 4 the level was 2 and from 4 to 8 it was 6.
+    assert report.time_weighted(0, 0.0, 0.0)?.mean() == .Some(4.0)
+    assert report.tally(0, 3.0).mean() == .Some(6.0)
+}
+
+test "mistakes come out of finish" {
+    let m = simpulse.Model.new<Guest>()
+    m.spawn(Guest.Arriving { d: -1.0 })
+    m.run()
+    assert m.sim.failure() == .Some(simpulse.ModelError.BadDelay { pid: 0 })
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    assert done is .Err(_)
+}
