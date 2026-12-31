@@ -205,8 +205,8 @@ priv fn Gen.rival(mut g: Gen) -> Vec<u64> {
 }
 
 /// The model of `seed`: six resources with one or two units, three signals, a container, six
-/// stores, two to five processes, in half the models three or four rivals for one resource, and
-/// one that fires at time 9 what has not been fired by then and moves what is stuck in the stores.
+/// stores, two to five processes, in half the models three or four rivals for one resource and in
+/// the other half two or three processes that wait for random trees (knots.blood), and one that fires at time 9 what has not been fired by then and moves what is stuck in the stores.
 pub fn generate(seed: u64) -> Blueprint {
     let g = Gen { state: seed, count: 0, made: 0, hot: 0 }
     let capacities: Vec<u64> = []
@@ -217,6 +217,8 @@ pub fn generate(seed: u64) -> Blueprint {
     for _ in 0..g.count { programs.push(g.program()) }
     if g.pick(2) == 0 {
         for _ in 0..3 + g.pick(2) { programs.push(g.rival()) }
+    } else {
+        tie_knots(mut g, mut programs)
     }
     let last: Vec<u64> = [HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]
     clear_stores(mut g, mut last)
@@ -377,8 +379,9 @@ priv const POUR_MET: u64 = 13
 // A unit that a preemption took away. The time of its grant comes on top, times 10000.
 priv const LOST: u64 = 14
 // 15 to 18 are in stores.blood. For the first the handle of the item comes on top, times 10000.
-priv const MARKS: [str; 19] = [
-    "=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "+c", "-c", "~c", "^c", "?c", "#r", "<b", ">b", "^b", "~b",
+// 19 to 23 are in knots.blood.
+priv const MARKS: [str; 24] = [
+    "=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "+c", "-c", "~c", "^c", "?c", "#r", "<b", ">b", "^b", "~b", "&", "|", "/", "+k", "-k",
 ]
 
 priv fn entry(mark: u64, which: u64, digit: u64) -> f64 { (mark * 100 + which * 10 + digit).to_f64() }
@@ -406,307 +409,327 @@ priv fn stop_pouring(ask: simpulse.Ticket, by_leave: bool, mut sim: simpulse.Sim
 
 priv fn flag(t: simpulse.Ticket, weight: u64, sim: simpulse.Sim) -> u64 { if sim.happened(t) { weight } else { 0 } }
 
-impl simpulse.Process for Runner {
-    // Notes why it was woken, then does steps until one has to wait. Each wake and each
-    // release is noted with the position of the step that caused it.
-    fn step(move p: Runner, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Runner>) -> Runner {
-        let Runner { program, next, pending, hands } = move p
-        let last = pid * STEPS + (if next > 0 { next - 1 } else { 0 })
-        let unwanted: Option<simpulse.Ticket> = .None
-        // What to do about the wait that an interrupt or a preemption broke off.
-        let struck: Option<u64> = .None
-        match wake {
-            _ if is_store_wait(pending) && !breaks_off(wake) => {
-                pending = answer_trade(pending, wake, sim.series_value(program, next - 1).to_u64(), last, mut sim)
-                if is_store_wait(pending) { return Runner { program, next, pending, hands } }
-            }
-            .Start => {}
-            .Held { ticket } => {
-                if pending is .Race { ask, limit } {
+/// A process of a random model.
+pub linear enum Body {
+    Follows { runner: Runner },
+    Ties { knotter: Knotter },
+}
+
+impl simpulse.Process for Body {
+    fn step(move p: Body, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Body>) -> Body {
+        match move p {
+            .Follows { runner } => .Follows { runner: Runner.step(move runner, wake, pid, mut sim) }
+            .Ties { knotter } => .Ties { knotter: tie(move knotter, wake, pid, mut sim) }
+        }
+    }
+
+    fn close(move p: Body, pid: u64, mut sim: simpulse.Sim) {
+        match move p {
+            .Follows { runner } => Runner.close(move runner, mut sim)
+            .Ties { knotter } => untie(move knotter, mut sim)
+        }
+    }
+}
+
+// Notes why it was woken, then does steps until one has to wait. Each wake and each
+// release is noted with the position of the step that caused it.
+priv fn Runner.step(move p: Runner, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim) -> Runner {
+    let Runner { program, next, pending, hands } = move p
+    let last = pid * STEPS + (if next > 0 { next - 1 } else { 0 })
+    let unwanted: Option<simpulse.Ticket> = .None
+    // What to do about the wait that an interrupt or a preemption broke off.
+    let struck: Option<u64> = .None
+    match wake {
+        _ if is_store_wait(pending) && !breaks_off(wake) => {
+            pending = answer_trade(pending, wake, sim.series_value(program, next - 1).to_u64(), last, mut sim)
+            if is_store_wait(pending) { return Runner { program, next, pending, hands } }
+        }
+        .Start => {}
+        .Held { ticket } => {
+            if pending is .Race { ask, limit } {
+                assert ticket == limit
+                let code = sim.series_value(program, next - 1).to_u64()
+                unwanted = give_up(ask, code % 10 >= 4, mut sim)
+                sim.observe(last, entry(GAVE_UP, code / 10 % 10, 0))
+            } else {
+                if pending is .PourRace { ask, limit } {
                     assert ticket == limit
                     let code = sim.series_value(program, next - 1).to_u64()
-                    unwanted = give_up(ask, code % 10 >= 4, mut sim)
-                    sim.observe(last, entry(GAVE_UP, code / 10 % 10, 0))
+                    sim.observe(last, entry(POUR_GAVE_UP, code / 10 % 10, tank_level(sim)))
+                    if !stop_pouring(ask, code % 10 >= 4, mut sim) {
+                        return Runner { program, next, pending: .Late { ask }, hands }
+                    }
                 } else {
-                    if pending is .PourRace { ask, limit } {
-                        assert ticket == limit
-                        let code = sim.series_value(program, next - 1).to_u64()
-                        sim.observe(last, entry(POUR_GAVE_UP, code / 10 % 10, tank_level(sim)))
-                        if !stop_pouring(ask, code % 10 >= 4, mut sim) {
-                            return Runner { program, next, pending: .Late { ask }, hands }
-                        }
-                    } else {
-                        sim.observe(last, entry(HELD, 0, 0))
-                    }
+                    sim.observe(last, entry(HELD, 0, 0))
                 }
             }
-            .Filled { ticket, .. } => { note_poured(last, FILLED, pending, ticket, program, next, mut sim) }
-            .Drawn { ticket, .. } => { note_poured(last, DRAWN, pending, ticket, program, next, mut sim) }
-            .Granted { resource, ticket } => {
-                let mark = GRANTED
-                match pending {
-                    .Race { ask, limit } => {
-                        assert ticket == ask
-                        assert sim.cancel(limit)
-                    }
-                    .Unwanted { .. } => { mark = RETURNED }
-                    .One { wait } => { assert ticket == wait }
-                    _ => { assert false }
+        }
+        .Filled { ticket, .. } => { note_poured(last, FILLED, pending, ticket, program, next, mut sim) }
+        .Drawn { ticket, .. } => { note_poured(last, DRAWN, pending, ticket, program, next, mut sim) }
+        .Granted { resource, ticket } => {
+            let mark = GRANTED
+            match pending {
+                .Race { ask, limit } => {
+                    assert ticket == ask
+                    assert sim.cancel(limit)
                 }
-                sim.observe(last, entry(mark, resource.index, 0))
-                if sim.collect() is .Some(unit) {
-                    if mark == RETURNED {
-                        sim.release(move unit)
-                    } else {
-                        hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
-                    }
-                }
+                .Unwanted { .. } => { mark = RETURNED }
+                .One { wait } => { assert ticket == wait }
+                _ => { assert false }
             }
-            .Interrupted { cause, .. } => {
-                sim.observe(last, entry(STRUCK, 0, cause.to_u64()))
-                struck = .Some(cause.to_u64())
-            }
-            .Preempted { resource, by, since } => {
-                sim.observe(last, entry(LOST, by, resource.index) + 10000.0 * since)
-                let choice = (last + by) % 4
-                struck = .Some(choice)
-                if (choice == 0 || choice == 3) && hands.has(resource.index) {
-                    sim.observe(last, entry(RELEASED, resource.index, 0))
-                    hands = Hands.let_go(move hands, resource.index, mut sim)
+            sim.observe(last, entry(mark, resource.index, 0))
+            if sim.collect() is .Some(unit) {
+                if mark == RETURNED {
+                    sim.release(move unit)
+                } else {
+                    hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
                 }
             }
-            .Signalled { signal, value, ticket } => {
-                if pending is .One { wait } { assert ticket == wait } else { assert false }
-                sim.observe(last, entry(SIGNALLED, signal.index, value.to_u64()))
+        }
+        .Interrupted { cause, .. } => {
+            sim.observe(last, entry(STRUCK, 0, cause.to_u64()))
+            struck = .Some(cause.to_u64())
+        }
+        .Preempted { resource, by, since } => {
+            sim.observe(last, entry(LOST, by, resource.index) + 10000.0 * since)
+            let choice = (last + by) % 4
+            struck = .Some(choice)
+            if (choice == 0 || choice == 3) && hands.has(resource.index) {
+                sim.observe(last, entry(RELEASED, resource.index, 0))
+                hands = Hands.let_go(move hands, resource.index, mut sim)
             }
-            .Ended { process, value, ticket } => {
-                if pending is .One { wait } { assert ticket == wait } else { assert false }
-                sim.observe(last, entry(ENDED, process, value.to_u64()))
-            }
-            .Met { ticket } => {
-                let code = sim.series_value(program, next - 1).to_u64()
-                let resource = code / 10 % 10
-                match pending {
-                    .Either { ask, limit, on } => {
-                        assert ticket == on
-                        sim.observe(last, entry(MET, 0, flag(ask, 1, sim) + flag(limit, 2, sim)))
-                        if sim.happened(ask) {
-                            if sim.collect_for(ask) is .Some(unit) {
-                                hands = Hands.take_up(move hands, Held { resource, unit }, mut sim)
-                            }
-                        } else {
-                            unwanted = give_up(ask, code % 10 >= 4, mut sim)
-                        }
-                    }
-                    .Both { signal, time, limit, inner, on } => {
-                        assert ticket == on
-                        sim.observe(last, entry(MET, 0, flag(signal, 1, sim) + flag(time, 2, sim) + (if inner == on { 0 } else { flag(limit, 4, sim) })))
-                        if code % 10 == 7 && !sim.happened(inner) {
-                            assert sim.rejoin(inner)
-                            return Runner { program, next, pending: .Inner { on: inner }, hands }
-                        }
-                    }
-                    .Inner { on } => {
-                        assert ticket == on
-                        sim.observe(last, entry(MET, 0, 9))
-                    }
-                    .Pair { first, second, on } => {
-                        assert ticket == on
-                        sim.observe(last, entry(MET, 0, flag(first, 1, sim) + flag(second, 2, sim)))
-                        if sim.collect_for(first) is .Some(unit) {
+        }
+        .Signalled { signal, value, ticket } => {
+            if pending is .One { wait } { assert ticket == wait } else { assert false }
+            sim.observe(last, entry(SIGNALLED, signal.index, value.to_u64()))
+        }
+        .Ended { process, value, ticket } => {
+            if pending is .One { wait } { assert ticket == wait } else { assert false }
+            sim.observe(last, entry(ENDED, process, value.to_u64()))
+        }
+        .Met { ticket } => {
+            let code = sim.series_value(program, next - 1).to_u64()
+            let resource = code / 10 % 10
+            match pending {
+                .Either { ask, limit, on } => {
+                    assert ticket == on
+                    sim.observe(last, entry(MET, 0, flag(ask, 1, sim) + flag(limit, 2, sim)))
+                    if sim.happened(ask) {
+                        if sim.collect_for(ask) is .Some(unit) {
                             hands = Hands.take_up(move hands, Held { resource, unit }, mut sim)
                         }
-                        if sim.collect_for(second) is .Some(unit) {
-                            hands = Hands.take_up(move hands, Held { resource: partner(resource), unit }, mut sim)
-                        }
+                    } else {
+                        unwanted = give_up(ask, code % 10 >= 4, mut sim)
                     }
-                    .PourEither { ask, limit, on } => {
-                        assert ticket == on
-                        let first = sim.happened(ask)
-                        sim.observe(last, entry(POUR_MET, flag(ask, 1, sim) + flag(limit, 2, sim), tank_level(sim)))
-                        if !first { let _ = stop_pouring(ask, code % 10 >= 4, mut sim) }
-                    }
-                    .Swap { fill, draw, on } => {
-                        assert ticket == on
-                        sim.observe(last, entry(POUR_MET, flag(fill, 1, sim) + flag(draw, 2, sim), tank_level(sim)))
-                    }
-                    _ => { assert false }
                 }
-            }
-            // No program uses the types these belong to.
-            _ => { assert false }
-        }
-        if struck is .Some(cause) {
-            if pending is .Unwanted { ask } {
-                // A request whose unit was taken away is heard of only after this.
-                assert sim.rejoin(ask)
-                return Runner { program, next, pending, hands }
-            }
-            if pending is .Late { ask } {
-                assert sim.rejoin(ask)
-                return Runner { program, next, pending, hands }
-            }
-            if is_store_wait(pending) {
-                if resume_trade(pending, cause, sim.series_value(program, next - 1).to_u64(), mut sim) {
-                    return Runner { program, next, pending, hands }
-                }
-            }
-            if cause % 2 == 1 {
-                match pending {
-                    .One { wait } => { assert sim.rejoin(wait) }
-                    .Race { ask, limit } => {
-                        assert sim.rejoin(ask)
-                        assert sim.rejoin(limit)
+                .Both { signal, time, limit, inner, on } => {
+                    assert ticket == on
+                    sim.observe(last, entry(MET, 0, flag(signal, 1, sim) + flag(time, 2, sim) + (if inner == on { 0 } else { flag(limit, 4, sim) })))
+                    if code % 10 == 7 && !sim.happened(inner) {
+                        assert sim.rejoin(inner)
+                        return Runner { program, next, pending: .Inner { on: inner }, hands }
                     }
-                    .Either { on, .. } => { assert sim.rejoin(on) }
-                    .Both { on, .. } => { assert sim.rejoin(on) }
-                    .Inner { on } => { assert sim.rejoin(on) }
-                    .Pair { on, .. } => { assert sim.rejoin(on) }
-                    .PourRace { ask, limit } => {
-                        assert sim.rejoin(ask)
-                        assert sim.rejoin(limit)
+                }
+                .Inner { on } => {
+                    assert ticket == on
+                    sim.observe(last, entry(MET, 0, 9))
+                }
+                .Pair { first, second, on } => {
+                    assert ticket == on
+                    sim.observe(last, entry(MET, 0, flag(first, 1, sim) + flag(second, 2, sim)))
+                    if sim.collect_for(first) is .Some(unit) {
+                        hands = Hands.take_up(move hands, Held { resource, unit }, mut sim)
                     }
-                    .PourEither { on, .. } => { assert sim.rejoin(on) }
-                    .Swap { on, .. } => { assert sim.rejoin(on) }
-                    _ => { assert false }
-                }
-                return Runner { program, next, pending, hands }
-            }
-            match pending {
-                .Trade { .. } => {}
-                .One { wait } => {
-                    let code = sim.series_value(program, next - 1).to_u64()
-                    let on_ask = code % RANKED / 100 * 100 == REQUEST
-                    let on_tank = code % RANKED >= FILL
-                    // Anything else is left to happen unheard if the cause is 0.
-                    if on_ask { unwanted = give_up(wait, cause == 2, mut sim) }
-                    if !on_ask && cause == 2 { assert sim.cancel(wait) || on_tank }
-                }
-                .Either { ask, .. } => { unwanted = give_up(ask, cause == 2, mut sim) }
-                .Both { on, .. } => { if cause == 2 { assert sim.cancel(on) } }
-                .Inner { on } => { if cause == 2 { assert sim.cancel(on) } }
-                .Pair { first, second, .. } => {
-                    assert sim.leave(first)
-                    assert sim.leave(second)
-                }
-                .Race { ask, limit } => { unwanted = give_up(ask, cause == 2, mut sim) }
-                .PourRace { ask, .. } => { if cause == 2 { let _ = sim.cancel(ask) } }
-                .PourEither { ask, .. } => { if cause == 2 { let _ = sim.cancel(ask) } }
-                .Swap { fill, draw, .. } => {
-                    if cause == 2 {
-                        let _ = sim.cancel(fill)
-                        let _ = sim.cancel(draw)
+                    if sim.collect_for(second) is .Some(unit) {
+                        hands = Hands.take_up(move hands, Held { resource: partner(resource), unit }, mut sim)
                     }
+                }
+                .PourEither { ask, limit, on } => {
+                    assert ticket == on
+                    let first = sim.happened(ask)
+                    sim.observe(last, entry(POUR_MET, flag(ask, 1, sim) + flag(limit, 2, sim), tank_level(sim)))
+                    if !first { let _ = stop_pouring(ask, code % 10 >= 4, mut sim) }
+                }
+                .Swap { fill, draw, on } => {
+                    assert ticket == on
+                    sim.observe(last, entry(POUR_MET, flag(fill, 1, sim) + flag(draw, 2, sim), tank_level(sim)))
                 }
                 _ => { assert false }
             }
         }
-        if unwanted is .Some(ask) { return Runner { program, next, pending: .Unwanted { ask }, hands } }
-        while next < sim.series_len(program) {
-            let code = sim.series_value(program, next).to_u64()
-            let kind = code % RANKED / 100 * 100
-            let resource = code / 10 % 10
-            let duration = (code % 10).to_f64()
-            next += 1
-            if is_trade(code) {
-                pending = begin_trade(code, pid, mut sim)
+        // No program uses the types these belong to.
+        _ => { assert false }
+    }
+    if struck is .Some(cause) {
+        if pending is .Unwanted { ask } {
+            // A request whose unit was taken away is heard of only after this.
+            assert sim.rejoin(ask)
+            return Runner { program, next, pending, hands }
+        }
+        if pending is .Late { ask } {
+            assert sim.rejoin(ask)
+            return Runner { program, next, pending, hands }
+        }
+        if is_store_wait(pending) {
+            if resume_trade(pending, cause, sim.series_value(program, next - 1).to_u64(), mut sim) {
                 return Runner { program, next, pending, hands }
-            }
-            if kind == HOLD {
-                pending = .One { wait: sim.hold(pid, duration) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == REQUEST {
-                pending = .One { wait: ask_for(resource, code, pid, mut sim) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == INTERRUPT {
-                if resource != pid && !sim.has_ended(resource) { sim.interrupt(resource, duration) }
-                continue
-            }
-            if kind == FIRE {
-                let signal = simpulse.SignalId { index: resource }
-                if sim.signal_value(signal) is .None { sim.fire(signal, duration) }
-                continue
-            }
-            if kind == WAIT {
-                pending = .One { wait: sim.wait(simpulse.SignalId { index: resource }, pid) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == AWAIT {
-                if resource == pid { continue }
-                pending = .One { wait: sim.await_end(resource, pid) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == EITHER {
-                let ask = ask_for(resource, code, pid, mut sim)
-                let limit = sim.hold(pid, (code % 10 % 4).to_f64())
-                pending = .Either { ask, limit, on: sim.any_of(pid, [ask, limit]) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == BOTH {
-                let signal = sim.wait(simpulse.SignalId { index: resource }, pid)
-                let time = sim.hold(pid, (code % 10 % 4).to_f64())
-                let inner = sim.all_of(pid, [signal, time])
-                let limit = time
-                let on = inner
-                if code % 10 >= 4 {
-                    limit = sim.hold(pid, 3.0)
-                    on = sim.any_of(pid, [inner, limit])
-                }
-                pending = .Both { signal, time, limit, inner, on }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == PAIR {
-                let first = ask_for(resource, code, pid, mut sim)
-                let second = ask_for(partner(resource), code, pid, mut sim)
-                pending = .Pair { first, second, on: sim.all_of(pid, [first, second]) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == RACE {
-                let ask = ask_for(resource, code, pid, mut sim)
-                pending = .Race { ask, limit: sim.hold(pid, (code % 10 % 4).to_f64()) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == FILL || kind == DRAW {
-                pending = .One { wait: pour(kind, resource, pid, mut sim) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == FILL_RACE || kind == DRAW_RACE {
-                let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
-                pending = .PourRace { ask, limit }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == FILL_EITHER || kind == DRAW_EITHER {
-                let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
-                pending = .PourEither { ask, limit, on: sim.any_of(pid, [ask, limit]) }
-                return Runner { program, next, pending, hands }
-            }
-            if kind == SWAP {
-                let fill = pour(FILL, resource, pid, mut sim)
-                let draw = pour(DRAW, code % 10, pid, mut sim)
-                pending = .Swap { fill, draw, on: sim.all_of(pid, [fill, draw]) }
-                return Runner { program, next, pending, hands }
-            }
-            // A process that ran out of patience has no unit to give back.
-            if hands.has(resource) {
-                sim.observe(pid * STEPS + next - 1, entry(RELEASED, resource, 0))
-                hands = Hands.let_go(move hands, resource, mut sim)
             }
         }
-        sim.end(pid, (next % 10).to_f64())
-        Runner { program, next, pending, hands }
-    }
-
-    fn close(move p: Runner, pid: u64, mut sim: simpulse.Sim) {
-        let Runner { program: _, next: _, pending: _, hands } = move p
-        match move hands {
-            .Empty => {}
-            .One { held } => give_back(mut sim, move held)
-            .Two { outer, inner } => {
-                give_back(mut sim, move outer)
-                give_back(mut sim, move inner)
+        if cause % 2 == 1 {
+            match pending {
+                .One { wait } => { assert sim.rejoin(wait) }
+                .Race { ask, limit } => {
+                    assert sim.rejoin(ask)
+                    assert sim.rejoin(limit)
+                }
+                .Either { on, .. } => { assert sim.rejoin(on) }
+                .Both { on, .. } => { assert sim.rejoin(on) }
+                .Inner { on } => { assert sim.rejoin(on) }
+                .Pair { on, .. } => { assert sim.rejoin(on) }
+                .PourRace { ask, limit } => {
+                    assert sim.rejoin(ask)
+                    assert sim.rejoin(limit)
+                }
+                .PourEither { on, .. } => { assert sim.rejoin(on) }
+                .Swap { on, .. } => { assert sim.rejoin(on) }
+                _ => { assert false }
             }
+            return Runner { program, next, pending, hands }
+        }
+        match pending {
+            .Trade { .. } => {}
+            .One { wait } => {
+                let code = sim.series_value(program, next - 1).to_u64()
+                let on_ask = code % RANKED / 100 * 100 == REQUEST
+                let on_tank = code % RANKED >= FILL
+                // Anything else is left to happen unheard if the cause is 0.
+                if on_ask { unwanted = give_up(wait, cause == 2, mut sim) }
+                if !on_ask && cause == 2 { assert sim.cancel(wait) || on_tank }
+            }
+            .Either { ask, .. } => { unwanted = give_up(ask, cause == 2, mut sim) }
+            .Both { on, .. } => { if cause == 2 { assert sim.cancel(on) } }
+            .Inner { on } => { if cause == 2 { assert sim.cancel(on) } }
+            .Pair { first, second, .. } => {
+                assert sim.leave(first)
+                assert sim.leave(second)
+            }
+            .Race { ask, limit } => { unwanted = give_up(ask, cause == 2, mut sim) }
+            .PourRace { ask, .. } => { if cause == 2 { let _ = sim.cancel(ask) } }
+            .PourEither { ask, .. } => { if cause == 2 { let _ = sim.cancel(ask) } }
+            .Swap { fill, draw, .. } => {
+                if cause == 2 {
+                    let _ = sim.cancel(fill)
+                    let _ = sim.cancel(draw)
+                }
+            }
+            _ => { assert false }
+        }
+    }
+    if unwanted is .Some(ask) { return Runner { program, next, pending: .Unwanted { ask }, hands } }
+    while next < sim.series_len(program) {
+        let code = sim.series_value(program, next).to_u64()
+        let kind = code % RANKED / 100 * 100
+        let resource = code / 10 % 10
+        let duration = (code % 10).to_f64()
+        next += 1
+        if is_trade(code) {
+            pending = begin_trade(code, pid, mut sim)
+            return Runner { program, next, pending, hands }
+        }
+        if kind == HOLD {
+            pending = .One { wait: sim.hold(pid, duration) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == REQUEST {
+            pending = .One { wait: ask_for(resource, code, pid, mut sim) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == INTERRUPT {
+            if resource != pid && !sim.has_ended(resource) { sim.interrupt(resource, duration) }
+            continue
+        }
+        if kind == FIRE {
+            let signal = simpulse.SignalId { index: resource }
+            if sim.signal_value(signal) is .None { sim.fire(signal, duration) }
+            continue
+        }
+        if kind == WAIT {
+            pending = .One { wait: sim.wait(simpulse.SignalId { index: resource }, pid) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == AWAIT {
+            if resource == pid { continue }
+            pending = .One { wait: sim.await_end(resource, pid) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == EITHER {
+            let ask = ask_for(resource, code, pid, mut sim)
+            let limit = sim.hold(pid, (code % 10 % 4).to_f64())
+            pending = .Either { ask, limit, on: sim.any_of(pid, [ask, limit]) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == BOTH {
+            let signal = sim.wait(simpulse.SignalId { index: resource }, pid)
+            let time = sim.hold(pid, (code % 10 % 4).to_f64())
+            let inner = sim.all_of(pid, [signal, time])
+            let limit = time
+            let on = inner
+            if code % 10 >= 4 {
+                limit = sim.hold(pid, 3.0)
+                on = sim.any_of(pid, [inner, limit])
+            }
+            pending = .Both { signal, time, limit, inner, on }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == PAIR {
+            let first = ask_for(resource, code, pid, mut sim)
+            let second = ask_for(partner(resource), code, pid, mut sim)
+            pending = .Pair { first, second, on: sim.all_of(pid, [first, second]) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == RACE {
+            let ask = ask_for(resource, code, pid, mut sim)
+            pending = .Race { ask, limit: sim.hold(pid, (code % 10 % 4).to_f64()) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == FILL || kind == DRAW {
+            pending = .One { wait: pour(kind, resource, pid, mut sim) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == FILL_RACE || kind == DRAW_RACE {
+            let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
+            pending = .PourRace { ask, limit }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == FILL_EITHER || kind == DRAW_EITHER {
+            let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
+            pending = .PourEither { ask, limit, on: sim.any_of(pid, [ask, limit]) }
+            return Runner { program, next, pending, hands }
+        }
+        if kind == SWAP {
+            let fill = pour(FILL, resource, pid, mut sim)
+            let draw = pour(DRAW, code % 10, pid, mut sim)
+            pending = .Swap { fill, draw, on: sim.all_of(pid, [fill, draw]) }
+            return Runner { program, next, pending, hands }
+        }
+        // A process that ran out of patience has no unit to give back.
+        if hands.has(resource) {
+            sim.observe(pid * STEPS + next - 1, entry(RELEASED, resource, 0))
+            hands = Hands.let_go(move hands, resource, mut sim)
+        }
+    }
+    sim.end(pid, (next % 10).to_f64())
+    Runner { program, next, pending, hands }
+}
+
+priv fn Runner.close(move p: Runner, mut sim: simpulse.Sim) {
+    let Runner { program: _, next: _, pending: _, hands } = move p
+    match move hands {
+        .Empty => {}
+        .One { held } => give_back(mut sim, move held)
+        .Two { outer, inner } => {
+            give_back(mut sim, move outer)
+            give_back(mut sim, move inner)
         }
     }
 }
@@ -742,11 +765,11 @@ priv fn note_poured(key: u64, mark: u64, pending: Pending, ticket: simpulse.Tick
 /// draw, `~c` that patience ran out, `^c` that the operation happened all the same, and `?c` is
 /// a condition with the container in it. `>b0=2` is a put into store 0, which has 2 items then,
 /// `<b1=3:7` a get of item 7 with the key 3, `~b1` patience that ran out and `^b1` an operation
-/// that came all the same. If the level is not at its first value in the end,
+/// that came all the same. `&`, `|`, `/`, `+k` and `-k` are explained in knots.blood. If the level is not at its first value in the end,
 /// the last entry is `c=` and the level. A model whose processes block one another ends early,
 /// and so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
-    let m = simpulse.Model.new<Runner>()
+    let m = simpulse.Model.new<Body>()
     for _ in 0..3 { m.sim.add_signal() }
     add_stores(mut m.sim)
     let _ = m.sim.add_container(5.0, TANK_LEVEL.to_f64())
@@ -761,10 +784,15 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         }
     }
     for codes in b.programs {
+        if is_knot(codes) {
+            // Not the last one, which only clears up.
+            let _ = m.spawn(.Ties { knotter: new_knotter(codes[0], b.programs.len() - 1) })
+            continue
+        }
         let values: Vec<f64> = []
         for code in codes { values.push(code.to_f64()) }
         let program = m.sim.add_series(move values)
-        let _ = m.spawn(Runner { program, next: 0, pending: .Nothing, hands: Hands.Empty })
+        let _ = m.spawn(.Follows { runner: Runner { program, next: 0, pending: .Nothing, hands: Hands.Empty } })
     }
     m.run()
     let level = tank_level(m.sim)
@@ -773,7 +801,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     for o in report.observations {
         let pid = o.key / STEPS
         let at = o.key % STEPS
-        // The time of a lost unit's grant, or the handle of an item.
+        // The time of a lost unit's grant, the handle of an item, or what is in knots.blood.
         let top = o.value.to_u64() / DEALS
         let code = o.value.to_u64() % DEALS
         let mark = MARKS[code / 100]
@@ -790,6 +818,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
             PUT => "$which=$digit",
             LATE => "$which",
             TIRED => "$which",
+            c if c >= WOKEN => "$which$digit=$top",
             c if c >= FILLED => "$which=$digit",
             _ => "$which"
         }
