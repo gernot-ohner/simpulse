@@ -133,7 +133,7 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
     }
     if in_group && ear_of(m.sim, ask.link) != link_to(m.sim, ask.pid) {
         if leads_to(m.sim, ask.link, .Awaited) { return 0 }
-        if leads_to(m.sim, ask.link, .Collecting) && !ask.refused {
+        if waits_for_return(m.sim, ask) {
             keep(mut m.sim, index)
             return 0
         }
@@ -356,7 +356,7 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
         let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
         let heard = ear_of(sim, ask.link) == link_to(sim, ask.pid)
         // The grant of a unit wakes the process unless a condition keeps the unit for it.
-        let loud = ask.kind == AskKind.Unit && (ask.refused || !leads_to(sim, ask.link, .Collecting))
+        let loud = ask.kind == AskKind.Unit && !leads_to(sim, ask.link, .Awaited) && !waits_for_return(sim, ask)
         if (pending && (loud || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
     }
     for l in sim.listeners {

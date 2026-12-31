@@ -140,6 +140,11 @@ priv fn fate_of(sim: Sim, ask: Ask) -> Fate {
     if leads_to(sim, ask.link, .Left) { .IsKept } else { .IsLost }
 }
 
+// Whether a unit that comes now waits until the process comes back to a condition that an
+// interrupt took it away from, which can be over. If not, and if the process waits for no
+// condition with it, the grant wakes the process.
+priv fn waits_for_return(sim: Sim, ask: Ask) -> bool { !ask.refused && leads_to(sim, ask.link, .Left) }
+
 // The unit or the item of a parked or spent ask has gone, and with it the ask.
 priv fn unpark(mut sim: Sim, slot: u64) {
     if sim.delivered == slot { sim.delivered = NOTHING }
