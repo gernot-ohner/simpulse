@@ -1,0 +1,370 @@
+/// A line of two steps: lathes, a rack with few places, and one grinder. A full rack blocks the
+/// lathes. A setter whom both steps need sets up the lathes and dresses the wheel of the grinder.
+/// README.md has the question it answers, and main.blood the experiment.
+///
+/// Every part is a process. It keeps its lathe until it has a place on the rack, so a lathe whose
+/// part finds the rack full stands still: this is blocking after service. All times are in minutes.
+namespace flow_line
+
+/// A random time and its mean. A `simpulse.Dist` cannot be asked for its mean, and the load of a
+/// machine is computed from means; see `loads`.
+pub struct Time {
+    pub mean: f64,
+    pub dist: simpulse.Dist,
+}
+
+/// The shop as its owner describes it.
+pub struct Shop {
+    pub lathes: u64,
+    pub setters: u64,
+    /// How many parts the rack holds.
+    pub rack: u64,
+    /// Blanks that lie ready at time 0.
+    pub stock: u64,
+    /// The time from the arrival of one blank to that of the next.
+    pub gap: Time,
+    /// The setter's work at a lathe before each part.
+    pub setup: Time,
+    /// The time on a lathe, without the setup.
+    pub turn: Time,
+    /// One pass on the grinder.
+    pub grind: Time,
+    /// The setter's work on the wheel. The grinder stands still meanwhile.
+    pub dress: Time,
+    /// The wheel is dressed after this many passes. The second pass of a part counts too.
+    pub dress_every: u64,
+    /// The share of passes after which the part fails inspection and is ground again.
+    pub fail_share: f64,
+}
+
+/// All that will happen to one part.
+pub struct Blank {
+    pub arrival: f64,
+    pub setup: f64,
+    pub turn: f64,
+    /// The times on the grinder: one, and one more for each time that the part fails.
+    pub passes: Vec<f64>,
+}
+
+/// Everything random about a run, drawn before it starts. Part n is therefore the same part in every
+/// shop, and two shops can be compared run by run.
+pub struct Draws {
+    pub blanks: Vec<Blank>,
+    pub dressings: Vec<f64>,
+}
+
+// One stream of random numbers for each source of randomness.
+priv const GAPS: u64 = 0
+priv const SETUPS: u64 = 1
+priv const TURNS: u64 = 2
+priv const GRINDS: u64 = 3
+priv const FAILS: u64 = 4
+priv const DRESSINGS: u64 = 5
+
+/// Draws the parts that arrive before the stop time of `r`.
+pub fn draw(shop: Shop, r: simpulse.Replication) -> Draws {
+    let gaps = r.stream(GAPS)
+    let setups = r.stream(SETUPS)
+    let turns = r.stream(TURNS)
+    let grinds = r.stream(GRINDS)
+    let fails = r.stream(FAILS)
+    let arrivals: Vec<f64> = Vec.filled(shop.stock, 0.0)
+    let time = gaps.draw(shop.gap.dist)
+    while time < r.stop_time {
+        arrivals.push(time)
+        time += gaps.draw(shop.gap.dist)
+    }
+    let blanks: Vec<Blank> = []
+    let passes: u64 = 0
+    for arrival in arrivals {
+        let own: Vec<f64> = [grinds.draw(shop.grind.dist)]
+        while fails.next() < shop.fail_share { own.push(grinds.draw(shop.grind.dist)) }
+        passes += own.len()
+        blanks.push(Blank { arrival, setup: setups.draw(shop.setup.dist), turn: turns.draw(shop.turn.dist), passes: own })
+    }
+    let dressing = r.stream(DRESSINGS)
+    Draws { blanks, dressings: [dressing.draw(shop.dress.dist) for _ in 0..passes / shop.dress_every] }
+}
+
+// The keys under which the parts note what happens to them.
+
+/// The minutes from arrival to done, noted when the part is done.
+pub const TO_DONE: u64 = 0
+/// The number of the part, noted at the same moment.
+pub const NUMBER: u64 = 1
+
+// The next three count something: 1.0 when there is one more of it, and -1.0 when there is one fewer.
+// No process knows how many lathes are blocked, and none has to: `lathe_minutes` and `count_at` add up
+// the changes after the run. The queue for the rack would not do as a measure of blocked lathes,
+// because failed parts stand in it too.
+
+/// Blanks that wait for a lathe.
+pub const WAITING: u64 = 2
+/// Lathes that have a blank and wait for the setter.
+pub const UNSET: u64 = 3
+/// Lathes that have finished a part and cannot unload it.
+pub const BLOCKED: u64 = 4
+
+// Who goes first, at the setter and at the rack. A smaller number is better, and equal ones are served
+// in the order in which they asked.
+priv const FIRST: i64 = 0
+priv const SECOND: i64 = 1
+
+// The numbers of part n are entries n * NUMBERS + ARRIVAL and so on of one series. Its passes are
+// entries FIRST_PASS up to, not including, END_PASS of the series `passes`.
+priv const ARRIVAL: u64 = 0
+priv const SETUP: u64 = 1
+priv const TURN: u64 = 2
+priv const FIRST_PASS: u64 = 3
+priv const END_PASS: u64 = 4
+priv const NUMBERS: u64 = 5
+
+// Where a process finds things. Every state carries a copy, so it must stay small: these are 64 bytes,
+// and `blood lint` complains about more (`large_copy_struct`). That is why the numbers of a part are in
+// one series and not in five.
+@derive(Copy)
+priv struct Floor {
+    lathes: simpulse.ResourceId,
+    setters: simpulse.ResourceId,
+    // The places on the rack.
+    places: simpulse.ResourceId,
+    // A store with a single item. Who has the item has the grinder. Its handle is the number of passes
+    // since the start: a counter that belongs to the machine, handed on from part to part.
+    grinder: simpulse.StoreId,
+    dress_every: u64,
+    parts: simpulse.SeriesId,
+    passes: simpulse.SeriesId,
+    dressings: simpulse.SeriesId,
+}
+
+priv fn number_of(mut sim: simpulse.Sim, floor: Floor, part: u64, what: u64) -> f64 {
+    sim.series_value(floor.parts, part * NUMBERS + what)
+}
+
+// The processes: one source, the parts, and a dressing each time that the wheel is due. A state with a
+// `simpulse.Unit` makes this a `linear enum`. `pass` is the next pass of the part, an entry of `passes`.
+linear enum Actor {
+    // Puts the grinder into its store when the shop opens.
+    Opening { floor: Floor },
+    // Waits for the arrival of part `next`.
+    Source { next: u64, floor: Floor },
+    Arriving { part: u64, floor: Floor },
+    WaitsForLathe { part: u64, floor: Floor },
+    // On a lathe, which it keeps through the next four states.
+    WaitsForSetter { part: u64, floor: Floor, lathe: simpulse.Unit },
+    SetUp { part: u64, floor: Floor, lathe: simpulse.Unit, setter: simpulse.Unit },
+    Turning { part: u64, floor: Floor, lathe: simpulse.Unit },
+    // Turned, and still in the lathe, because it has no place on the rack yet.
+    Blocking { part: u64, floor: Floor, lathe: simpulse.Unit },
+    // Has failed inspection and waits in front of the rack.
+    Failed { part: u64, pass: u64, floor: Floor },
+    // Waits for the grinder.
+    OnRack { part: u64, pass: u64, floor: Floor, place: simpulse.Unit },
+    // On the grinder. `passes` counts this pass too.
+    Grinding { part: u64, pass: u64, passes: u64, floor: Floor },
+    // The dressing that is due after `passes` passes. It keeps the item of the grinder, so nobody grinds.
+    DressingDue { passes: u64, floor: Floor },
+    DressingWaits { passes: u64, floor: Floor },
+    Dressing { passes: u64, floor: Floor, setter: simpulse.Unit },
+    Gone,
+}
+
+// Gives the grinder back after `passes` passes. The store has room, because nobody else has the item.
+priv fn free_grinder(mut sim: simpulse.Sim, pid: u64, floor: Floor, passes: u64) {
+    let _ = sim.put(floor.grinder, simpulse.Item { key: 0.0, handle: passes }, pid)
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Opening { floor } => {
+                free_grinder(mut sim, pid, floor, 0)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Source { next, floor } => {
+                // The first wake is `Wake.Start`; every later one is an arrival.
+                if wake is .Held { .. } {
+                    sim.spawn(mut born, Actor.Arriving { part: next, floor })
+                    next += 1
+                }
+                if next * NUMBERS == sim.series_len(floor.parts) {
+                    sim.end(pid, 0.0)
+                    return Actor.Gone
+                }
+                sim.hold(pid, number_of(mut sim, floor, next, ARRIVAL) - sim.now())
+                Actor.Source { next, floor }
+            }
+            .Arriving { part, floor } => {
+                sim.observe(WAITING, 1.0)
+                sim.request(floor.lathes, pid)
+                Actor.WaitsForLathe { part, floor }
+            }
+            .WaitsForLathe { part, floor } => match sim.collect() {
+                .Some(lathe) => {
+                    sim.observe(WAITING, -1.0)
+                    sim.observe(UNSET, 1.0)
+                    sim.request_with(floor.setters, pid, SECOND, false)
+                    Actor.WaitsForSetter { part, floor, lathe }
+                }
+                .None => Actor.WaitsForLathe { part, floor }
+            },
+            .WaitsForSetter { part, floor, lathe } => match sim.collect() {
+                .Some(setter) => {
+                    sim.observe(UNSET, -1.0)
+                    sim.hold(pid, number_of(mut sim, floor, part, SETUP))
+                    Actor.SetUp { part, floor, lathe, setter }
+                }
+                .None => Actor.WaitsForSetter { part, floor, lathe }
+            },
+            .SetUp { part, floor, lathe, setter } => {
+                sim.release(move setter)
+                sim.hold(pid, number_of(mut sim, floor, part, TURN))
+                Actor.Turning { part, floor, lathe }
+            }
+            .Turning { part, floor, lathe } => {
+                // The part asks for a place and keeps its lathe. This is all it takes to block.
+                sim.observe(BLOCKED, 1.0)
+                sim.request_with(floor.places, pid, SECOND, false)
+                Actor.Blocking { part, floor, lathe }
+            }
+            .Blocking { part, floor, lathe } => match sim.collect() {
+                .Some(place) => {
+                    // If a place was free, this is the same moment, and the two changes cancel.
+                    sim.observe(BLOCKED, -1.0)
+                    sim.release(move lathe)
+                    sim.get(floor.grinder, pid)
+                    let pass = number_of(mut sim, floor, part, FIRST_PASS).to_u64()
+                    Actor.OnRack { part, pass, floor, place }
+                }
+                .None => Actor.Blocking { part, floor, lathe }
+            },
+            .Failed { part, pass, floor } => match sim.collect() {
+                .Some(place) => {
+                    sim.get(floor.grinder, pid)
+                    Actor.OnRack { part, pass, floor, place }
+                }
+                // `Wake.Stored`: the grinder that this part gave back is in its store.
+                .None => Actor.Failed { part, pass, floor }
+            },
+            .OnRack { part, pass, floor, place } => {
+                // `Wake.Stored` can come here too, if the failed part got its place at once.
+                let .Got { item, .. } = wake else { return Actor.OnRack { part, pass, floor, place } }
+                sim.release(move place)
+                sim.hold(pid, sim.series_value(floor.passes, pass))
+                Actor.Grinding { part, pass, passes: item.handle + 1, floor }
+            }
+            .Grinding { part, pass, passes, floor } => {
+                if passes % floor.dress_every == 0 {
+                    // The part moves on, so the dressing is a process of its own.
+                    sim.spawn(mut born, Actor.DressingDue { passes, floor })
+                } else {
+                    free_grinder(mut sim, pid, floor, passes)
+                }
+                if pass + 1 < number_of(mut sim, floor, part, END_PASS).to_u64() {
+                    // Goes ahead of the lathes that are blocked. A store would not allow that.
+                    sim.request_with(floor.places, pid, FIRST, false)
+                    return Actor.Failed { part, pass: pass + 1, floor }
+                }
+                sim.observe(TO_DONE, sim.now() - number_of(mut sim, floor, part, ARRIVAL))
+                sim.observe(NUMBER, part.to_f64())
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .DressingDue { passes, floor } => {
+                sim.request_with(floor.setters, pid, FIRST, false)
+                Actor.DressingWaits { passes, floor }
+            }
+            .DressingWaits { passes, floor } => match sim.collect() {
+                .Some(setter) => {
+                    sim.hold(pid, sim.series_value(floor.dressings, passes / floor.dress_every - 1))
+                    Actor.Dressing { passes, floor, setter }
+                }
+                .None => Actor.DressingWaits { passes, floor }
+            },
+            .Dressing { passes, floor, setter } => {
+                sim.release(move setter)
+                free_grinder(mut sim, pid, floor, passes)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    // Whoever still holds a unit when the run is over gives it back.
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .WaitsForSetter { part: _, floor: _, lathe } => sim.release(move lathe),
+            .SetUp { part: _, floor: _, lathe, setter } => {
+                sim.release(move lathe)
+                sim.release(move setter)
+            }
+            .Turning { part: _, floor: _, lathe } => sim.release(move lathe),
+            .Blocking { part: _, floor: _, lathe } => sim.release(move lathe),
+            .OnRack { part: _, pass: _, floor: _, place } => sim.release(move place),
+            .Dressing { passes: _, floor: _, setter } => sim.release(move setter),
+            .Opening { .. } => {}
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .WaitsForLathe { .. } => {}
+            .Failed { .. } => {}
+            .Grinding { .. } => {}
+            .DressingDue { .. } => {}
+            .DressingWaits { .. } => {}
+            .Gone => {}
+        }
+    }
+
+    // `Gone` holds nothing, so the memory of parts that are done can be used again.
+    fn closes_quietly() -> bool { true }
+}
+
+/// Runs the shop on these draws up to the stop time of `r`.
+pub fn simulate(shop: Shop, d: Draws, r: simpulse.Replication) -> simpulse.Report fails { simpulse.ModelError } {
+    let parts: Vec<f64> = []
+    let passes: Vec<f64> = []
+    for b in d.blanks {
+        let first = passes.len().to_f64()
+        passes.append_copy(b.passes)
+        parts.append_copy([b.arrival, b.setup, b.turn, first, passes.len().to_f64()])
+    }
+
+    // From here to `Model.finish` nothing may leave the function with `?`.
+    let m = simpulse.Model.new<Actor>()
+    let floor = Floor {
+        lathes: m.sim.add_resource(shop.lathes),
+        setters: m.sim.add_priority_resource(shop.setters),
+        places: m.sim.add_priority_resource(shop.rack),
+        grinder: m.sim.add_store(1),
+        dress_every: shop.dress_every,
+        parts: m.sim.add_series(move parts),
+        passes: m.sim.add_series(move passes),
+        dressings: m.sim.add_series(d.dressings.clone()),
+    }
+    m.spawn(Actor.Opening { floor })
+    m.spawn(Actor.Source { next: 0, floor })
+    r.run(mut m)
+    simpulse.Model.finish(move m)?
+}
+
+/// The minutes from time `from` on that lathes spent blocked, or waiting for the setter, added up over
+/// the lathes. `key` is `BLOCKED` or `UNSET`. Each 1.0 counts from its time to the end of the run, and
+/// the -1.0 that follows takes back what was too much, so a lathe that is still blocked at the end
+/// counts as well.
+pub fn lathe_minutes(report: simpulse.Report, key: u64, from: f64) -> f64 {
+    let sum: f64 = 0.0
+    for o in report.observations {
+        if o.key == key { sum += o.value * (report.now - std.num.max(o.time, from)) }
+    }
+    sum
+}
+
+/// How many blanks wait (`WAITING`), or lathes stand still (`UNSET`, `BLOCKED`), just before time `at`.
+pub fn count_at(report: simpulse.Report, key: u64, at: f64) -> f64 {
+    let sum: f64 = 0.0
+    for o in report.observations {
+        if o.key == key && o.time < at { sum += o.value }
+    }
+    sum
+}
