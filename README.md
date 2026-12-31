@@ -34,6 +34,63 @@ Two limits are not deliberate:
 
 - **Memory grows without bound in some long-running loops**, because some records are never used again. An example is a loop that waits for a signal or one time unit, whichever comes first, when the signal is not fired: 1,000,000 rounds took 213 MB in the review. Cancelling the wait that lost, with `sim.cancel`, avoids that. Other causes are waits that are interrupted again and again, operations cancelled behind one that blocks the queue, long holds that are cancelled at once, and new signals and processes made all the time. [The kernel review](docs/reviews/m3-kernel.md#4-memory) has the measurements, and OPEN-18 in [section 6 of the spec](docs/spec.md#6-open-questions) covers part of them.
 
+## Install
+
+simpulse is not released yet. These steps work once this repository is public and the
+release is tagged `v0.1.0`; until then they work only for people with access to it (see the
+end of this section).
+
+You need Blood 0.0.28. Blood has no central registry: a package is added straight from its
+Git repository. In your own package:
+
+```sh
+blood pkg add github:gernot-ohner/simpulse@v0.1.0
+```
+
+That adds simpulse to `deps` in your `package.blood` and pins it in `package.lock`. A first
+program, which schedules three events out of order and gets them back in time order:
+
+```blood
+namespace app
+
+pub fn order() -> str fails { simpulse.BadDelay } {
+    let c: simpulse.Calendar<f64> = simpulse.Calendar.new()
+    c.schedule(3.0, .Normal, 0, 30)?
+    c.schedule(1.0, .Normal, 0, 10)?
+    c.schedule(2.0, .Normal, 0, 20)?
+    let out = ""
+    loop {
+        match c.step() {
+            .Event(e) => { out.push("${e.time}:${e.tag} ") }
+            .Stopped => { break }
+            .Empty => { break }
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.BadDelay } {
+    std.sys.Stdio.write_out(order()?)?
+    std.sys.Stdio.write_out("\n")?
+}
+```
+
+`blood run` prints `1.0:10 2.0:20 3.0:30`. From here, [Processes and resources](#processes-and-resources)
+shows a model with processes, and [Coming from SimPy](#coming-from-simpy) maps SimPy's
+names to simpulse's.
+
+These steps were run on 30 December 2026 in a fresh package made with `blood new`, against
+commit 8466774 of this repository: adding, `blood check`, `blood test` and `blood run` all
+worked. The tag `v0.1.0` does not exist yet, so the command above was run with the commit in
+place of the tag.
+
+While the repository is private, people with access can install a commit the same way
+after `gh auth login` and `gh auth setup-git`:
+
+```sh
+blood pkg add github:gernot-ohner/simpulse@<40-digit commit>
+```
+
 ## The kernel
 
 ```
