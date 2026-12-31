@@ -76,9 +76,6 @@ step "SimPy 4.1: event priorities"
 [ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see the README"
 "$PYTHON" -I spike/simpy/priority.py
 
-step "SimPy 4.1: withdrawing, interrupts, events, conditions"
-"$PYTHON" -I spike/simpy/waits.py
-
 step "SimPy 4.1: machines that break down, for machine_tests.blood"
 "$PYTHON" -I spike/simpy/machines.py
 

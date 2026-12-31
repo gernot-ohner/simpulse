@@ -15,13 +15,15 @@ pub const HOLD: u64 = 0
 pub const REQUEST: u64 = 100
 /// Give the unit of the resource back, if the process has one.
 pub const RELEASE: u64 = 200
-/// Request a unit and hold for the duration, both at once. The first wake cancels the other
-/// wait, so the process goes on without a unit if the hold ends first.
+/// Request a unit and hold for the duration, both at once. The first wake ends the other
+/// wait, so the process goes on without a unit if the hold ends first. A duration of 4 or
+/// more stands for one of 4 less, and the request is given up with `cancel` and not with
+/// `leave`. If it is too late for `cancel`, the process waits for the unit and gives it back.
 pub const RACE: u64 = 300
 /// Interrupt the process whose number stands in place of the resource, with the duration as
-/// the cause, unless it has ended or is the process itself. An interrupted process gives up
-/// what it waits for and goes on with its next step if the cause is even; if it is odd it
-/// goes back to waiting.
+/// the cause, unless it has ended or is the process itself. An interrupted process goes back
+/// to waiting if the cause is odd. If it is 0 or 2 it goes on with its next step and gives
+/// a request up with `leave` or with `cancel`, as for RACE.
 pub const INTERRUPT: u64 = 400
 
 @overflow(wrap)
@@ -51,7 +53,7 @@ priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
 // Takes a unit of `resource`: one time in three with limited patience.
 priv fn Gen.take(mut g: Gen, mut program: Vec<u64>, resource: u64) {
     if g.pick(3) == 0 {
-        let patience = g.pick(4)
+        let patience = g.pick(8)
         program.push(RACE + 10 * resource + patience)
     } else {
         program.push(REQUEST + 10 * resource)
@@ -114,6 +116,15 @@ pub enum Pending {
     Nothing,
     One { wait: simpulse.Ticket },
     Race { ask: simpulse.Ticket, limit: simpulse.Ticket },
+    /// The unit of a request that it was too late to cancel.
+    Unwanted,
+}
+
+// Gives up the request `ask`. Returns whether its unit is still going to arrive.
+priv fn give_up(ask: simpulse.Ticket, by_cancel: bool, mut sim: simpulse.Sim) -> bool {
+    if by_cancel { return !sim.cancel(ask) }
+    assert sim.leave(ask)
+    false
 }
 
 /// A process that follows a program. The program is a series of the simulation state, and
@@ -183,7 +194,9 @@ priv const RELEASED: u64 = 2
 priv const GAVE_UP: u64 = 3
 // This mark is followed by the cause and not by a resource.
 priv const STRUCK: u64 = 4
-priv const MARKS: [str; 5] = ["=", "+", "-", "~", "!"]
+// A unit that arrived too late to be cancelled and went back.
+priv const RETURNED: u64 = 5
+priv const MARKS: [str; 6] = ["=", "+", "-", "~", "!", "^"]
 
 impl simpulse.Process for Runner {
     // Notes why it was woken, then does steps until one has to wait. Each wake and each
@@ -191,52 +204,66 @@ impl simpulse.Process for Runner {
     fn step(move p: Runner, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Runner>) -> Runner {
         let Runner { program, next, pending, hands } = move p
         let last = pid * STEPS + (if next > 0 { next - 1 } else { 0 })
+        let unwanted = false
         match wake {
             .Start => {}
             .Held { ticket } => {
                 if pending is .Race { ask, limit } {
                     assert ticket == limit
-                    assert sim.cancel(ask)
-                    let resource = sim.series_value(program, next - 1).to_u64() / 10 % 10
-                    sim.observe(last, (GAVE_UP * 10 + resource).to_f64())
+                    let code = sim.series_value(program, next - 1).to_u64()
+                    unwanted = give_up(ask, code % 10 >= 4, mut sim)
+                    sim.observe(last, (GAVE_UP * 10 + code / 10 % 10).to_f64())
                 } else {
                     sim.observe(last, (HELD * 10).to_f64())
                 }
             }
             .Granted { resource, ticket } => {
-                if pending is .Race { ask, limit } {
-                    assert ticket == ask
-                    assert sim.cancel(limit)
+                let mark = GRANTED
+                match pending {
+                    .Race { ask, limit } => {
+                        assert ticket == ask
+                        assert sim.cancel(limit)
+                    }
+                    .Unwanted => { mark = RETURNED }
+                    .One { wait } => { assert ticket == wait }
+                    .Nothing => { assert false }
                 }
-                sim.observe(last, (GRANTED * 10 + resource.index).to_f64())
+                sim.observe(last, (mark * 10 + resource.index).to_f64())
                 if sim.collect() is .Some(unit) {
-                    hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+                    if mark == RETURNED {
+                        sim.release(move unit)
+                    } else {
+                        hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+                    }
                 }
             }
             .Interrupted { cause, .. } => {
                 sim.observe(last, (STRUCK * 10).to_f64() + cause)
+                if pending is .Unwanted { return Runner { program, next, pending, hands } }
                 if cause == 1.0 || cause == 3.0 {
                     match pending {
-                        .Nothing => { assert false }
                         .One { wait } => { assert sim.rejoin(wait) }
                         .Race { ask, limit } => {
                             assert sim.rejoin(ask)
                             assert sim.rejoin(limit)
                         }
+                        _ => { assert false }
                     }
                     return Runner { program, next, pending, hands }
                 }
                 match pending {
-                    .Nothing => { assert false }
-                    .One { wait } => { assert sim.cancel(wait) }
-                    .Race { ask, limit } => {
-                        assert sim.cancel(ask)
-                        // With a cause of 0 the limit is left to happen unheard.
-                        if cause == 2.0 { assert sim.cancel(limit) }
+                    .One { wait } => {
+                        let on_hold = sim.series_value(program, next - 1) < REQUEST.to_f64()
+                        // A hold is left to happen unheard if the cause is 0.
+                        if !on_hold { unwanted = give_up(wait, cause == 2.0, mut sim) }
+                        if on_hold && cause == 2.0 { assert sim.cancel(wait) }
                     }
+                    .Race { ask, limit } => { unwanted = give_up(ask, cause == 2.0, mut sim) }
+                    _ => { assert false }
                 }
             }
         }
+        if unwanted { return Runner { program, next, pending: .Unwanted, hands } }
         while next < sim.series_len(program) {
             let code = sim.series_value(program, next).to_u64()
             let kind = code / 100 * 100
@@ -257,7 +284,7 @@ impl simpulse.Process for Runner {
             }
             if kind == RACE {
                 let ask = sim.request(simpulse.ResourceId { index: resource }, pid)
-                pending = .Race { ask, limit: sim.hold(pid, duration) }
+                pending = .Race { ask, limit: sim.hold(pid, (code % 10 % 4).to_f64()) }
                 return Runner { program, next, pending, hands }
             }
             // A process that ran out of patience has no unit to give back.
@@ -286,7 +313,8 @@ impl simpulse.Process for Runner {
 /// Runs a model and returns its log: every wake of a process after its start and every
 /// release, in the order they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit
 /// of resource 2 at time 7. The marks are `=` the end of a hold, `+` a grant, `-` a release,
-/// `~` patience that ran out and `!` an interrupt, followed by its cause. A model whose processes block one another ends early, and
+/// `~` patience that ran out, `^` a unit that came all the same and went back, and `!` an
+/// interrupt, followed by its cause. A model whose processes block one another ends early, and
 /// so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()

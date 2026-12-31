@@ -1,7 +1,6 @@
 namespace simpulse
 
-// Interrupts and the end of a process. SimPy's side of the rules is in
-// spike/simpy/waits.py, checks (c), (d) and (e).
+// Interrupts and the end of a process: rules 1.1 and 2.1 to 2.10 of docs/simpy-semantics.md.
 
 // Observation keys.
 priv const WAS_HIT: u64 = 10
@@ -71,7 +70,7 @@ impl Process for Soul {
                         sim.hold(pid, delay)
                         return Soul.Pausing { on, reaction: .Rejoin }
                     }
-                    .Cancel => { sim.cancel(on) }
+                    .Cancel => { sim.leave(on) }
                     .Forget => { return Soul.Gone }
                     .End => {
                         sim.end(pid, 0.0)
@@ -252,7 +251,7 @@ test "an interrupted process that cancels its request is out of the queue" {
     assert moments(Model.finish(move m)?) == "30@0.0 11@0.5 51@0.5 "
 }
 
-// SimPy grants the unit to a process that no longer listens, and it is lost (check (c)).
+// SimPy grants the unit to a process that no longer listens, and it is lost (rule 2.4).
 test "an interrupted process that forgets its request is a model error when it is granted" {
     let m = struck_asker(.Forget)
     m.run()

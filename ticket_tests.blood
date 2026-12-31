@@ -1,7 +1,6 @@
 namespace simpulse
 
-// Tickets: which wait ended, and giving a wait up. SimPy's side of each rule is in
-// spike/simpy/waits.py.
+// Tickets: which wait ended, and giving a wait up.
 
 // Observation keys of `Dozer`.
 priv const FIRST: u64 = 1
