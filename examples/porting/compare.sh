@@ -3,7 +3,7 @@
 # Called by examples/NAME/compare.sh as: compare.sh NAME "SIZES" [FIRST_SEED [COUNT]]
 # For each seed and each size the original runs first and records its draws; the port reads
 # them. A size is the last argument of both programs, for example the number of customers; the
-# word "seed" in it stands for the seed.
+# word "seed" in it stands for the seed. The published seed, 42, is not among the default ones.
 # BLOOD and PYTHON choose the tools (defaults: blood, .venv/bin/python), LIMIT the seconds
 # that one run of either side may take (default 20). Exits 1 if a run differs.
 set -euo pipefail
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 
 NAME=$1
 SIZES=$2
-FIRST=${3:-1}
+FIRST=${3:-1001}
 COUNT=${4:-200}
 BLOOD=${BLOOD:-blood}
 PYTHON=${PYTHON:-.venv/bin/python}
