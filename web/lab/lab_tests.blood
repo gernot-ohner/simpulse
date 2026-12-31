@@ -107,6 +107,44 @@ test "every wait equals the oracle's, for few and many servers, light load and o
     }
 }
 
+test "a customer ends when it leaves, and the source after the last arrival" {
+    let customers: u64 = 1000
+    let m = new_model(3, draw_inputs(2.7, 1.0, customers, 4)?)
+    m.run()
+    for pid in 0..customers + 1 { assert m.sim.has_ended(pid) }
+    let report = simpulse.Model.finish(move m)?
+    assert report.unfinished == 0
+    assert report.units_reclaimed == 0
+}
+
+// The kernel may close a process that has ended at any time (`closes_quietly`), so such a
+// process must not have a unit. Those of the others come back when the model is finished.
+test "a run that is stopped half way: who has left has ended, and the servers are with the others" {
+    let customers: u64 = 1000
+    let m = new_model(3, draw_inputs(2.7, 1.0, customers, 4)?)
+    m.run_until(200.0)
+    // Process 0 is the source, and customer i is process i + 1.
+    let left: Vec<bool> = Vec.filled(customers + 1, false)
+    let served: u64 = 0
+    let gone: u64 = 0
+    let arrived: u64 = 0
+    for o in m.sim.observations {
+        if o.key % 2 == 0 {
+            served += 1
+            arrived = std.num.max(arrived, o.key / 2 + 1)
+        } else {
+            left[o.key / 2 + 1] = true
+            gone += 1
+        }
+    }
+    // More than two pages of processes have ended, so the kernel has closed some of them.
+    assert gone > 512 && served < customers
+    for pid in 0..arrived + 1 { assert m.sim.has_ended(pid) == left[pid] }
+    assert m.sim.in_use(m.sim.resource_at(0)) == served - gone
+    let report = simpulse.Model.finish(move m)?
+    assert report.units_reclaimed == served - gone && served > gone
+}
+
 test "the arrays are consistent with the numbers" {
     let out = experiment(3, 2.7, 1.0, 5000, 2)
     assert sum(out[HISTOGRAM..HISTOGRAM + BINS]) == 5000.0
