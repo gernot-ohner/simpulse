@@ -16,6 +16,8 @@ pub enum EstimateError {
     Unpaired { a: u64, b: u64 },
     /// The half-width asked for is not positive, or takes more than 2^53 replications.
     BadTarget,
+    /// `Results.estimate` was asked for a measure that the records do not list.
+    NoSuchMeasure,
 }
 
 /// A mean with its confidence interval, `mean - half_width` to `mean + half_width`.
