@@ -24,8 +24,8 @@ pub struct Report {
     /// ended is stuck for good and is not counted here.
     pub unfinished: u64,
     /// The number of units that `finish` took back from processes still holding them. A unit
-    /// that was granted and not yet delivered when the run stopped is held by nobody and is
-    /// not counted.
+    /// that a preemption had taken away before is not counted. A unit that was granted and not
+    /// yet delivered when the run stopped is held by nobody and is not counted.
     pub units_reclaimed: u64,
     pub observations: Vec<Observation>,
     /// The canonical text of the trace; empty unless the trace was started.
@@ -122,6 +122,7 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
         free_ask(mut m.sim, index)
         return 0
     }
+    if ask.state == AskState.Struck { return m.execute_struck(e, index, ask) }
     park(mut m.sim, index)
     if in_group && is_live(m.sim, ask.link / 2) { return 0 }
     if m.sim.lives[ask.pid].ended {
@@ -131,6 +132,20 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
     m.sim.delivered = index
     let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
     m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
+}
+
+// The same for a request whose unit was taken away before this event (rule 7.10). Only a process
+// that has gone back to the request since then hears of it. It is granted a unit that is no
+// longer good, as in SimPy.
+priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64, ask: Ask) -> u64 {
+    spend(mut m.sim, index)
+    if ask.link != link_to(m.sim, ask.pid) { return 0 }
+    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    m.sim.delivered = index
+    let n = m.step(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
+    // Nothing is lost if the process did not collect it.
+    m.sim.delivered = NOTHING
+    n + m.wake_ready(e)
 }
 
 // The same for an operation on a container or a store. Unlike a unit, its result goes nowhere
@@ -313,7 +328,8 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     let waiting: Vec<bool> = Vec.filled(sim.spawned, false)
     for ask in sim.asks {
         let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
-        if pending && (ask.kind == AskKind.Unit || ask.link == link_to(sim, ask.pid)) { waiting[ask.pid] = true }
+        let heard = ask.link == link_to(sim, ask.pid)
+        if (pending && (ask.kind == AskKind.Unit || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
     }
     for l in sim.listeners {
         if l.state == ListenState.Waiting && l.link == link_to(sim, l.owner) { waiting[l.owner] = true }
