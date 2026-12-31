@@ -85,7 +85,8 @@ It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.
   - `oracle_tests.blood` has the two queueing recursions, and `relations_tests.blood` has the oracle check and the metamorphic relations.
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
 - [examples/queue/](examples/queue/): the example above, with its tests.
-- [workspace.blood](workspace.blood): groups the library with the example and the three spike packages, and pins the Blood version.
+- [differential/](differential/): random models with several resources, run in simpulse and in SimPy and compared event by event. `differential/run.sh` runs 5,000 of them.
+- [workspace.blood](workspace.blood): groups the library with the example, the differential package and the spike packages, and pins the Blood version.
 - [blood-lint.json](blood-lint.json): switches on the linter's naming rules.
 - [spike/](spike/README.md): the M0 experiments, with a script that reproduces them.
 - [ci/](ci/) and [.github/workflows/ci.yml](.github/workflows/ci.yml): the CI pipeline and the script that installs the pinned Blood toolchain.
@@ -116,7 +117,7 @@ python3 -m venv .venv
 .venv/bin/pip install 'simpy==4.1.*'
 ```
 
-`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks.
+`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy; both need the Python environment above.
 
 Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. The other runs `spike/run.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
 

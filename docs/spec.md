@@ -288,6 +288,8 @@ Scenarios are generated randomly and shrunk on failure. Comparison is exact on t
 
 The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
 
+A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes and 3 resources of capacity 1 or 2, each process a program of holds (some of zero length), requests, nested requests and releases. Each side logs every grant and every release in the order it happens, with process, step, resource and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. On 5,000 models (98,570 log entries) the two agree exactly; they also agreed on a further 200,000. It was shown able to fail: with the first version's release rule 1,506 of the 5,000 models differ, and with a trigger that grants every waiter it can, 7 do. It runs in CI in about a second. It has no JSON scenarios, no shrinking, no interrupts, and no stores; those remain M3.
+
 The tests reach SimPy through files. The Python harness writes SimPy's traces beforehand, the traces are committed, and the tests read them; CI regenerates them and fails if they differ from what is committed. A native-engine test can also start a child process, so the tests could run Python themselves (verified), but then `blood test` would need a Python environment and would stop being reproducible from the repository alone. Both routes need `std.sys.Host`, which the VM engine refuses (verified), so the differential tests run on the native engine only. File paths in a test are relative to the directory `blood test` was started in, not to the package (verified), so these tests run from the repository root. This settles OPEN-10.
 
 ### 4.5 Statistical tests against queueing theory
@@ -319,7 +321,7 @@ M2 does the same for queues. `queue_mutant_tests.blood` has a second queue, writ
 - A customer who had to queue gets the unit 1/8 late.
 - Nothing is served before time 1.
 - Of the customers waiting, the one with the lowest pid is served first.
-- The resource takes its capacity from the resource added last.
+- The resource takes its capacity from the spare resource, when there is one.
 - A run up to a horizon includes what happens at exactly that time.
 - A resource with more than three units behaves as if it had one.
 - Every hold in service takes 1/8 too long.
@@ -349,10 +351,10 @@ Status on 30 December 2026:
 
 - M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
-- M2 is built on the branch `m2-process-layer` and meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. The branch also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package.
+- M2 is built on the branch `m2-process-layer` and meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. The branch also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
 - M3 to M5 have not been started.
 
-The library and the example have 140 tests between them.
+The library has 164 tests, the example 4 and the differential package 4.
 
 ## 6. Open questions
 
