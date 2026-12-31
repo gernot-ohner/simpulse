@@ -48,11 +48,11 @@ priv linear enum Rival {
     // Asks and gives the request up at time `at`, with `leave` or with `cancel`.
     Doubter { at: f64, by_leave: bool, bid: Bid },
     Doubtful { ask: Ticket, by_leave: bool, bid: Bid },
-    // Takes two units with priority 5 and keeps them until 3. Then it gives both back in one
+    // Takes two units with priority 5 and keeps them until `until`. Then it gives both back in one
     // step, with a hold of 0 in between, and notes at the end of that what it sees; or, if
-    // `greedy`, it gives one back and asks for another unit at 4.
-    Twin { r: ResourceId, greedy: bool },
-    TwinWaiting { r: ResourceId, first: Ticket, second: Ticket, greedy: bool },
+    // `greedy`, it gives one back and asks for another unit 1 later.
+    Twin { r: ResourceId, until: f64, greedy: bool },
+    TwinWaiting { r: ResourceId, first: Ticket, second: Ticket, until: f64, greedy: bool },
     TwinWorking { r: ResourceId, first: Unit, second: Unit, greedy: bool },
     TwinLooking { r: ResourceId },
     TwinAsking { r: ResourceId, unit: Unit },
@@ -69,6 +69,18 @@ priv linear enum Rival {
     Reaching { bid: Bid, other: ResourceId },
     Stretching { ask: Ticket, other: ResourceId, unit: Unit },
     Reached { ask: Ticket },
+    // Asks for a unit of `other` and one of `r` with priority 5, and when it has both, for a
+    // second one of `other`. When it loses the one of `r` it cancels that request.
+    Roaming { r: ResourceId, other: ResourceId },
+    Roamed { other: ResourceId, first: Unit },
+    Stranded { other: ResourceId, first: Unit, unit: Unit, second: Ticket },
+    // Takes a unit with priority 5, keeps it for 3, and gives it back twice, 1 apart. Only this
+    // namespace can do that, because it can make a `Unit`.
+    Leaver { r: ResourceId },
+    Leaving { unit: Unit, again: bool },
+    // Takes a unit with priority 5 and asks for another one with priority 0 at time 1.
+    Owner { r: ResourceId },
+    Owning { r: ResourceId, unit: Unit },
     Idle,
 }
 
@@ -153,14 +165,14 @@ impl Process for Rival {
                 look(mut sim, pid, bid.r)
                 Rival.Idle
             }
-            .Twin { r, greedy } => {
+            .Twin { r, until, greedy } => {
                 let first = sim.request_with(r, pid, 5, true)
                 let second = sim.request_with(r, pid, 5, true)
                 sim.all_of(pid, [first, second])
-                Rival.TwinWaiting { r, first, second, greedy }
+                Rival.TwinWaiting { r, first, second, until, greedy }
             }
-            .TwinWaiting { r, first, second, greedy } => {
-                sim.hold(pid, 3.0)
+            .TwinWaiting { r, first, second, until, greedy } => {
+                sim.hold(pid, until)
                 let .Some(a) = sim.collect_for(first) else { return Rival.Idle }
                 let .Some(b) = sim.collect_for(second) else {
                     sim.release(move a)
@@ -244,6 +256,59 @@ impl Process for Rival {
                 }
                 Rival.Idle
             }
+            .Roaming { r, other } => {
+                if wake is .Start {
+                    sim.request(other, pid)
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Roaming { r, other }
+                }
+                let .Some(first) = sim.collect() else { return Rival.Idle }
+                Rival.Roamed { other, first }
+            }
+            .Roamed { other, first } => {
+                let .Some(unit) = sim.collect() else {
+                    sim.release(move first)
+                    return Rival.Idle
+                }
+                Rival.Stranded { other, second: sim.request(other, pid), first, unit }
+            }
+            .Stranded { other, second, first, unit } => {
+                sim.release(move unit)
+                look(mut sim, pid, other)
+                assert sim.cancel(second)
+                look(mut sim, pid, other)
+                sim.release(move first)
+                Rival.Idle
+            }
+            .Leaver { r } => {
+                if wake is .Start {
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Leaver { r }
+                }
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                sim.hold(pid, 3.0)
+                Rival.Leaving { unit, again: true }
+            }
+            .Leaving { again, unit } => {
+                let Unit { resource, serial } = move unit
+                sim.release(Unit { resource, serial })
+                if !again { return Rival.Idle }
+                sim.hold(pid, 1.0)
+                Rival.Leaving { unit: Unit { resource, serial }, again: false }
+            }
+            .Owner { r } => {
+                if wake is .Start {
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Owner { r }
+                }
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                sim.hold(pid, 1.0)
+                Rival.Owning { r, unit }
+            }
+            .Owning { r, unit } => {
+                sim.request_with(r, pid, 0, true)
+                Rival.Hoarded { unit }
+            }
             .Idle => Rival.Idle
         }
     }
@@ -258,6 +323,13 @@ impl Process for Rival {
             .TwinAsking { r: _, unit } => sim.release(move unit),
             .Hoarded { unit } => sim.release(move unit),
             .Stretching { ask: _, other: _, unit } => sim.release(move unit),
+            .Roamed { other: _, first } => sim.release(move first),
+            .Stranded { other: _, second: _, first, unit } => {
+                sim.release(move first)
+                sim.release(move unit)
+            }
+            .Leaving { again: _, unit } => sim.release(move unit),
+            .Owning { r: _, unit } => sim.release(move unit),
             .Coming { .. } => {}
             .Straying { .. } => {}
             .Bidding { .. } => {}
@@ -274,6 +346,9 @@ impl Process for Rival {
             .Paired { .. } => {}
             .Reaching { .. } => {}
             .Reached { .. } => {}
+            .Roaming { .. } => {}
+            .Leaver { .. } => {}
+            .Owner { .. } => {}
             .Idle => {}
         }
     }
@@ -391,11 +466,11 @@ test "a worse request between a priority release and its event serves the head" 
 test "each priority release serves one request" {
     let m = Model.new<Rival>()
     let r = m.sim.add_priority_resource(2)
-    m.spawn(Rival.Twin { r, greedy: false })
+    m.spawn(Rival.Twin { r, until: 5.0, greedy: false })
     m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 0, true, 5.0) })
     m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 0, true, 5.0) })
     let rep = played(move m)?
-    assert ran(rep) == "1@3.0 2@3.0 -1@8.0 -2@8.0 "
+    assert ran(rep) == "1@5.0 2@5.0 -1@10.0 -2@10.0 "
     assert same(noted(rep, GLIMPSE), [11.0])
 }
 
@@ -494,7 +569,7 @@ test "leaving a priority request serves the queue once and cancelling does not" 
     for by_leave in [true, false] {
         let m = Model.new<Rival>()
         let r = m.sim.add_priority_resource(2)
-        m.spawn(Rival.Twin { r, greedy: false })
+        m.spawn(Rival.Twin { r, until: 3.0, greedy: false })
         m.spawn(Rival.Doubter { at: 3.0, by_leave, bid: bid(r, 0, true, 0.0) })
         for _ in 0..3 { m.spawn(Rival.Bidding { bid: bid(r, 0, true, 5.0) }) }
         let rep = played(move m)?
