@@ -174,7 +174,7 @@ One limit is not deliberate. **A process that has ended still costs memory until
 
 ## Working on simpulse
 
-[docs/maintaining.md](docs/maintaining.md) has the development commands, the CI, a map of the repository, and how the live lab at <https://simpulse.ohner.dev> is published. [SECURITY.md](SECURITY.md) says how to report a security problem.
+[docs/maintaining.md](docs/maintaining.md) has the development commands, the CI, and a map of the repository. The library's page, with a queue that runs simpulse in the browser, is at <https://simpulse.ohner.dev>. [SECURITY.md](SECURITY.md) says how to report a security problem.
 
 ## Licence
 

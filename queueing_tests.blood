@@ -134,7 +134,7 @@ priv fn stat_mean_wait(q: StatQueue, experiment: u64, index: u64) -> f64 fails {
     stat_run(q, experiment, index)?.tally(STAT_WAIT, q.warm_up).mean() ?? std.f64.NAN
 }
 
-// --- The steady state of M/M/c, from web/site/theory.js ----------------------------------
+// --- The steady state of M/M/c, as the live lab's theory.js computes it ------------------
 
 @derive(Copy)
 priv struct StatTheory {

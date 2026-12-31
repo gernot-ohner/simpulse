@@ -1,6 +1,0 @@
-Package {
-    name: "lab"
-    version: "0.1.0"
-    deps: [Dep { name: "simpulse" }]
-    ffi: Ffi { symbols: ["lab_run"] }
-}

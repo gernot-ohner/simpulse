@@ -1,5 +1,0 @@
-# MiKTeX fetches missing packages without asking. The paper needs none beyond a basic
-# installation, so the installer stays off; remove the option on TeX Live.
-$pdf_mode = 1;
-$pdflatex = 'pdflatex -disable-installer -interaction=nonstopmode -halt-on-error %O %S';
-$bibtex = 'bibtex %O %B';

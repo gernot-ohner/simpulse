@@ -121,6 +121,42 @@ class Install(unittest.TestCase):
         self.assertIsNone(docs.install_flags('text'))
 
 
+class Versions(unittest.TestCase):
+    PAGES = {
+        'README.md': 'simpulse is at version 0.2.0, so names can change.\nYou need Blood 0.0.29. In a new package:\nblood pkg add github:a/simpulse@v0.2.0 --caps Scheduler\n',
+        'SECURITY.md': 'Blood is pre-alpha and simpulse is at version 0.2.0; only the newest commit counts.',
+        'docs/porting-from-simpy.md': 'simpulse is at version 0.2.0 and Blood is pre-alpha (0.0.29).',
+        'docs/simpy-to-simpulse.md': 'A lookup. simpulse is at version 0.2.0.',
+        'docs/maintaining.md': 'Tag it: `git tag v0.2.0 && git push origin v0.2.0`.',
+    }
+
+    def problems(self, page=None, old='', new='', version='0.2.0', toolchain='0.0.29'):
+        pages = {name: text.replace(old, new) if name == page else text for name, text in self.PAGES.items()}
+        return docs.version_problems(version, toolchain, pages)
+
+    def test_versions_that_agree(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_page_left_at_the_old_version(self):
+        for page in docs.VERSIONED:
+            self.assertEqual(len(self.problems(page, 'at version 0.2.0', 'at version 0.1.0')), 1, page)
+
+    def test_a_page_that_has_lost_its_sentence(self):
+        self.assertEqual(len(self.problems('SECURITY.md', 'simpulse is at version 0.2.0', 'simpulse is new')), 1)
+
+    def test_an_install_command_for_another_tag(self):
+        self.assertEqual(len(self.problems('README.md', '@v0.2.0', '@v0.1.0')), 1)
+
+    def test_a_tag_command_for_another_version(self):
+        self.assertEqual(len(self.problems('docs/maintaining.md', 'git tag v0.2.0', 'git tag v0.1.0')), 1)
+
+    def test_another_blood_version_than_the_pin(self):
+        self.assertEqual(len(self.problems(toolchain='0.0.30')), 1)
+
+    def test_a_new_version_of_the_package_alone(self):
+        self.assertEqual(len(self.problems(version='0.3.0')), 6)
+
+
 class Names(unittest.TestCase):
     library = docs.Library(MAP, SHOW)
 

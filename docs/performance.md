@@ -271,7 +271,7 @@ Native programs did not get slower.
 
 **Time.** The work is the same. With `--lto full` the engine from before takes 306 ms and the one after it
 311. So the loss came from the limits of the default, thin LTO (see "What the compiler puts inline"): the new
-code went over them, and small functions on the way of every event became calls. `web/build.sh` now has
+code went over them, and small functions on the way of every event became calls. The lab's build script now has
 `--opt 2 --lto full`. For the engine of today:
 
 | flags | bytes | 3 servers | 64 servers |

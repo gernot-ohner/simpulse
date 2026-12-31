@@ -19,6 +19,9 @@
    documentation says it should. The last state is the one that `step` only returns again, `.Gone => Actor.Gone`.
 6. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
    package in which `blood check` accepts the first model.
+7. The version of `package.blood` is the one in the install command, in every sentence "simpulse is at
+   version ..." and in the tag command of docs/maintaining.md, and the README asks for the Blood version
+   that `workspace.blood` pins.
 
 ci/check_docs_tests.py plants a fault for each check.
 """
@@ -40,6 +43,10 @@ SHOP = 'examples/job_shop/README.md'
 LINE = 'examples/flow_line/README.md'
 EXPERIMENTS = 'docs/experiments.md'
 CODE = 'docs/code'
+SECURITY = 'SECURITY.md'
+MAINTAINING = 'docs/maintaining.md'
+# Each of these says which version simpulse is at.
+VERSIONED = [README, SECURITY, GUIDE, TABLE]
 # Without these the first check would pass on a page that has lost its comments.
 REQUIRED = {
     README: ['code: docs/code/main.blood', 'output of: shop.main'],
@@ -313,6 +320,25 @@ def install_problems(page, text, blood):
     return []
 
 
+# --- 7. The versions ---
+
+def version_problems(version, toolchain, pages):
+    """`pages` has the text of README, MAINTAINING and the pages of VERSIONED, by path."""
+    problems = []
+    for page, text in pages.items():
+        said = re.findall(r'simpulse is at version (\d+(?:\.\d+)*)', text)
+        if page in VERSIONED and not said:
+            problems.append(f'{page}: no sentence "simpulse is at version ..."')
+        problems += [f'{page}: says version {other}, and package.blood has {version}' for other in said if other != version]
+        problems += [f'{page}: the install command has v{other}, and package.blood has {version}'
+                     for other in re.findall(r'blood pkg add \S+?@v(\d+(?:\.\d+)*)', text) if other != version]
+    if f'You need Blood {toolchain}.' not in pages[README]:
+        problems.append(f'{README}: no sentence "You need Blood {toolchain}.", the version that workspace.blood pins')
+    if f'git tag v{version} && git push origin v{version}' not in pages[MAINTAINING]:
+        problems.append(f'{MAINTAINING}: no command `git tag v{version} && git push origin v{version}`')
+    return problems
+
+
 def main():
     blood = os.environ.get('BLOOD', 'blood')
 
@@ -348,10 +374,13 @@ def main():
         problems += ending_problems(path.relative_to(ROOT), path.read_text())
     problems += starter_problems(STARTER, read(STARTER), read(f'{CODE}/main.blood'))
     problems += install_problems(README, read(README), blood)
+    version = re.search(r'^\s*version: "([\d.]+)"', read('package.blood'), re.M)[1]
+    toolchain = re.search(r'toolchain: "([\d.]+)"', read('workspace.blood'))[1]
+    problems += version_problems(version, toolchain, {page: read(page) for page in [*VERSIONED, MAINTAINING]})
     if problems:
         sys.exit('\n'.join(problems))
     count = sum(len(spans(part)) for _, kind, part in parse(table) if kind == 'simpulse')
-    print(f'ok: the marked blocks of {", ".join(REQUIRED)}, the examples in the doc comments, and {count} pieces of code in the table; the install command works')
+    print(f'ok: the marked blocks of {", ".join(REQUIRED)}, the examples in the doc comments, and {count} pieces of code in the table; the install command works, and the versions agree')
 
 
 if __name__ == '__main__':
