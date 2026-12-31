@@ -1,0 +1,85 @@
+namespace simpulse
+
+/// An entry of a `PyHeap`: SimPy's `PriorityItem`.
+@derive(Copy, Eq, Show)
+pub struct PyHeap.Entry<T: std.Copy + std.Storable> {
+    pub priority: f64,
+    pub item: T,
+}
+
+/// A binary heap that moves its entries exactly as CPython's `heapq` does, so that entries of
+/// equal priority come out in the same order as there. That is neither the order of arrival
+/// nor its reverse: five equal entries a b c d e leave as a c e b d. SimPy's `PriorityStore`
+/// keeps its items in such a heap. `std.BinaryHeap` and `Calendar` do not have this order.
+///
+/// Entries are compared by `<` on the priority and in no other way. A priority should not be
+/// NaN: `<` is false for it on both sides, so that it blocks the way of other entries, and the
+/// smallest entry is then not always the first. The order is still the one of CPython.
+pub struct PyHeap<T: std.Copy + std.Storable> {
+    // The children of entry p are the entries 2p + 1 and 2p + 2.
+    priv entries: Vec<PyHeap.Entry<T>>,
+}
+
+/// An empty heap: Python's `[]`.
+pub fn PyHeap.new<T: std.Copy + std.Storable>() -> PyHeap<T> { PyHeap { entries: Vec.new() } }
+
+/// Adds an entry: `heapq.heappush`.
+pub fn PyHeap.push<T: std.Copy + std.Storable>(mut h: PyHeap<T>, priority: f64, item: T) {
+    let x = PyHeap.Entry { priority, item }
+    h.entries.push(x)
+    h.raise(h.entries.len() - 1, x)
+}
+
+/// Removes the entry at the root and returns it: `heapq.heappop`. An empty heap gives `.None`,
+/// where Python raises an `IndexError`.
+pub fn PyHeap.pop<T: std.Copy + std.Storable>(mut h: PyHeap<T>) -> Option<PyHeap.Entry<T>> {
+    let last = h.entries.pop() catch { NotFound { .. } => { return .None } }
+    if h.entries.is_empty() { return .Some(last) }
+    let top = h.entries[0].clone()
+    let hole = h.sink_hole()
+    h.raise(hole, last)
+    .Some(top)
+}
+
+// The first half of `heapq._siftup`: the smaller child moves up into the hole at the root, and
+// so on down to a leaf. Returns the place of the hole at the end. It does not stop where the
+// entry that will fill the hole would fit, and of two equal children the right one moves; the
+// order of equal entries depends on both.
+priv fn PyHeap.sink_hole<T: std.Copy + std.Storable>(mut h: PyHeap<T>) -> u64 {
+    let len = h.entries.len()
+    loop (hole: u64 = 0) {
+        let left = 2 * hole + 1
+        if left >= len { break hole }
+        let right = left + 1
+        // `!(a < b)` is not `b <= a` if one of them is NaN.
+        let child = if right < len && !(h.entries[left].priority < h.entries[right].priority) { right } else { left }
+        let smaller = h.entries[child].clone()
+        h.entries[hole] = smaller
+        continue(child)
+    }
+}
+
+// `heapq._siftdown` with a startpos of 0: puts `x` at `start` or, past every parent that is
+// greater, nearer to the root.
+priv fn PyHeap.raise<T: std.Copy + std.Storable>(mut h: PyHeap<T>, start: u64, x: PyHeap.Entry<T>) {
+    let pos = start
+    while pos > 0 {
+        let parent = (pos - 1) / 2
+        let above = h.entries[parent].clone()
+        if !(x.priority < above.priority) { break }
+        h.entries[pos] = above
+        pos = parent
+    }
+    h.entries[pos] = x
+}
+
+/// The entry that `pop` would return, Python's `heap[0]`, or `.None` if the heap is empty.
+pub fn PyHeap.peek<T: std.Copy + std.Storable>(h: PyHeap<T>) -> Option<PyHeap.Entry<T>> {
+    if h.entries.is_empty() { .None } else { .Some(h.entries[0]) }
+}
+
+/// The number of entries.
+pub fn PyHeap.len<T: std.Copy + std.Storable>(h: PyHeap<T>) -> u64 { h.entries.len() }
+
+/// Whether there are no entries.
+pub fn PyHeap.is_empty<T: std.Copy + std.Storable>(h: PyHeap<T>) -> bool { h.entries.is_empty() }
