@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live queue lab: simpulse in your browser</title>
-<meta name="description" content="How long will people wait? Set the servers, the arrivals and the service time of a waiting line, simulate it in your browser with simpulse, and see every waiting time checked against the exact queueing recursion.">
+<meta name="description" content="How long will people wait? Set the servers, the arrivals and the service time of a waiting line, simulate it in your browser with simpulse, and see every waiting time checked against an exact calculation.">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0e4654">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e4654'/%3E%3Ccircle cx='7' cy='16' r='3.5' fill='%23ffc93c'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23ffc93c'/%3E%3Crect x='21.5' y='12' width='8' height='8' rx='1.5' fill='%2386d3e2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="lab.css">
 <script type="module" src="lab.js"></script>
@@ -18,7 +19,7 @@
   <div class="wrap">
     <div class="intro">
       <h1>Live queue lab</h1>
-      <p>How long will people wait in line? Change the servers, the arrivals or the service time. The simpulse library simulates every customer in your browser, and every wait is checked.</p>
+      <p>How long will people wait in line? Set the servers (doctors, tills, agents), arrivals and service time. The simpulse library simulates every customer in your browser.</p>
       <button type="button" class="copy needs-script" id="copy-link">Copy link</button>
     </div>
     <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
@@ -36,9 +37,9 @@
 <section class="board needs-script" id="board" aria-label="Key results">
   <div class="wrap">
     <dl>
-      <div class="lead"><dt>Average wait</dt><dd id="mean-wait">–</dd><dd class="change" id="mean-wait-change"></dd></div>
-      <div><dt>Had to wait</dt><dd id="waited">–</dd><dd class="change" id="waited-change"></dd></div>
-      <div><dt>Servers busy</dt><dd id="utilisation">–</dd><dd class="change" id="utilisation-change"></dd></div>
+      <div class="lead"><dt>Average wait in line</dt><dd id="mean-wait">–</dd><dd class="change" id="mean-wait-change"></dd></div>
+      <div><dt>Customers who had to wait</dt><dd id="waited">–</dd><dd class="change" id="waited-change"></dd></div>
+      <div><dt>Time servers were busy</dt><dd id="utilisation">–</dd><dd class="change" id="utilisation-change"></dd></div>
     </dl>
     <div class="board-foot">
       <p class="checked" id="checked"></p>
@@ -49,7 +50,7 @@
 </section>
 
 <main class="wrap lab needs-script">
-  <form class="controls" id="controls" aria-label="Queue settings" novalidate>
+  <form class="controls" id="controls" aria-label="Queue settings" autocomplete="off" novalidate>
     <div class="field inline">
       <label for="servers">Servers</label>
       <div class="stepper">
@@ -115,7 +116,7 @@
         <input type="number" id="seed" step="1" inputmode="numeric" aria-describedby="seed-hint seed-error">
         <button type="button" id="new-seed">New seed</button>
       </div>
-      <p class="hint" id="seed-hint">The same seed repeats the same customers.</p>
+      <p class="hint" id="seed-hint">Arrivals and service times are random; the same seed repeats them.</p>
       <p class="field-error" id="seed-error" hidden></p>
     </div>
   </form>
@@ -126,7 +127,7 @@
 
     <div class="results" id="results" aria-busy="true">
       <section class="answer" aria-labelledby="sentence">
-        <h2 id="sentence">Running the first simulation.</h2>
+        <h2 id="sentence">Running the first simulation…</h2>
         <div class="comparison">
           <p id="difference"></p>
           <div class="comparison-actions">
@@ -140,10 +141,10 @@
         <h2 class="verdict" id="verdict"></h2>
         <p class="speed" id="speed"></p>
         <details>
-          <summary>What was checked?</summary>
-          <p>The simulation plays the queue through step by step: a customer arrives, joins the line, takes the next free server, leaves. The Kiefer-Wolfowitz recursion is a formula that gets every customer’s wait a different way, only from the times between arrivals and the lengths of service. The page does both for the same customers and compares each pair of waits, which must be exactly equal.</p>
-          <p>So the simulation follows its model exactly. Whether the model fits a real queue is another question: here service is first come, first served, nobody gives up, and arrivals and service times are random.</p>
-          <p>A “wake” is one step of the simulation, such as an arrival or the end of a service.</p>
+          <summary>How are the waiting times checked?</summary>
+          <p>The simulation plays the queue through step by step: a customer arrives, joins the line, takes the next free server, leaves. The exact calculation, called the Kiefer-Wolfowitz recursion, gets every customer’s wait a different way, only from the times between arrivals and the service times. The page does both for the same customers and compares each pair of waits, which must be exactly equal.</p>
+          <p>So the simulation follows its model exactly. Whether the model fits a real queue is another question: here customers are served in the order they arrive, nobody gives up, and arrivals and service times are random.</p>
+          <p>A step is one event in the simulation, such as an arrival or the end of a service. simpulse calls it a wake.</p>
         </details>
       </section>
 
@@ -152,26 +153,26 @@
         <p class="about-figure" id="staffing-about"></p>
         <table id="staffing">
           <thead>
-            <tr><th scope="col">Servers</th><th scope="col">Average wait<span>in theory</span></th><th scope="col">Have to wait<span>in theory</span></th><th scope="col">Average wait<span>this run</span></th></tr>
+            <tr><th scope="col">Servers</th><th scope="col">Average wait<span>in theory</span></th><th scope="col">Customers who wait<span>in theory</span></th><th scope="col">Average wait<span>in this run</span></th></tr>
           </thead>
           <tbody></tbody>
         </table>
         <details>
           <summary>What does “in theory” mean?</summary>
-          <p>These are the averages of an endless run. For a line like this one they have an exact formula, called Erlang C. One run is finite and starts with nobody in line, so it comes out a little different; the more customers, the closer it gets.</p>
+          <p>These are the values that an endless run would settle at. For a line like this one an exact formula gives them, called Erlang C. A simulated run ends, and it starts with nobody in line, so its values come out a little different. The more customers you simulate, the closer they usually get.</p>
         </details>
       </section>
 
       <figure class="chart" id="in-system-figure">
-        <figcaption><h2>The line during the run</h2></figcaption>
+        <figcaption><h2>The line during the run</h2><p class="about-figure">Each dot is a customer waiting in line, each square a server. A filled square is a busy server.</p></figcaption>
         <div id="lane" class="lane"></div>
-        <p class="moment-caption" id="moment-caption">Waiting for the first run.</p>
+        <p class="moment-caption" id="moment-caption">Running the first simulation…</p>
         <div class="scrub">
           <button type="button" id="play" disabled>Play the run</button>
           <input type="range" id="moment" min="0" max="239" step="1" value="0" aria-label="Moment of the run" disabled>
           <span class="moment-time" id="moment-time"></span>
         </div>
-        <ul class="legend"><li><span class="swatch waiting"></span>Waiting</li><li><span class="swatch serving"></span>Being served</li><li><span class="swatch moment-key"></span>The moment in the picture</li></ul>
+        <ul class="legend"><li><span class="swatch waiting"></span>Waiting</li><li><span class="swatch serving"></span>Being served</li><li><span class="swatch moment-key"></span>The moment shown in the picture</li></ul>
         <div class="plot" id="in-system"></div>
         <p class="about-figure" id="in-system-summary"></p>
         <details><summary>Show as a table</summary><div class="table"></div></details>
@@ -180,22 +181,23 @@
       <div class="pair">
         <figure class="chart" id="waits-figure">
           <figcaption><h2>How long customers waited</h2><p class="about-figure" id="waits-summary"></p></figcaption>
-          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span>Baseline</li></ul>
+          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="waits-earlier"></span></li></ul>
           <div class="plot" id="waits"></div>
           <details><summary>Show as a table</summary><div class="table"></div></details>
         </figure>
         <figure class="chart" id="running-mean-figure">
           <figcaption><h2>The average wait as customers add up</h2><p class="about-figure" id="running-mean-summary"></p></figcaption>
-          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="running-mean-baseline">Baseline</span></li></ul>
+          <ul class="legend"><li><span class="stroke waiting"></span>This run</li><li class="earlier-key" hidden><span class="stroke earlier"></span><span id="running-mean-earlier"></span></li></ul>
           <div class="plot" id="running-mean"></div>
           <details><summary>Show as a table</summary><div class="table"></div></details>
         </figure>
       </div>
 
       <section class="numbers" aria-labelledby="numbers-heading">
-        <h2 id="numbers-heading">All the numbers</h2>
+        <h2 id="numbers-heading">This run compared with theory</h2>
+        <p class="about-figure" id="numbers-about"></p>
         <table id="numbers-table">
-          <thead><tr><td></td><th scope="col">This run</th><th scope="col">In theory</th><th scope="col">Baseline</th></tr></thead>
+          <thead><tr><td></td><th scope="col">This run</th><th scope="col">In theory</th><th scope="col" id="numbers-earlier"></th></tr></thead>
           <tbody id="numbers"></tbody>
         </table>
       </section>
@@ -206,13 +208,14 @@
 <section class="wrap about" aria-labelledby="about-heading">
   <h2 id="about-heading">What you are looking at</h2>
   <div class="about-text">
-    <p>One line, first come, first served, in front of identical servers. Gaps between arrivals and service times are random and exponentially distributed, which makes this an M/M/c queue. Its long-run averages have an exact formula, Erlang C, and each customer's wait has an exact recursion, Kiefer-Wolfowitz. So a simulation of it can be checked, not only believed.</p>
-    <p>The engine in this page is the simpulse library compiled to WebAssembly, a file of about 71 KB. simpulse is written in Blood.</p>
-    <p>It was compared against SimPy 4.1.2. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, native build), one million customers took about 120 ms, against about 5.5 s in SimPy.</p>
-    <p>The project is at an early stage. It has the event kernel, processes, interrupts, and resources with and without priorities, containers and stores. It does not yet have random number streams, statistics or an experiment runner.</p>
+    <p>This is a discrete-event simulation. A program plays a waiting line through from one event to the next, such as an arrival or the end of a service, and notes how long each customer waited. You can try a change here, such as one more doctor, before anyone tries it with real people.</p>
+    <p>There is one line, first come, first served, in front of servers that are all alike. The times between arrivals and the service times are random and exponentially distributed. Queueing theory calls this an M/M/c queue and has exact results for it: the Erlang C formula for its long-run averages, and the Kiefer-Wolfowitz recursion for each customer’s wait. The page uses this simple queue because its results can be checked.</p>
+    <p>The simulation runs on simpulse, a library written in the programming language Blood. For this page it is compiled to WebAssembly, a format that browsers run, in a file of about 71 KB.</p>
+    <p>simpulse was compared with SimPy 4.1.2, a simulation library for Python. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, simpulse as a native program, not in a browser), one million customers took simpulse about 120 ms and SimPy about 5.5 s.</p>
+    <p>simpulse is at an early stage. It has the event kernel, processes, interrupts, and resources with and without priorities, containers and stores. It does not yet have random number streams, statistics or an experiment runner.</p>
   </div>
 </section>
 
-<footer class="wrap">simpulse — a discrete-event simulation library in Blood</footer>
+<footer class="wrap">simpulse, a discrete-event simulation library in Blood</footer>
 </body>
 </html>
