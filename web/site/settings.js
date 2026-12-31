@@ -1,0 +1,189 @@
+// The settings of the page: their limits, the scenarios, the stops of the sliders, and
+// how settings travel in a link. No DOM here.
+
+/** Time units. The engine has none: a unit only says how to read and enter its numbers. */
+export const UNITS = {
+  s: { word: 'second', short: 's', per: 'per sec', seconds: 1 },
+  min: { word: 'minute', short: 'min', per: 'per min', seconds: 60 },
+  h: { word: 'hour', short: 'h', per: 'per hour', seconds: 3600 },
+};
+const SMALLEST_FIRST = ['s', 'min', 'h'];
+
+export const SIZES = [1000, 10_000, 100_000, 1_000_000];
+
+/** The same limits hold for both rates, so an interval also lies from 0.01 to 100 units. */
+export const LIMITS = {
+  servers: { min: 1, max: 30 },
+  rate: { min: 0.01, max: 100 },
+  seed: { min: 0, max: Number.MAX_SAFE_INTEGER },
+};
+
+export const SCENARIOS = [
+  {
+    id: 'clinic',
+    name: 'Walk-in clinic',
+    about: '3\u00a0doctors, a patient every 6\u00a0min, 15\u00a0min each',
+    settings: { servers: 3, arrivalRate: 10, serviceRate: 4, unit: 'h' },
+  },
+  {
+    id: 'checkout',
+    name: 'Shop checkout',
+    about: '4\u00a0tills, a shopper every 40\u00a0s, 2\u00a0min each',
+    settings: { servers: 4, arrivalRate: 1.5, serviceRate: 0.5, unit: 'min' },
+  },
+  {
+    id: 'callcentre',
+    name: 'Call centre',
+    about: '10\u00a0agents, a call every 30\u00a0s, 4\u00a0min each',
+    settings: { servers: 10, arrivalRate: 2, serviceRate: 0.25, unit: 'min' },
+  },
+  {
+    id: 'overloaded',
+    name: 'Overloaded desk',
+    about: '2\u00a0clerks, a visitor every 2\u00a0min, 5\u00a0min each',
+    settings: { servers: 2, arrivalRate: 0.5, serviceRate: 0.2, unit: 'min' },
+  },
+];
+
+export const DEFAULTS = { ...SCENARIOS[0].settings, customers: 10_000, seed: 1 };
+
+/** The scenario that these settings are, or undefined once one of them was changed. */
+export const scenarioOf = (settings) =>
+  SCENARIOS.find((scenario) => Object.entries(scenario.settings).every(([key, value]) => settings[key] === value));
+
+const clamp = (value, { min, max }) => Math.max(min, Math.min(max, value));
+
+// ---- Rates and intervals --------------------------------------------------
+
+// Hides the last digits of a quotient such as 60 / 2.2.
+const tidy = (value) => Number(value.toPrecision(12));
+
+/** "2.5 per minute" as "every 24 s": the interval in the largest unit, up to `unit`, in which it is at least 1. */
+export function rateToEvery(rate, unit) {
+  const seconds = UNITS[unit].seconds / rate;
+  const subunits = SMALLEST_FIRST.slice(0, SMALLEST_FIRST.indexOf(unit) + 1).reverse();
+  const chosen = subunits.find((name) => tidy(seconds / UNITS[name].seconds) >= 1) ?? 's';
+  return { value: tidy(seconds / UNITS[chosen].seconds), unit: chosen };
+}
+
+/** "Every 24 s" as a rate per `unit`. */
+export function everyToRate(value, everyUnit, unit) {
+  return UNITS[unit].seconds / UNITS[everyUnit].seconds / value;
+}
+
+// ---- Slider stops ---------------------------------------------------------
+
+// The sliders are logarithmic: a step changes the value by about the same share anywhere
+// on the track, and every stop is a round number.
+const DECADE = [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2, 2.2, 2.4, 2.5, 2.8, 3, 3.2, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 9];
+const SIXTY = [1, 1.2, 1.5, 1.8, 2, 2.2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 25, 27, 30, 33, 36, 40, 45, 50, 55];
+
+export const RATE_STOPS = [
+  ...[0.01, 0.1, 1, 10].flatMap((power) => DECADE.map((digits) => tidy(digits * power))),
+  LIMITS.rate.max,
+];
+
+/** Service times, in `unit`, that are round in the unit in which they are shown. */
+export function serviceStops(unit) {
+  const { seconds } = UNITS[unit];
+  const smaller = SMALLEST_FIRST.slice(0, SMALLEST_FIRST.indexOf(unit));
+  return [
+    ...RATE_STOPS.filter((stop) => stop < 1),
+    ...smaller.flatMap((name) => SIXTY.map((value) => value * UNITS[name].seconds)),
+    ...RATE_STOPS.filter((stop) => stop >= 1).map((stop) => stop * seconds),
+  ]
+    .map((stop) => tidy(stop / seconds))
+    .filter((stop) => stop >= LIMITS.rate.min);
+}
+
+/** The index of the stop nearest to `value`, by ratio. */
+export function nearestStop(stops, value) {
+  let best = 0;
+  stops.forEach((stop, i) => {
+    if (Math.abs(Math.log(stop / value)) < Math.abs(Math.log(stops[best] / value))) best = i;
+  });
+  return best;
+}
+
+// ---- Links ----------------------------------------------------------------
+
+/**
+ * A rate as text that reads back as exactly the same number: "2.5", or as a quotient when
+ * it was entered as an interval, "60/35" for one every 35 s at a rate per minute.
+ */
+function rateText(rate) {
+  if (Number(rate.toPrecision(6)) === rate) return String(rate);
+  for (const factor of [1, 60, 3600]) {
+    const interval = Number((factor / rate).toPrecision(6));
+    if (factor / interval === rate) return `${factor}/${interval}`;
+  }
+  return String(rate);
+}
+
+/** The settings as the query of a link. Written by hand to keep the slash readable. */
+export function toQuery(settings) {
+  const scenario = scenarioOf(settings);
+  const parts = [
+    ...(scenario ? [['scenario', scenario.id]] : []),
+    ['servers', settings.servers],
+    ['arrivals', rateText(settings.arrivalRate)],
+    ['served', rateText(settings.serviceRate)],
+    ['per', UNITS[settings.unit].word],
+    ['customers', settings.customers],
+    ['seed', settings.seed],
+  ];
+  return `?${parts.map(([name, value]) => `${name}=${value}`).join('&')}`;
+}
+
+const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
+function readNumber(text) {
+  const parts = text.split('/');
+  if (parts.length > 2 || !parts.every((part) => NUMBER.test(part))) return NaN;
+  return parts.length === 2 ? Number(parts[0]) / Number(parts[1]) : Number(text);
+}
+
+const nearestSize = (count) =>
+  SIZES.reduce((best, size) => (Math.abs(Math.log(size / count)) < Math.abs(Math.log(best / count)) ? size : best));
+
+/**
+ * Reads the query of a link. Every setting in the answer is usable: one that is missing is
+ * the scenario's or the default, one out of range is the nearest allowed, and `problems`
+ * names the parameters that were replaced.
+ */
+export function parseQuery(query) {
+  const parameters = new URLSearchParams(query);
+  const settings = { ...DEFAULTS };
+  const problems = [];
+
+  const read = (name, field, convert) => {
+    const text = parameters.get(name);
+    if (text === null) return;
+    const { value, exact } = convert(text);
+    if (value !== undefined) settings[field] = value;
+    if (!exact) problems.push(name);
+  };
+  const numeric = (allowed) => (text) => {
+    const number = readNumber(text);
+    if (!Number.isFinite(number)) return { exact: false };
+    const value = allowed(number);
+    return { value, exact: value === number };
+  };
+  const whole = (limits) => numeric((number) => clamp(Math.round(number), limits));
+
+  if (parameters.has('scenario')) {
+    const scenario = SCENARIOS.find(({ id }) => id === parameters.get('scenario'));
+    if (scenario) Object.assign(settings, scenario.settings);
+    else problems.push('scenario');
+  }
+  read('servers', 'servers', whole(LIMITS.servers));
+  read('arrivals', 'arrivalRate', numeric((number) => clamp(number, LIMITS.rate)));
+  read('served', 'serviceRate', numeric((number) => clamp(number, LIMITS.rate)));
+  read('per', 'unit', (text) => {
+    const unit = SMALLEST_FIRST.find((name) => UNITS[name].word === text);
+    return { value: unit, exact: unit !== undefined };
+  });
+  read('customers', 'customers', numeric((number) => nearestSize(Math.max(1, number))));
+  read('seed', 'seed', whole(LIMITS.seed));
+  return { settings, problems };
+}

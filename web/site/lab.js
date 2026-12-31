@@ -1,205 +1,362 @@
 // The page: reads the settings, asks the worker for a run, shows the result.
 import {
-  createHistogram,
   createInSystemChart,
   createRunningMeanChart,
-  histogramSummary,
+  createWaitsChart,
   indexOfMaximum,
   inSystemSummary,
   runningMeanSummary,
+  shareScale,
+  stillWaiting,
+  waitsSummary,
 } from './charts.js';
-import { formatCount, formatMilliseconds, formatPercent, formatQuantity } from './format.js';
+import { formatCount, formatMilliseconds, formatPercent } from './format.js';
 import { drawLane } from './lane.js';
-import { erlangC, hasSteadyState, trafficIntensity } from './theory.js';
+import { createRunner } from './runner.js';
+import {
+  everyToRate,
+  LIMITS,
+  nearestStop,
+  parseQuery,
+  RATE_STOPS,
+  rateToEvery,
+  scenarioOf,
+  SCENARIOS,
+  serviceStops,
+  toQuery,
+  UNITS,
+} from './settings.js';
+import { erlangC, hasSteadyState, smallestStableServers, staffing, trafficIntensity } from './theory.js';
+import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, overloadSentence, resultSentence } from './words.js';
 
-const PRESETS = [
-  { name: 'Quiet clinic', servers: 2, arrivalRate: 1, serviceRate: 1 },
-  { name: 'Busy call centre', servers: 8, arrivalRate: 14, serviceRate: 2 },
-  { name: 'Overloaded', servers: 3, arrivalRate: 4, serviceRate: 1.2 },
-];
-const DEBOUNCE_MS = 150;
+const RUN_EVERY_MS = 80; // during a drag, runs start this often
 const BUSY_AFTER_MS = 200; // shorter runs finish without a flicker
+const QUIET_MS = 300; // the address changes, and a screen reader speaks, once the settings rest
 const PLAY_FRAME_MS = 60;
-
-const FIELDS = {
-  servers: { whole: true, name: 'servers' },
-  arrivalRate: { whole: false, name: 'an arrival rate' },
-  serviceRate: { whole: false, name: 'a service rate' },
-  seed: { whole: true, name: 'a seed' },
-};
+const CONFIRM_MS = 2500;
 
 const byId = (id) => document.getElementById(id);
 const setText = (id, text) => { byId(id).textContent = text; };
+const servers = (count) => `${count} ${count === 1 ? 'server' : 'servers'}`;
 
-// ---- Settings -------------------------------------------------------------
-
-function problemWith(field) {
-  const input = byId(field);
-  const { whole, name } = FIELDS[field];
-  const value = input.valueAsNumber;
-  const inRange = value >= Number(input.min) && value <= Number(input.max);
-  if (inRange && (!whole || Number.isSafeInteger(value))) return null;
-  const kind = whole ? 'a whole number' : 'a number';
-  return `Enter ${name} as ${kind} from ${formatLimit(input.min)} to ${formatLimit(input.max)}.`;
-}
-
-const formatLimit = (limit) => new Intl.NumberFormat('en').format(Number(limit));
-
-/** The settings as an engine model, or null while one of them is not usable. */
-function readModel() {
-  let usable = true;
-  for (const field of Object.keys(FIELDS)) {
-    const problem = problemWith(field);
-    byId(field).setAttribute('aria-invalid', String(problem !== null));
-    byId(`${field}-error`).hidden = problem === null;
-    setText(`${field}-error`, problem ?? '');
-    if (problem) usable = false;
-  }
-  if (!usable) return null;
-  return {
-    servers: byId('servers').valueAsNumber,
-    arrivalRate: byId('arrivalRate').valueAsNumber,
-    serviceRate: byId('serviceRate').valueAsNumber,
-    customers: Number(document.querySelector('input[name="customers"]:checked').value),
-    seed: byId('seed').valueAsNumber,
+/** Calls `run` once, `ms` after the last call. */
+function afterQuiet(ms, run) {
+  let timer;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, ms);
   };
 }
 
-function showLoad(model) {
-  const rho = model && trafficIntensity(model);
-  const steady = model && hasSteadyState(model);
-  setText('rho', model ? rho.toFixed(3) : '–');
-  byId('rho-bar').style.width = model ? `${Math.min(100, rho * 100)}%` : '0';
-  byId('rho-bar').classList.toggle('over', Boolean(model) && !steady);
-  byId('overload').hidden = !model || steady;
-  // Written only on a change, so that a screen reader hears it once.
-  const notice = !model || steady
-    ? ''
-    : 'Customers arrive at least as fast as the servers can serve them, so the line grows without bound. The results describe a queue that never settles.';
-  if (byId('overload').textContent !== notice) setText('overload', notice);
+// ---- State ----------------------------------------------------------------
+
+const link = parseQuery(location.search);
+const settings = link.settings; // always usable; an unusable entry stays in `errors` only
+const errors = new Map(); // from a field to what is wrong with what was typed there
+
+// A run is { result, model, unit }: the unit is the one its times are to be read in.
+let current = null;
+let baseline = null;
+let pinned = false; // a pinned baseline stays; otherwise it is the run before this one
+let changing = false; // a drag or an entry in progress counts as one change
+let anotherQueue = false; // a scenario was chosen and has not run yet
+
+const asModel = ({ servers, arrivalRate, serviceRate, customers, seed }) => ({ servers, arrivalRate, serviceRate, customers, seed });
+
+/** The same run with its times and rates in another unit. */
+function runInUnit(run, unit) {
+  if (run.unit === unit) return run;
+  const time = (value) => inUnit(value, run.unit, unit);
+  const rate = (value) => inUnit(value, unit, run.unit);
+  const { result, model } = run;
+  return {
+    unit,
+    model: { ...model, arrivalRate: rate(model.arrivalRate), serviceRate: rate(model.serviceRate) },
+    result: {
+      ...result,
+      meanWait: time(result.meanWait),
+      maxWait: time(result.maxWait),
+      meanSystemTime: time(result.meanSystemTime),
+      histogramMax: time(result.histogramMax),
+      endTime: time(result.endTime),
+      runningMeanWait: result.runningMeanWait.map(time),
+    },
+  };
 }
 
-function showPresets(model) {
+// ---- Changing the settings ------------------------------------------------
+
+/**
+ * Takes new settings and runs them. The run shown before the change becomes the baseline;
+ * with `ongoing`, further changes belong to the same one until `changeEnded`.
+ */
+function change(patch, { ongoing = false, field = null } = {}) {
+  if (!changing && !pinned && !anotherQueue && current) baseline = current;
+  changing = ongoing;
+  Object.assign(settings, patch);
+  showSettings(field);
+  schedule();
+}
+
+function changeEnded() {
+  changing = false;
+  showSettings(); // tidies what was typed: "120 s" becomes "2 min"
+}
+
+function reject(field, message, input) {
+  errors.set(field, { message, input });
+  showSettings(input);
+  schedule();
+}
+
+function chooseScenario(scenario) {
+  errors.clear();
+  runner.cancel();
+  // Another scenario is another queue, so the run before it says nothing about a change.
+  if (!pinned) baseline = null;
+  anotherQueue = true;
+  change(scenario.settings);
+}
+
+/** A new name for the same numbers: nothing has to run again. */
+function relabel(unit) {
+  const from = settings.unit;
+  if (baseline) baseline = runInUnit(baseline, current?.unit ?? from);
+  settings.unit = unit;
+  if (current?.unit === from) current = { ...current, unit };
+  if (baseline) baseline = { ...baseline, unit };
+  showSettings();
+  showRun();
+  writeAddress();
+}
+
+let nextRun = null;
+
+function schedule() {
+  stopPlaying();
+  byId('results').classList.add('stale');
+  byId('board').classList.add('stale');
+  if (errors.size > 0) {
+    clearTimeout(nextRun);
+    nextRun = null;
+    runner.cancel();
+    stopBusy();
+    if (current) showVerdict(current.result);
+    return;
+  }
+  writeAddress();
+  nextRun ??= setTimeout(() => {
+    nextRun = null;
+    runner.request(asModel(settings));
+  }, RUN_EVERY_MS);
+}
+
+const writeAddress = afterQuiet(QUIET_MS, () => history.replaceState(null, '', toQuery(settings) + location.hash));
+
+// ---- Controls -------------------------------------------------------------
+
+const limit = (value) => new Intl.NumberFormat('en', { useGrouping: value < 1e6 ? 'auto' : false }).format(value);
+const shortNumber = (value) => String(Number(value.toPrecision(4)));
+
+const everyText = (rate) => {
+  const { value, unit } = rateToEvery(rate, settings.unit);
+  return `${Number(value.toPrecision(3))} ${UNITS[unit].short}`;
+};
+
+/** Shows the settings in every control but `typing`, the one the visitor is typing in. */
+function showSettings(typing = null) {
+  const { unit } = settings;
+  const show = (id, value) => {
+    const failed = [...errors.values()].some(({ input }) => input === id);
+    if (id !== typing && !failed) byId(id).value = value;
+  };
+  show('servers', settings.servers);
+  show('seed', settings.seed);
+  show('unit', unit);
+  for (const name of ['arrival', 'service']) {
+    const rate = settings[`${name}Rate`];
+    show(`${name}Rate`, shortNumber(rate));
+    setText(`${name}Rate-unit`, UNITS[unit].per);
+    if (typing === `${name}Every`) continue; // its unit must not change while it is typed in
+    const every = rateToEvery(rate, unit);
+    show(`${name}Every`, shortNumber(every.value));
+    setText(`${name}Every-unit`, UNITS[every.unit].short);
+    byId(`${name}Every`).dataset.unit = every.unit;
+  }
+  // Out loud, "per hour" alone would not say what is counted.
+  byId('arrivalRate').setAttribute('aria-label', `Customers who arrive ${UNITS[unit].per}`);
+  byId('arrivalEvery').setAttribute('aria-label', `One customer every so many ${UNITS[byId('arrivalEvery').dataset.unit].word}s`);
+  byId('serviceEvery').setAttribute('aria-label', `Time to serve one customer, in ${UNITS[byId('serviceEvery').dataset.unit].word}s`);
+  byId('serviceRate').setAttribute('aria-label', `Customers one server can serve ${UNITS[unit].per}`);
+  showSlider('arrivals-range', RATE_STOPS, settings.arrivalRate, `A customer every ${everyText(settings.arrivalRate)}`);
+  showSlider('service-range', serviceStops(unit), 1 / settings.serviceRate, everyText(settings.serviceRate));
+  for (const radio of document.getElementsByName('customers')) radio.checked = Number(radio.value) === settings.customers;
+
+  for (const field of ['servers', 'arrivals', 'service', 'seed']) {
+    const error = errors.get(field);
+    byId(`${field}-error`).hidden = !error;
+    setText(`${field}-error`, error?.message ?? '');
+    for (const input of byId('controls').querySelectorAll(`[aria-describedby~="${field}-error"]`)) {
+      input.setAttribute('aria-invalid', String(error?.input === input.id));
+    }
+  }
+  showScenario();
+  showLoad();
+  showStaffing();
+}
+
+function showSlider(id, stops, value, text) {
+  const slider = byId(id);
+  slider.max = stops.length - 1;
+  slider.value = nearestStop(stops, value);
+  slider.setAttribute('aria-valuetext', text);
+  fillTrack(slider);
+}
+
+const fillTrack = (slider) => slider.style.setProperty('--filled', `${(100 * slider.value) / slider.max}%`);
+
+function showScenario() {
+  const chosen = errors.size ? undefined : scenarioOf(settings);
   byId('presets').querySelectorAll('button').forEach((button, i) => {
-    const { servers, arrivalRate, serviceRate } = PRESETS[i];
-    const chosen = model?.servers === servers && model.arrivalRate === arrivalRate && model.serviceRate === serviceRate;
-    button.setAttribute('aria-pressed', String(Boolean(chosen)));
+    button.setAttribute('aria-pressed', String(SCENARIOS[i] === chosen));
   });
+  setText('scenario-about', chosen ? `${chosen.about}.` : 'Your own settings.');
 }
 
-function setField(field, value) {
-  byId(field).value = value;
-  const slider = byId(`${field}-range`);
-  if (slider) slider.value = value;
+function showLoad() {
+  const load = trafficIntensity(settings);
+  const steady = hasSteadyState(settings);
+  setText('load', load < 10 ? `${Math.round(load * 100)}%` : 'over 1,000%');
+  byId('load-bar').style.width = `${Math.min(100, load * 100)}%`;
+  byId('load-bar').classList.toggle('over', !steady);
+  setText(
+    'load-about',
+    `Work arriving, as a share of what ${servers(settings.servers)} can do. ` +
+      `Also called traffic intensity, ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}.`,
+  );
+
+  byId('overload').hidden = steady;
+  if (steady) return;
+  const enough = smallestStableServers(settings);
+  const possible = enough <= LIMITS.servers.max;
+  const text = overloadSentence(settings, settings.unit);
+  setText('overload-text', possible ? text : `${text} Even ${LIMITS.servers.max} servers, the most this page has, would not keep up.`);
+  byId('overload-fix').hidden = !possible;
+  byId('overload-fix').dataset.servers = enough;
+  setText('overload-fix', `Use ${servers(enough)}`);
+}
+
+/** Reads a number field and either changes the settings or says what is wrong. */
+function readField(id) {
+  const value = byId(id).valueAsNumber;
+  const within = ({ min, max }, number = value) => number >= min && number <= max;
+  const accept = (field, patch) => {
+    errors.delete(field);
+    change(patch, { ongoing: true, field: id });
+  };
+  if (id === 'servers' || id === 'seed') {
+    const { min, max } = LIMITS[id];
+    const name = id === 'servers' ? 'servers' : 'a seed';
+    if (Number.isSafeInteger(value) && within(LIMITS[id])) accept(id, { [id]: value });
+    else reject(id, `Enter ${name} as a whole number from ${limit(min)} to ${limit(max)}.`, id);
+    return;
+  }
+  const isArrival = id.startsWith('arrival');
+  const field = isArrival ? 'arrivals' : 'service';
+  const { min, max } = LIMITS.rate;
+  if (id.endsWith('Rate')) {
+    if (within(LIMITS.rate)) accept(field, { [id]: value });
+    else reject(field, `Enter a rate from ${min} to ${max} ${UNITS[settings.unit].per}.`, id);
+    return;
+  }
+  const everyUnit = byId(id).dataset.unit;
+  // By ratio, so that rounding does not refuse the limits themselves.
+  const rate = everyToRate(value, everyUnit, settings.unit);
+  if (value > 0 && rate >= min * (1 - 1e-9) && rate <= max * (1 + 1e-9)) {
+    accept(field, { [isArrival ? 'arrivalRate' : 'serviceRate']: Math.max(min, Math.min(max, rate)) });
+  } else {
+    const inShown = (units) => limit(Number(inUnit(units, settings.unit, everyUnit).toPrecision(6)));
+    reject(field, `Enter a time from ${inShown(min)} to ${inShown(max)} ${UNITS[everyUnit].short}.`, id);
+  }
+}
+
+function readSlider({ id, valueAsNumber }) {
+  if (id === 'arrivals-range') {
+    errors.delete('arrivals');
+    change({ arrivalRate: RATE_STOPS[valueAsNumber] }, { ongoing: true });
+  } else {
+    errors.delete('service');
+    // By way of the interval that is shown, so that a link can carry it as a short text.
+    const { value, unit } = rateToEvery(1 / serviceStops(settings.unit)[valueAsNumber], settings.unit);
+    change({ serviceRate: everyToRate(value, unit, settings.unit) }, { ongoing: true });
+  }
+}
+
+function setServers(count) {
+  errors.delete('servers');
+  change({ servers: Math.max(LIMITS.servers.min, Math.min(LIMITS.servers.max, count)) });
 }
 
 function connectControls() {
-  for (const preset of PRESETS) {
+  for (const scenario of SCENARIOS) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = preset.name;
-    button.addEventListener('click', () => {
-      for (const field of ['servers', 'arrivalRate', 'serviceRate']) setField(field, preset[field]);
-      settingsChanged();
-    });
+    const name = document.createElement('strong');
+    name.textContent = scenario.name;
+    const about = document.createElement('span');
+    about.textContent = scenario.about;
+    button.append(name, ' ', about);
+    button.addEventListener('click', () => chooseScenario(scenario));
     byId('presets').append(button);
   }
+  for (const id of ['servers', 'seed']) Object.assign(byId(id), LIMITS[id]);
   for (const button of document.querySelectorAll('[data-step]')) {
-    button.addEventListener('click', () => {
-      const { min, max, valueAsNumber } = byId('servers');
-      const next = (Number.isFinite(valueAsNumber) ? Math.round(valueAsNumber) : 1) + Number(button.dataset.step);
-      setField('servers', Math.max(Number(min), Math.min(Number(max), next)));
-      settingsChanged();
-    });
+    button.addEventListener('click', () => setServers(settings.servers + Number(button.dataset.step)));
   }
   byId('new-seed').addEventListener('click', () => {
-    setField('seed', Math.floor(Math.random() * 1_000_000));
-    settingsChanged();
+    errors.delete('seed');
+    change({ seed: Math.floor(Math.random() * 1_000_000) });
   });
+  byId('overload-fix').addEventListener('click', ({ target }) => {
+    setServers(Number(target.dataset.servers));
+    byId('servers').focus({ preventScroll: true }); // the button is gone now
+  });
+  byId('staffing').addEventListener('click', ({ target }) => {
+    const button = target.closest('button');
+    if (button) setServers(Number(button.dataset.servers));
+  });
+  byId('unit').addEventListener('change', ({ target }) => relabel(target.value));
   byId('controls').addEventListener('input', ({ target }) => {
-    if (target.type === 'range') byId(target.id.replace('-range', '')).value = target.value;
-    else if (byId(`${target.id}-range`) && target.value) byId(`${target.id}-range`).value = target.value;
-    settingsChanged();
+    if (target.type === 'range') readSlider(target);
+    else if (target.type === 'number') readField(target.id);
+    else if (target.name === 'customers') change({ customers: Number(target.value) });
+  });
+  byId('controls').addEventListener('change', ({ target }) => {
+    if (target.type === 'range' || target.type === 'number') changeEnded();
   });
   byId('controls').addEventListener('submit', (event) => event.preventDefault());
 }
 
-let debounce;
+// ---- Sharing --------------------------------------------------------------
 
-function settingsChanged() {
-  const model = readModel();
-  showLoad(model);
-  showPresets(model);
-  stopPlaying();
-  clearTimeout(debounce);
-  runner.cancel();
-  byId('results').classList.add('stale');
-  if (model) debounce = setTimeout(() => runner.request(model), DEBOUNCE_MS);
-  else stopBusy();
+const resetCopy = afterQuiet(CONFIRM_MS, () => setText('copy-link', 'Copy link'));
+
+async function copyLink() {
+  const url = `${location.origin}${location.pathname}${toQuery(settings)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    byId('link-fallback').hidden = true;
+    setText('copy-link', 'Link copied');
+    setText('announce', 'Link copied');
+    resetCopy();
+  } catch {
+    byId('link-fallback').hidden = false;
+    byId('link-text').value = url;
+    byId('link-text').select();
+  }
 }
 
-// ---- Runs -----------------------------------------------------------------
-
-/**
- * Sends models to the worker one at a time. Only the newest request matters: it
- * waits for the run in progress, whose result is then dropped.
- */
-function createRunner({ onStart, onResult, onError }) {
-  let worker = null;
-  let running = null;
-  let waiting = null;
-  let lastId = 0;
-
-  function start(model) {
-    worker ??= startWorker();
-    running = { id: ++lastId, model, wanted: true };
-    onStart(model);
-    worker.postMessage({ id: running.id, model });
-  }
-
-  function finish(report) {
-    const { wanted } = running;
-    running = null;
-    if (waiting) {
-      const model = waiting;
-      waiting = null;
-      start(model);
-    } else if (wanted) {
-      report();
-    }
-  }
-
-  function startWorker() {
-    const started = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-    started.addEventListener('message', ({ data }) => {
-      if (data.id !== running?.id) return;
-      const { model } = running;
-      finish(() => (data.error === undefined ? onResult(data.result, model) : onError(data.error)));
-    });
-    started.addEventListener('error', (event) => {
-      event.preventDefault();
-      started.terminate();
-      worker = null;
-      if (running) finish(() => onError(event.message || 'its files could not be loaded'));
-    });
-    return started;
-  }
-
-  return {
-    request(model) {
-      if (running) {
-        waiting = model;
-        onStart(model);
-      } else {
-        start(model);
-      }
-    },
-    cancel() {
-      waiting = null;
-      if (running) running.wanted = false;
-    },
-  };
-}
+// ---- Progress and failure -------------------------------------------------
 
 let busyTimer;
 
@@ -208,7 +365,8 @@ function showBusy({ customers }) {
   byId('results').setAttribute('aria-busy', 'true');
   busyTimer = setTimeout(() => {
     byId('progress').classList.add('running');
-    setText('speed', `Simulating ${formatCount(customers)} customers.`);
+    setText('checked', `Simulating ${formatCount(customers)} customers`);
+    byId('checked').className = 'checked';
   }, BUSY_AFTER_MS);
 }
 
@@ -220,42 +378,122 @@ function stopBusy() {
 
 function showError(message) {
   stopBusy();
+  current = null;
+  if (!pinned) baseline = null;
   byId('results').hidden = true;
   byId('run-error').hidden = false;
   setText('run-error', `The simulation did not run: ${message.replace(/\.$/, '')}. Change a setting to try again.`);
-  current = null;
-  byId('lane').replaceChildren();
-  setText('moment-caption', 'No run to show.');
-  setText('moment-time', '');
-  byId('moment').disabled = true;
-  byId('play').disabled = true;
+  for (const id of ['mean-wait', 'waited', 'utilisation']) {
+    setText(id, '–');
+    setText(`${id}-change`, '');
+  }
+  setText('compared', '');
+  setText('checked', 'The simulation did not run');
+  byId('checked').className = 'checked fail';
 }
 
 // ---- Results --------------------------------------------------------------
 
 const charts = {
-  histogram: createHistogram(byId('histogram')),
+  waits: createWaitsChart(byId('waits')),
   inSystem: createInSystemChart(byId('in-system')),
   runningMean: createRunningMeanChart(byId('running-mean')),
 };
 
-let current = null; // the run on display: { result, model, theory, moment, scrubbed }
-
 function showResult(result, model) {
   stopBusy();
-  byId('results').classList.remove('stale');
-  const theory = erlangC(model);
-  current = { result, model, theory, moment: indexOfMaximum(result.inSystem), scrubbed: false };
+  anotherQueue = false;
+  current = { result, model, unit: settings.unit, moment: indexOfMaximum(result.inSystem), scrubbed: false };
+  if (nextRun === null) {
+    byId('results').classList.remove('stale');
+    byId('board').classList.remove('stale');
+  }
   byId('run-error').hidden = true;
   byId('results').hidden = false;
   byId('mock-note').hidden = !result.mock;
-  showVerdict(result);
-  showNumbers(result, theory);
-  showCharts();
   byId('moment').max = result.inSystem.length - 1;
   byId('moment').disabled = false;
   byId('play').disabled = false;
+  showRun();
+  announce();
+}
+
+/** Shows the current run, compared with the baseline if that is another one. */
+function showRun() {
+  if (!current) return;
+  const { result, model, unit } = current;
+  const theory = erlangC(model);
+  const before = baseline && runInUnit(baseline, unit);
+  const difference = before && differenceWords(before.model, model, unit);
+  const compared = difference ? before : null;
+  showBoard(result, compared, difference);
+  setText('sentence', resultSentence(result, unit, theory.steady));
+  showComparison(compared, difference);
+  showVerdict(result);
+  showStaffing();
+  showNumbers(result, theory, compared);
+  showCharts(theory, compared);
   showMoment(current.moment);
+}
+
+const duration = (value) => formatDuration(value, current.unit);
+
+function showBoard(result, before, difference) {
+  const cells = [
+    ['mean-wait', 'meanWait', duration],
+    ['waited', 'waitedFraction', formatPercent],
+    ['utilisation', 'utilisation', formatPercent],
+  ];
+  for (const [id, field, format] of cells) {
+    setText(id, format(result[field]));
+    const cell = byId(`${id}-change`);
+    cell.replaceChildren();
+    if (!before) continue;
+    // A difference between two shares is in points, not per cent.
+    const { arrow, size, word } = changeIn(result[field], before.result[field], format);
+    const mark = document.createElement('span');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = arrow;
+    cell.append(mark, `${arrow && ' '}${word && format === formatPercent ? size.replace('%', ' pts') : size}`);
+    if (word) cell.append(hiddenText(` ${word}`));
+  }
+  setText('compared', before ? difference : '');
+}
+
+function hiddenText(text) {
+  const span = document.createElement('span');
+  span.className = 'visually-hidden';
+  span.textContent = text;
+  return span;
+}
+
+function showComparison(before, difference) {
+  let text = 'Change a setting, and the new run is compared with this one.';
+  if (pinned && !before) {
+    text = 'This run is pinned. Every change is now compared with it.';
+  } else if (before) {
+    const { size, word } = changeIn(current.result.meanWait, before.result.meanWait, duration);
+    const source = pinned ? `with ${difference}, the run you pinned` : `with ${difference}, the run before`;
+    text = word ? `That is ${size} ${word} than ${source}.` : `The average wait is the same as ${source}.`;
+  }
+  setText('difference', text);
+  byId('pin').disabled = pinned && !before;
+  byId('clear-baseline').hidden = !pinned && !before;
+}
+
+function connectComparison() {
+  byId('pin').addEventListener('click', () => {
+    baseline = current;
+    pinned = true;
+    showRun();
+    byId('clear-baseline').focus({ preventScroll: true }); // "Pin this run" is off now
+  });
+  byId('clear-baseline').addEventListener('click', () => {
+    baseline = null;
+    pinned = false;
+    showRun();
+    byId('pin').focus({ preventScroll: true });
+  });
 }
 
 function showVerdict({ customers, wakes, ms, oracleMismatches }) {
@@ -268,6 +506,10 @@ function showVerdict({ customers, wakes, ms, oracleMismatches }) {
     : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} waiting times differ from the exact Kiefer-Wolfowitz recursion`;
   verdict.replaceChildren(verdictIcon(passed), text);
   setText('speed', `${formatCount(customers)} customers, ${formatCount(wakes)} wakes, simulated and checked in ${formatMilliseconds(ms)} ms`);
+  const short = document.createElement('span');
+  short.textContent = passed ? `${formatCount(customers)} waits checked` : 'Check failed';
+  byId('checked').className = `checked ${passed ? 'pass' : 'fail'}`;
+  byId('checked').replaceChildren(verdictIcon(passed), short);
 }
 
 function verdictIcon(passed) {
@@ -278,59 +520,107 @@ function verdictIcon(passed) {
   return template.content;
 }
 
-function showNumbers(result, theory) {
-  setText('mean-wait', formatQuantity(result.meanWait));
-  setText('waited', formatPercent(result.waitedFraction));
-  setText('system-time', formatQuantity(result.meanSystemTime));
-  setText('utilisation', formatPercent(result.utilisation));
-  setText('max-wait', formatQuantity(result.maxWait));
-
-  const steady = (format, value) => (theory.steady ? `Theory: ${format(value)}` : '');
-  setText('mean-wait-theory', theory.steady ? steady(formatQuantity, theory.meanWait) : 'No steady state');
-  setText('waited-theory', steady(formatPercent, theory.probabilityOfWaiting));
-  setText('system-time-theory', steady(formatQuantity, theory.meanSystemTime));
-  setText('utilisation-theory', steady(formatPercent, theory.utilisation));
-  setText(
-    'caveat',
-    theory.steady
-      ? 'Times are in time units. “Theory” is the M/M/c steady state (Erlang C): the average over an endless run. A finite run that starts empty differs from it, less so with more customers.'
-      : 'Times are in time units. With ρ at or above 1 there is no steady state to compare with, and more customers make these waits longer.',
-  );
+function tableRow(heading, values) {
+  const row = document.createElement('tr');
+  const head = document.createElement('th');
+  head.scope = 'row';
+  head.append(heading);
+  row.append(head, ...values.map((value) => {
+    const cell = document.createElement('td');
+    cell.textContent = value;
+    return cell;
+  }));
+  return row;
 }
 
-function showCharts() {
-  const { result, theory } = current;
+/** Theory for the settings, as they change; the simulated value follows with its run. */
+function showStaffing() {
+  const { unit } = settings;
+  const body = byId('staffing').tBodies[0];
+  const focused = body.contains(document.activeElement) ? document.activeElement.dataset.servers : null;
+  const rows = staffing(settings, LIMITS.servers.max);
+  const simulated = current && current.unit === unit && current.model.servers === settings.servers ? duration(current.result.meanWait) : '–';
+  setText(
+    'staffing-about',
+    rows.length
+      ? `With a customer every ${everyText(settings.arrivalRate)} and ${everyText(settings.serviceRate)} to serve each one. Choose a row to try it.`
+      : `More than ${LIMITS.servers.max}, the most this page has: see the note under “Load”.`,
+  );
+  byId('staffing').hidden = rows.length === 0;
+  body.replaceChildren(...rows.map((row) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.servers = row.servers;
+    button.textContent = servers(row.servers);
+    button.setAttribute('aria-pressed', String(row.current));
+    const line = tableRow(button, [
+      formatDuration(row.meanWait, unit),
+      formatPercent(row.probabilityOfWaiting),
+      row.current ? simulated : '',
+    ]);
+    line.classList.toggle('current', row.current);
+    return line;
+  }));
+  if (focused) (body.querySelector(`[data-servers="${focused}"]`) ?? body.querySelector('button'))?.focus({ preventScroll: true });
+}
+
+function showNumbers(result, theory, before) {
+  const rows = [
+    ['Average wait', 'meanWait', duration, theory.meanWait],
+    ['Had to wait', 'waitedFraction', formatPercent, theory.probabilityOfWaiting],
+    ['Average time from arrival to leaving', 'meanSystemTime', duration, theory.meanSystemTime],
+    ['Servers busy', 'utilisation', formatPercent, theory.utilisation],
+    ['Longest wait', 'maxWait', duration],
+  ];
+  byId('numbers-table').classList.toggle('alone', !before);
+  byId('numbers').replaceChildren(...rows.map(([name, field, format, expected]) =>
+    tableRow(name, [
+      format(result[field]),
+      expected === undefined ? '–' : format(expected),
+      before ? format(before.result[field]) : '–',
+    ])));
+}
+
+function showCharts(theory, before) {
+  const { result, unit } = current;
   const steadyMeanWait = theory.steady ? theory.meanWait : null;
-  charts.histogram(result);
-  charts.runningMean(result, steadyMeanWait);
-  setText('histogram-summary', histogramSummary(result));
-  setText('in-system-summary', inSystemSummary(result));
-  setText('running-mean-summary', runningMeanSummary(result, steadyMeanWait));
+  // One unit for both charts of waits, so that they can be read together.
+  const shown = durationUnit(result.meanWait, unit);
+  const earlier = before?.result ?? null;
+  charts.waits(result, { unit, shown, baseline: earlier });
+  charts.runningMean(result, { unit, shown, baseline: earlier, steadyMeanWait });
+  setText('waits-summary', waitsSummary(result, unit, shown));
+  setText('in-system-summary', inSystemSummary(result, unit, clockUnit()));
+  setText('running-mean-summary', runningMeanSummary(result, steadyMeanWait, unit));
+  const offScale = earlier && !shareScale(result, earlier);
+  setText('running-mean-baseline', offScale ? `Baseline: ${duration(earlier.meanWait)}, above this scale` : 'Baseline');
+  for (const key of document.querySelectorAll('.earlier-key')) key.hidden = !before;
   for (const details of document.querySelectorAll('.chart details')) fillTable(details);
 }
 
+const clockUnit = () => durationUnit(current.result.endTime, current.unit);
+
 const TABLES = {
-  'in-system-figure': ({ result: { inSystem, endTime }, model: { servers } }) => ({
+  'in-system-figure': ({ result: { inSystem, endTime }, model: { servers }, unit }) => ({
     headings: ['Time', 'Waiting', 'Being served'],
     rows: Array.from(inSystem, (n, i) => [
-      formatQuantity((endTime * i) / (inSystem.length - 1)),
+      formatDuration((endTime * i) / (inSystem.length - 1), unit, clockUnit()),
       formatCount(Math.max(0, n - servers)),
       formatCount(Math.min(n, servers)),
     ]),
   }),
-  'histogram-figure': ({ result: { waitHistogram, histogramMax } }) => ({
-    headings: ['Wait from', 'to', 'Customers'],
-    rows: Array.from(waitHistogram, (n, i) => [
-      formatQuantity((histogramMax * i) / waitHistogram.length),
-      formatQuantity((histogramMax * (i + 1)) / waitHistogram.length),
-      formatCount(n),
+  'waits-figure': ({ result, unit }) => ({
+    headings: ['Time in the line', 'Still waiting'],
+    rows: Array.from(stillWaiting(result), (share, i, all = result.waitHistogram.length) => [
+      formatDuration((result.histogramMax * i) / all, unit, durationUnit(result.meanWait, unit)),
+      formatPercent(share),
     ]),
   }),
-  'running-mean-figure': ({ result: { runningMeanWait, customers } }) => ({
-    headings: ['First customers', 'Mean wait'],
+  'running-mean-figure': ({ result: { runningMeanWait, customers }, unit }) => ({
+    headings: ['First customers', 'Average wait'],
     rows: Array.from(runningMeanWait, (mean, i) => [
       formatCount(Math.ceil((customers * (i + 1)) / runningMeanWait.length)),
-      formatQuantity(mean),
+      formatDuration(mean, unit),
     ]),
   }),
 };
@@ -360,26 +650,35 @@ function fillTable(details) {
   box.replaceChildren(table);
 }
 
+/** Spoken once the runs rest, not for every step of a drag. */
+const announce = afterQuiet(QUIET_MS, () => {
+  if (!current || errors.size) return;
+  setText('announce', `${byId('sentence').textContent} ${baseline ? byId('difference').textContent : ''} ${byId('verdict').textContent}.`);
+});
+
 // ---- The line at one moment -----------------------------------------------
 
 function showMoment(index) {
   if (!current) return;
   current.moment = index;
-  const { result, model: { servers } } = current;
+  const { result, model, unit } = current;
   const inSystem = result.inSystem[index];
-  const serving = Math.min(servers, inSystem);
+  const serving = Math.min(model.servers, inSystem);
   const waiting = inSystem - serving;
-  const time = (result.endTime * index) / (result.inSystem.length - 1);
-  const hidden = drawLane(byId('lane'), { servers, inSystem });
+  const shown = clockUnit();
+  const time = formatDuration((result.endTime * index) / (result.inSystem.length - 1), unit, shown);
+  const hidden = drawLane(byId('lane'), { servers: model.servers, inSystem });
 
   const line = waiting === 0 ? 'Nobody is waiting' : `${formatCount(waiting)} ${waiting === 1 ? 'customer is' : 'customers are'} waiting`;
   const beyond = hidden > 0 ? ` (${formatCount(hidden)} more than fit in the picture)` : '';
-  const caption = `${line}${beyond}; ${serving} of ${servers} ${servers === 1 ? 'server' : 'servers'} busy.`;
+  const busiest = index === indexOfMaximum(result.inSystem) ? 'The busiest moment. ' : '';
+  const caption = `${busiest}${line}${beyond}; ${serving} of ${servers(model.servers)} busy.`;
   setText('moment-caption', caption);
-  setText('moment-time', `Time ${formatQuantity(time)} of ${formatQuantity(result.endTime)}`);
+  setText('moment-time', `${time} of ${formatDuration(result.endTime, unit, shown)}`);
   byId('moment').value = index;
-  byId('moment').setAttribute('aria-valuetext', `Time ${formatQuantity(time)}. ${caption}`);
-  charts.inSystem(result, servers, index);
+  byId('moment').setAttribute('aria-valuetext', `After ${time}. ${caption}`);
+  fillTrack(byId('moment'));
+  charts.inSystem(result, { unit, shown, servers: model.servers, moment: index });
 }
 
 let playing = null;
@@ -425,8 +724,15 @@ function connectMoment() {
 
 const runner = createRunner({ onStart: showBusy, onResult: showResult, onError: showError });
 connectControls();
+connectComparison();
 connectMoment();
+byId('copy-link').addEventListener('click', copyLink);
 for (const details of document.querySelectorAll('.chart details')) {
   details.addEventListener('toggle', () => fillTable(details));
 }
-settingsChanged();
+if (link.problems.length > 0) {
+  byId('link-note').hidden = false;
+  setText('link-note', `This link had settings the page cannot use (${link.problems.join(', ')}). They were replaced; check the settings below.`);
+}
+showSettings();
+runner.request(asModel(settings));
