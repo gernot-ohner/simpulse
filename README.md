@@ -216,7 +216,7 @@ It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.
 python3 -m http.server --directory web/site 8765
 ```
 
-Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 300 ms in Chrome on an Apple M1 Pro (31 December 2026). The page was checked in Chrome only.
+Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 260 ms in Chrome on an Apple M1 Pro (31 December 2026). The page was checked in Chrome only.
 
 The lab is published at <https://simpulse.ohner.dev>, as the static assets of a Cloudflare Worker named `simpulse-lab` (first published 30 December 2026). Nothing republishes it automatically. It was last republished on 31 December 2026, from `main` at commit eaded1b, with the library as of M3 and the faster kernel. To republish after a change, follow Cloudflare's [direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/) steps:
 
@@ -280,7 +280,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 582 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 583 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
 
