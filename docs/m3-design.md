@@ -78,13 +78,13 @@ A held unit is in the process's state, so the compiler makes the arm that handle
 
 ### The end of a process
 
-A SimPy process is an event that happens when its generator returns. A state machine says `sim.end(pid, value)` in its last step instead. The process counts as ended from then on (2.10), and its end is a normal event that the kernel makes after that step, whether or not anybody waits (4.1, 4.3). An ended process is never woken again; a request it left behind is an `UncollectedGrant` when it is granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it. `end` can be called from outside, `m.sim.end(pid, value)`, and then makes the end event at once. SimPy has no such call. A process that has not started yet never starts then, as in SimPy when its generator is closed before that (case `04_process_stopped_before_start`; there the end event is made only when the start event is processed). An interrupt before the start does not prevent the start: it is the younger of two urgent events. A process that never calls `end` is alive for `await_end` and `interrupt`; M2 models need no change.
+A SimPy process is an event that happens when its generator returns. A state machine says `sim.end(pid, value)` in its last step instead. The process counts as ended from then on (2.10), and its end is a normal event that the kernel makes after that step, whether or not anybody waits (4.1, 4.3). An ended process is never woken again; a request it left behind is an `UncollectedGrant` when it is granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it, unless the process type says that nobody can tell (`closes_quietly`, section 7). `end` can be called from outside, `m.sim.end(pid, value)`, and then makes the end event at once. SimPy has no such call. A process that has not started yet never starts then, as in SimPy when its generator is closed before that (case `04_process_stopped_before_start`; there the end event is made only when the start event is processed). An interrupt before the start does not prevent the start: it is the younger of two urgent events. A process that never calls `end` is alive for `await_end` and `interrupt`; M2 models need no change.
 
 ### Conditions
 
 `any_of` and `all_of` take tickets and return a ticket. The members then report to the condition and no longer wake the process. When the condition is decided it makes a normal event of its own, so the process is woken one event later than the member that decided it, and what happens in between counts (5.1, 5.3). On `Met` the process asks `sim.happened(t)` about each member; that is SimPy's `t in result`, and false for a request that is granted but not processed (5.4). Nothing is cancelled (5.8). Members that are over already count at once, and the condition still costs its event (5.6). simpulse cannot tell a wait that has happened from one that was given up, so a request that was cancelled in the queue counts too, where in SimPy it never happens; one without members is met at once (5.7). A ticket given twice is met by one event, as in SimPy (5.5).
 
-Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way keeps its record of 48 bytes, so that `happened` never says it was met. An interrupt detaches the process and leaves the condition alone (5.14). The process may go back to it with `rejoin`, wait for one of its members alone, an inner condition too, use members in a new condition, and do all of this one after the other.
+Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way is never said by `happened` to have been met, even when its record has been used again (section 7). An interrupt detaches the process and leaves the condition alone (5.14). The process may go back to it with `rejoin`, wait for one of its members alone, an inner condition too, use members in a new condition, and do all of this one after the other.
 
 A ticket can be in several conditions, as in `(a & b) | (a & c)` (case `05_condition_shared_operands`). They hear of it in the order in which it joined them, and the process, if it waits for the ticket itself, after them. Most tickets have one listener, so the link is one number; a ticket in more than one condition has a chain of small records behind it (`Fork`), which are used again as soon as the conditions are over. Waiting for a signal is different, because its waiters are told in the order in which they came, whoever they belong to: such a ticket has one place in the line for each condition and one for the process.
 
@@ -116,7 +116,7 @@ A get that nobody hears of, because an interrupt took the process away from it o
 
 One call is about the ticket and not about the condition. `cancel` of a request or a get that has been served returns `false`, and the kernel notes that the process does not want it: the grant wakes the process even if it is away from its condition, so that it can give the unit back, and an item is dropped when nobody hears of it. In SimPy the item could still be had from the get that was cancelled; no sensible program asks for it.
 
-The price is memory. A process that is interrupted again and again and never goes back to its conditions, cancels them or ends keeps a record of each unit, each item and each condition that has one. `sim.cancel(condition)` lets go of them.
+The price is memory. A process that is interrupted again and again and never goes back to its conditions, cancels them or ends keeps a record of each unit and each item that came for it, and of each condition that has one. `sim.cancel(condition)` lets go of them. This is the one kind of record that a long run can still pile up (section 7).
 
 ## 3. What the traces show
 
@@ -162,7 +162,7 @@ Source: `resources/resource.py`. Rules: sections 6 and 7. Cases: `06_priority_*`
 | Function | What it has to do |
 | --- | --- |
 | `Sim.add_priority_resource`, `Sim.add_preemptive_resource` | A `Resource` with a `ranked` entry. `BadCapacity` for 0. |
-| `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. Before that, `forget_lost` and `drop_cancelled` free records that nobody needs (OPEN-18). |
+| `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. |
 | `scan_ranked(index)` | Try the head only (7.12). A free unit goes to it. Without one, if the resource is preemptive and the head wants to preempt, the user with the greatest key loses its unit if that key is strictly greater (7.1, 7.2), the first granted among equals (7.3). Then, in this order: strike the victim off `users`, `preempt_user`, add the winner to `users`, `serve` it (7.6). `in_use` does not change in a preemption. At most one grant for each scan (6.5). |
 | `strike_user(index, serial)` | Take the ask off `users`; `false` if it is not there (7.8). |
 
@@ -225,8 +225,59 @@ Where SimPy loses a *unit of a resource* without a word, simpulse reports it. Th
 
 Items and amounts are different. An amount that was taken for a process which does not hear of it is lost without a word, as in SimPy (8.8). An item waits at its ticket, and is lost without a word in the four cases of section 2: the process has been told of the get or of its condition and does not collect the item in that step; it had cancelled the get, too late; it cancels the condition; or it ends (9.6). Items and amounts are plain numbers and not linear values, and no error and no counter reports the loss.
 
-A request that a process lost to a preemption before it heard of the grant can still be given up with `leave`, however late, and that makes a release event, as leaving the `with` block does in SimPy. simpulse remembers only the latest 8 such requests of a process, and forgets the older ones when the process asks a resource with priorities again. After that `leave` returns `false` and makes no event, and `collect_for` gives nothing. SimPy never forgets a request that the program can still name, but the kernel cannot see whether a process has kept a ticket. A process would have to lose nine requests, keep the tickets of all, and give the first one up at the end.
+A request that a process lost to a preemption before it heard of the grant can still be given up with `leave`, however late, and that makes a release event, as leaving the `with` block does in SimPy. The kernel used to remember only the latest 8 such requests of a process. It now remembers all of them, at one bit or less for each (section 7), so this difference from SimPy is gone (`differential/review_cases/types/late_leave.py`).
+
+Two rules exist so that records can be used again, and neither has a counterpart in SimPy:
+
+- A condition that can no longer be met, because it is over, was given up or has died, does not listen for the process. `rejoin` used to accept such a ticket although nothing could come of it.
+- A wait for a signal that nobody hears of any more cannot be given up while that signal is told: `cancel` returns `false`. It used to return `true`, although nothing was left to give up.
 
 simpulse refuses two amounts that SimPy accepts for a container. A put or get of NaN waits for ever in SimPy. An infinite amount can wait for ever too, or, in a container without a limit, be served: after `put(inf)` and `get(inf)` the level is NaN, every comparison with it is false, and the container serves nobody again, without a word. Both are the model error `BadAmount`. An infinite *level*, from the start or by adding up, is allowed. It behaves as in SimPy: every draw is served, and no fill, because the room is `inf - inf`.
 
 Beyond SimPy: cancelling a hold, and waiting for several things without a condition.
+
+## 7. Records that are used again
+
+A run may be long, so the memory it takes must depend on what is alive and not on what there has been. SimPy leaves that to reference counting. Here a model holds numbers, and the kernel cannot see which of them it has forgotten. So a record is used again as soon as the *kernel* has no use for it, and what a model could still ask about it is kept in a much smaller form.
+
+**When.** A record that is over in the ordinary way goes to the free list of its table at once. The others are found by a search, `sweep_asks`, `sweep_waits`, `sweep_signals` or `sweep_lives`. It runs only when a table is full and would have to grow, and next when there are about twice as many records as it left. So a search costs a fixed amount for each record made, the tables are never much longer than about twice the most that was needed at once, and a model whose tables do not grow never pays for it.
+
+**What a search takes:**
+
+| Record | It is of no use when | What stays |
+| --- | --- | --- |
+| Hold | it has happened or was cancelled. Cancelled ones leave the heap when they outnumber the others | nothing |
+| Ask (request, put, get, fill, draw) | it was cancelled, though it is still in a queue, or a preemption has taken its unit | for a lost request, whether `leave` still has an effect: one bit |
+| Wait for a signal or for an end | neither its process nor a living condition can hear of it | that it was not over: one bit |
+| Condition | it has no members left and so can never be met | that it was not over, and whether its process waits for it: two bits |
+| Signal | it is over, with all the others in its page | its value |
+| Process and its end | it has ended, its end has been told, and nothing is kept for it, with all the others in its page | its value, and its state for `close` |
+
+**What a search leaves alone.** An event made by `post` names its record by index alone. The states that such an event stands for (`Granted`, `Struck`, `Fired`, `Due`, an end that is not over) are not among those that a search takes. The signal or the end that is being told is named in `Sim.telling`, and its page stays. An ask in the queue of a resource leaves the queue before its record is used again.
+
+**Tickets.** Every wait has a serial number, and no two have the same. A ticket carries it, so a ticket whose number is not in the record that it names is of a wait that is gone. What it can do then:
+
+| Ticket or number whose record has a new owner | Answer |
+| --- | --- |
+| a hold, an ask or a condition that is over | as before: `happened` is `true`, `cancel`, `leave` and `rejoin` are `false`, `collect_for` and `collect_item` have nothing |
+| a request lost to a preemption | `leave` returns `true` once and makes the release event; `collect_for` has the useless unit once |
+| a wait that was not over | `happened` is `false`. `rejoin`, or a new condition with the ticket, makes a new record for it, at the end of the line as always; `Gone.moved` then says where that is. `cancel` works once |
+| a ticket of another process | the model error `NotYourTicket`: the owner is in the ticket |
+| a ticket with a place that no table has | the model error `UnknownTicket` |
+| a signal | `signal_value` has its value, `fire` is `FiredTwice`, a wait for it goes on at once |
+| a process | `has_ended`, `end_value` and `await_end` as before; to interrupt it or to make it wait is `EndedProcess` |
+
+The bits are in `marks.blood`, by serial number. A stretch of 4,096 numbers in which all that matter have the same bit takes 4 bytes.
+
+**Numbers.** Signals and processes have numbers that a model sees, in traces and reports too, so these are never given out twice. Their records are kept in pages of 256 (`pages.blood`), and when all of a page is over, its place goes to the next page. `Pages.starts` says where the records of a number are. Until the first page goes it is empty and the number is the place, so a model that never gets there pays for one comparison. After that every access to the record of a signal or a process takes one more look. One signal or process that lives on keeps its page of 256.
+
+**What still grows,** in bytes, for a run without end:
+
+- 8 for each page of 256 signals or processes, and 8 for the value of each if they are not all equal in the page.
+- At most two bits for each condition and one for each other wait, where some of those with neighbouring numbers were over and some were not.
+- The last state of each process that has ended, because `Model.finish` hands it to `Process.close`, in the order of the pids. A process type whose `close` does nothing but consume the state can say so with `fn closes_quietly() -> bool { true }`. The kernel then closes these states during the run, at a time that is not specified, and they do not pile up. The default is `false`.
+- What came for a process while it was away from a condition and that it never fetches (section 2), all the more if it is interrupted for ever.
+- A process that stops without `sim.end`. For the kernel it is alive.
+- The trace and the observations, if the model has them.
+
+**How it is tested.** `reuse_tests.blood` has a test for each row above and for each way in which a record could be taken too early; `differential/growth_tests.blood` measures the loops. `rough_tests.blood` runs random scripts with a search before every action and without any, and the logs must be equal. `differential/churn.sh` compares long models that have few things alive with SimPy, with pages of 256 and of 2.
