@@ -177,8 +177,6 @@ pub fn Sim.in_use(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].in_us
 /// The number of processes waiting for a unit of `r`.
 pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].queue.len() }
 
-// Grants units of resource `index` to the processes at the head of its queue, for as long
-// as it has both.
 // Grants a free unit of resource `index` to the first in line, if there is both. One
 // request or one release grants at most one unit, as in SimPy.
 priv fn grant_next(mut sim: Sim, index: u64) {
