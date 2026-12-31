@@ -151,7 +151,7 @@ Source: `resources/container.py`, `resources/base.py` 204-280. Rules: section 8.
 | Function | What it has to do |
 | --- | --- |
 | `Sim.add_container(capacity, level)` | `BadContainer` unless `capacity > 0` and `0 <= level <= capacity` (8.11). |
-| `Sim.fill(c, amount, pid)`, `Sim.draw(c, amount, pid)` | `may_wait`; `BadAmount` unless `amount > 0`, which also refuses NaN; `new_ask(.Fill)` or `(.Draw)`; append to the own queue and scan that queue only (8.2, 8.6). |
+| `Sim.fill(c, amount, pid)`, `Sim.draw(c, amount, pid)` | `may_wait`; `BadAmount` unless `amount > 0` and finite, which also refuses NaN (SimPy accepts NaN and infinity, see section 6); `new_ask(.Fill)` or `(.Draw)`; append to the own queue and scan that queue only (8.2, 8.6). |
 | a scan, one for each queue | From the head, serve while it can be served: a fill if `capacity - level >= amount`, in that form (8.9), a draw if `level >= amount`. Change the level by one addition or subtraction for each (8.1, 8.5). Stop at the first that cannot be served (8.4). |
 | `after_container_ask(ask)` | Scan the other queue: draws after a fill, fills after a draw (8.2). |
 
@@ -187,5 +187,7 @@ Where SimPy loses something without a word, simpulse reports it. These behaviour
 - 1.7, releasing a request that is still queued: impossible, since there is no `Unit` to release before the grant.
 - 1.9, a grant that arrives while patience runs out: `leave` gives the unit back, and after a `cancel` that came too late the `Granted` wake brings it.
 - 2.4, the request of an interrupted process: the grant wakes the process, and `UncollectedGrant` ends the run if it ignores the unit. The same holds for a request that lost an `any_of`.
+
+simpulse refuses two amounts that SimPy accepts for a container. A put or get of NaN waits for ever in SimPy. An infinite amount can wait for ever too, or, in a container without a limit, be served: after `put(inf)` and `get(inf)` the level is NaN, every comparison with it is false, and the container serves nobody again, without a word. Both are the model error `BadAmount`. An infinite *level*, from the start or by adding up, is allowed. It behaves as in SimPy: every draw is served, and no fill, because the room is `inf - inf`.
 
 Beyond SimPy: cancelling a hold, and waiting for several things without a condition.

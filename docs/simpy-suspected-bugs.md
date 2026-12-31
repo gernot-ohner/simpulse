@@ -2,7 +2,7 @@
 
 While recording SimPy's behaviour for the parity work ([simpy-semantics.md](simpy-semantics.md)), some of it looked accidental: a side effect of the implementation that no model author would ask for. This note lists those places and what SimPy's own tracker says about each.
 
-**Status (30 December 2026).** Every entry is reproduced: its cases in [differential/simpy_cases/](../differential/simpy_cases/) give their recorded logs on SimPy 4.1.2 with Python 3.11. Every entry was then compared with SimPy's issue tracker (all publicly listed issues and merge requests at gitlab.com/team-simpy/simpy, with comments), its 4.1.2 documentation, changelog and tests, its mailing list and Stack Overflow. Nothing has been reported upstream from here. 4.1.2 is the newest release, and the tracker's main branch has no later fix.
+**Status (30 December 2026).** Every entry is reproduced: its cases in [differential/simpy_cases/](../differential/simpy_cases/) give their recorded logs on SimPy 4.1.2 with Python 3.11. Every entry except 19, which was added later, was then compared with SimPy's issue tracker (all publicly listed issues and merge requests at gitlab.com/team-simpy/simpy, with comments), its 4.1.2 documentation, changelog and tests, its mailing list and Stack Overflow. Nothing has been reported upstream from here. 4.1.2 is the newest release, and the tracker's main branch has no later fix.
 
 | Upstream | Entries |
 | --- | --- |
@@ -43,6 +43,7 @@ These follow from the design, and each can be argued to be the caller's mistake.
 | 13 | 8.10 | `Container`: a put larger than the capacity is accepted and blocks the put queue for ever. | `08_container_put_larger_than_capacity` | Not found. |
 | 14 | 1.4 | A second `cancel()` of a pending request raises Python's `ValueError` from `list.remove`. | `01_leave_cancel_twice` | Not found. |
 | 15 | 9.10 | `FilterStore`: the chosen item is removed by equality, so the first item *equal* to it goes, which need not be the one the filter chose. | `09_filterstore_removes_by_equality` | Not found. |
+| 19 | 8.11 | `Container`: infinite and NaN amounts are accepted. After `put(inf)` and `get(inf)` in a container without a limit the level is NaN, and no later put or get is served. A NaN amount never is, and blocks its queue. simpulse refuses both (`BadAmount`). | `08_container_infinite_amount` | Not searched for. |
 
 ## Documentation that disagrees with the code, or with itself
 
