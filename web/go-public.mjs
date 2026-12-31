@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Switches the page to the state for a public repository: the "Install" section, the
-// "Install" and "Source" links, and a status that no longer says there is nothing to install.
+// "Install" and "Source" links, and a status that says the release is out.
 //
 //   node web/go-public.mjs [DIRECTORY]          puts the parts of web/when-public into the page
 //   node web/go-public.mjs --check [DIRECTORY]  prints "private" or "public"
