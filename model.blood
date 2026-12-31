@@ -11,6 +11,11 @@ pub trait Process {
     /// Consumes a process when the model is finished, whether or not the process had
     /// finished its work.
     fn close(move p: Self, pid: u64, mut sim: Sim);
+    /// Whether nobody can tell when `close` is called for a process that has ended with
+    /// `sim.end`, because it does nothing then but consume the process. If so, the kernel does not
+    /// keep the states of such processes until the model is finished: it closes them during the
+    /// run, at a time that is not specified, and a model can create processes for ever.
+    fn closes_quietly() -> bool { false }
 }
 
 /// What a finished model leaves behind.
@@ -35,25 +40,40 @@ pub struct Report {
 /// A simulation: its state and its processes. It ends with `Model.finish`.
 pub linear struct Model<P> {
     pub sim: Sim,
+    // The states of the processes, in the same places as their records in `Sim.lives` or in `Far.lives`.
+    // One that is being stepped is not there.
     priv procs: Vec<Option<P>>,
+    // How many processes have been given a place.
+    priv placed: u64,
+    // The states of the processes whose records have gone. They are closed at the end.
+    priv attic: Vec<Attic<P>>,
     // The list that every step gets for the processes it creates. It is empty between steps;
-    // one list for all saves an allocation for each step that creates a process.
+    // one list for all saves an allocation for each step that creates a process. Between runs, those that
+    // `Model.spawn` found no place for.
     priv born: Vec<P>,
 }
 
 pub fn Model.new<P: ?Discard>() -> Model<P> {
-    Model { sim: new_sim(), procs: Vec.new_linear(), born: Vec.new_linear() }
+    Model { sim: new_sim(), procs: Vec.new_linear(), placed: 0, attic: Vec.new_linear(), born: Vec.new_linear() }
 }
 
 /// Adds a process, which starts at the current time. Returns its pid.
 pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
-    m.procs.push_linear(.Some(p))
-    admit(mut m.sim)
+    let pid = admit(mut m.sim)
+    // Almost always its place is the end of the list. Otherwise `adopt` finds it later.
+    if m.born.is_empty_linear() && m.sim.far.is_empty() {
+        m.procs.push_linear(.Some(p))
+        m.placed += 1
+    } else {
+        m.born.push_linear(move p)
+    }
+    pid
 }
 
 /// Executes wakes until none is pending, a stop is reached, or the model makes an error.
 /// Returns how many it executed.
 pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
+    if !m.born.is_empty_linear() { m.adopt() }
     // `sim.wait` may have been called for a signal that is over, outside a step.
     let early = m.wake_ready(Event { time: m.sim.cal.now, priority: .Normal, seq: 0, target: 0, tag: 0 })
     loop (n: u64 = early) {
@@ -93,7 +113,7 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
         }
         // The process may have been interrupted or have ended since it asked.
         if link != link_to(m.sim, e.target) { return 0 }
-        let ticket = Ticket { kind: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
+        let ticket = Ticket { what: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
         return m.wake(e, e.target, .Held { ticket })
     }
     if kind == KIND_FREED {
@@ -103,19 +123,23 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
     if kind == KIND_GRANTED { return m.execute_grant(e, index) }
     if kind == KIND_START {
         // It can have been ended from outside in the meantime.
-        if m.sim.lives[e.target].ended { return 0 }
+        if is_ended(m.sim, e.target) { return 0 }
         return m.wake(e, e.target, .Start)
     }
-    if kind == KIND_INTERRUPTED {
-        // Every interrupt has an entry, so there is one here.
-        let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
-        if m.sim.lives[e.target].ended { return 0 }
-        detach(mut m.sim, e.target)
-        return m.wake(e, e.target, wake_of(blow))
-    }
+    if kind == KIND_INTERRUPTED { return m.execute_blow(e) }
     if kind == KIND_SIGNALLED { return m.execute_signal(e, 2 * index) }
     if kind == KIND_ENDED { return m.execute_signal(e, 2 * e.target + 1) }
     m.execute_met(e, index)
+}
+
+// An interrupt or a preemption arrives. Out of line for the same reason as `execute_result`.
+@inline(never)
+priv fn Model.execute_blow<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) -> u64 {
+    // Every interrupt has an entry, so there is one here.
+    let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
+    if is_ended(m.sim, e.target) { return 0 }
+    detach(mut m.sim, e.target)
+    m.wake(e, e.target, wake_of(blow))
 }
 
 // The ask in slot `index` has got what it wanted.
@@ -129,11 +153,13 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
         return 0
     }
     if ask.state == AskState.Struck { return m.execute_struck(e, index, ask) }
-    park(mut m.sim, index)
-    if m.sim.lives[ask.pid].ended {
-        reject_uncollected(mut m.sim, index)
+    if is_ended(m.sim, ask.pid) {
+        // Nobody will collect it. The record of the process can have gone.
+        free_ask(mut m.sim, index)
+        reject(mut m.sim, ask)
         return 0
     }
+    park(mut m.sim, index)
     if in_group && ear_of(m.sim, ask.link) != link_to(m.sim, ask.pid) {
         if leads_to(m.sim, ask.link, .Awaited) { return 0 }
         if waits_for_return(m.sim, ask) {
@@ -142,7 +168,7 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
         }
     }
     m.sim.delivered = index
-    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    let ticket = ask_ticket(ask, index)
     m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
 }
 
@@ -153,7 +179,7 @@ priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<
     let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
     spend(mut m.sim, index)
     if !heard { return 0 }
-    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    let ticket = ask_ticket(ask, index)
     m.sim.delivered = index
     let n = m.step(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
     // Nothing is lost if the process did not collect it.
@@ -173,10 +199,10 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
     } else {
         after_store_ask(mut m.sim, ask)
     }
-    let result = result_of(m.sim, ask, Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index })
+    let result = result_of(m.sim, ask, ask_ticket(ask, index))
     if ask.link % 2 == 1 { tell_conditions(mut m.sim, ask.link) }
     let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
-    if ask.kind == AskKind.Get && !heard && !m.sim.lives[ask.pid].ended {
+    if ask.kind == AskKind.Get && !heard && !is_ended(m.sim, ask.pid) {
         if leads_to(m.sim, ask.link, .Collecting) {
             park(mut m.sim, index)
             if !leads_to(m.sim, ask.link, .Awaited) { keep(mut m.sim, index) }
@@ -198,20 +224,22 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
 
 // The signal that `line` names has been fired: tells everybody in its line.
 priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, line: u64) -> u64 {
-    let s = signal_at(m.sim, line)
+    // Its record does not go before everybody has been told.
+    m.sim.telling = line
+    let at = place_of_line(m.sim, line)
+    let s = signal_in(m.sim, line, at)
     s.state = .Over
-    put_signal(mut m.sim, line, s)
-    loop (n: u64 = 0) {
+    put_signal(mut m.sim, line, at, s)
+    let woken = loop (n: u64 = 0) {
         if m.sim.error.is_some() { break n }
         // Nobody joins the line any more, and a listener can leave it before its turn.
-        let s = signal_at(m.sim, line)
-        let slot = s.first
+        let slot = first_in(m.sim, line, at)
         if slot == NOTHING { break n }
         let l = m.sim.listeners[slot]
         let news = news_for(l, s.value)
-        s.first = l.next
-        if l.next == NOTHING { s.last = NOTHING } else { m.sim.listeners[l.next].prev = NOTHING }
-        put_signal(mut m.sim, line, s)
+        // The end of the line stays as it is, because that matters only to those who join.
+        put_first(mut m.sim, line, at, l.next)
+        if l.next != NOTHING { m.sim.listeners[l.next].prev = NOTHING }
         free_listener(mut m.sim, slot)
         if l.link % 2 == 1 {
             tell_conditions(mut m.sim, l.link)
@@ -221,6 +249,8 @@ priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<
         if l.link != link_to(m.sim, l.owner) { continue(n) }
         continue(n + m.wake(e, l.owner, news))
     }
+    m.sim.telling = NOTHING
+    woken
 }
 
 // The condition in slot `index` is met.
@@ -234,7 +264,7 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
     if told { stop_listening(mut m.sim, index) }
     settle(mut m.sim, index)
     if !told { return 0 }
-    m.wake(e, g.owner, .Met { ticket: Ticket { kind: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
+    m.wake(e, g.owner, .Met { ticket: Ticket { what: ON_GROUP, owner: g.owner, serial: g.serial, slot: g.home.to_u64() } })
 }
 
 // Wakes process `pid`, and then again for each signal it waits for that is over already.
@@ -260,49 +290,53 @@ priv fn Model.wake_ready<P: Process + std.Storable + ?Discard>(mut m: Model<P>, 
 // Records a wake of process `pid`, executes one step and checks what the step left behind.
 // Returns 1, or 0 if there is no such process.
 priv fn Model.step<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, pid: u64, wake: Wake) -> u64 {
+    let at = if m.sim.far.is_empty() { pid } else { far_place(m, pid) }
     // A process spawned through `m.sim` outside a step never reached the model.
-    if pid >= m.procs.len() {
+    if at >= m.procs.len_linear() {
         fault(mut m.sim, .UnknownProcess { pid })
         return 0
     }
     m.sim.executed += 1
     if m.sim.trace.on { record_wake(mut m.sim, e, pid, wake) }
-    let .Some(p) = std.Option.take(mut m.procs[pid]) else { return 1 }
+    let .Some(p) = std.Option.take(mut m.procs[at]) else { return 1 }
     m.sim.running = pid
     let next = Process.step<P>(move p, wake, pid, mut m.sim, mut m.born)
     m.sim.running = NOBODY
     if m.sim.ending { announce_end(mut m.sim, pid) }
-    if std.mem.replace(mut m.procs[pid], .Some(next)) is .Some(stale) {
+    if std.mem.replace(mut m.procs[at], .Some(next)) is .Some(stale) {
         Process.close<P>(move stale, pid, mut m.sim)
     }
     if !m.born.is_empty_linear() { m.adopt() }
     // Pids are counted by `Sim.spawn`; a child put into `born` any other way has none.
-    if m.procs.len() != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
-    if m.sim.lives[pid].parked != NOTHING { check_parked(mut m.sim, pid) }
+    if m.placed != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
+    if parked_of(m.sim, pid) != NOTHING { check_parked(mut m.sim, pid) }
     1
 }
 
 // Moves the processes that a step has created to the others, in the order in which it created
-// them. One is taken out so that the list keeps its room; more leave with the list. Out of
-// line, because few steps create anything.
-@inline(never)
+// them. One is taken out so that the list keeps its room; more leave with the list.
+// Inline, because a call costs a spawn 5 % more instructions, and other events nothing less.
+@inline(always)
 priv fn Model.adopt<P: Process + std.Storable + ?Discard>(mut m: Model<P>) {
     if m.born.len_linear() == 1 {
         let child = m.born.pop_linear() catch { NotFound { .. } => { return } }
-        m.procs.push_linear(.Some(child))
+        if m.sim.far.is_empty() {
+            m.procs.push_linear(.Some(child))
+            m.placed += 1
+        } else {
+            give_place(mut m, move child)
+        }
         return
     }
     let all = std.mem.replace(mut m.born, Vec.new_linear())
-    for child in move all {
-        m.procs.push_linear(.Some(child))
-    }
+    for child in move all { give_place(mut m, move child) }
 }
 
 // Looks through what has come for process `pid` and has not been collected: see `Fate`. A unit
 // that is lost is a model error and goes back. SimPy loses it without a word. A lost item
 // is dropped.
 priv fn check_parked(mut sim: Sim, pid: u64) {
-    let slot = sim.lives[pid].parked
+    let slot = parked_of(sim, pid)
     while slot != NOTHING {
         let ask = sim.asks[slot]
         match fate_of(sim, ask) {
@@ -318,6 +352,10 @@ priv fn check_parked(mut sim: Sim, pid: u64) {
 priv fn reject_uncollected(mut sim: Sim, slot: u64) {
     let ask = sim.asks[slot]
     unpark(mut sim, slot)
+    reject(mut sim, ask)
+}
+
+priv fn reject(mut sim: Sim, ask: Ask) {
     give_back(mut sim, ask.object, ask.serial)
     fault(mut sim, .UncollectedGrant { pid: ask.pid, resource: ask.object })
 }
@@ -376,44 +414,54 @@ priv fn record_wake(mut sim: Sim, e: Event<f64>, pid: u64, wake: Wake) {
     sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail })
 }
 
-// For each process, whether it still waits for something. Takes everything off the event list
-// to find out, so it is for `finish` only.
+// For each place in the list of records, whether the process there still waits for something. Takes
+// everything off the event list to find out, so it is for `finish` only.
 priv fn drain(mut sim: Sim) -> Vec<bool> {
-    let waiting: Vec<bool> = Vec.filled(sim.spawned, false)
+    let len = if sim.far.is_empty() { sim.lives.len() } else { sim.far[0].lives.len() }
+    let waiting: Vec<bool> = Vec.filled(len, false)
     for ask in sim.asks {
         let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
         let heard = ear_of(sim, ask.link) == link_to(sim, ask.pid)
         // The grant of a unit wakes the process unless a condition keeps the unit for it.
         let loud = ask.kind == AskKind.Unit && !leads_to(sim, ask.link, .Awaited) && !waits_for_return(sim, ask)
-        if (pending && (loud || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
+        if (pending && (loud || heard)) || (ask.state == AskState.Struck && heard) { note_waiting(sim, mut waiting, ask.pid) }
     }
     for l in sim.listeners {
-        if l.state == ListenState.Waiting && l.link == link_to(sim, l.owner) { waiting[l.owner] = true }
+        if l.state == ListenState.Waiting && l.link == link_to(sim, l.owner) { note_waiting(sim, mut waiting, l.owner) }
     }
     for g in sim.groups {
         let undecided = g.state == GroupState.Open || g.state == GroupState.Fired
-        if undecided && ear_of(sim, g.link) == link_to(sim, g.owner) { waiting[g.owner] = true }
+        if undecided && ear_of(sim, g.link) == link_to(sim, g.owner) { note_waiting(sim, mut waiting, g.owner) }
     }
     loop {
         let .Some(e) = next_entry(mut sim.cal) else { break }
         let kind = e.event.tag % KINDS
         if e.stop { continue }
         let pid = e.event.target
-        if kind == KIND_START || kind == KIND_INTERRUPTED { waiting[pid] = true }
-        if kind == KIND_HELD && ear_of(sim, sim.hold_links[e.slot]) == link_to(sim, pid) { waiting[pid] = true }
+        if kind == KIND_START || kind == KIND_INTERRUPTED { note_waiting(sim, mut waiting, pid) }
+        if kind == KIND_HELD && ear_of(sim, sim.hold_links[e.slot]) == link_to(sim, pid) { note_waiting(sim, mut waiting, pid) }
     }
     // An ended process is never woken again, whatever it left behind.
-    for i in 0..sim.lives.len() {
-        if sim.lives[i].ended { waiting[i] = false }
+    for i in 0..waiting.len() {
+        let life = if sim.far.is_empty() { sim.lives[i] } else { sim.far[0].lives[i] }
+        if life.hopeless > 0 { waiting[i] = true }
+        if life.ended { waiting[i] = false }
     }
     waiting
 }
 
+// A process whose record has gone has ended.
+priv fn note_waiting(sim: Sim, mut waiting: Vec<bool>, pid: u64) {
+    let at = place_of_life(sim, pid)
+    if at != NOTHING { waiting[at] = true }
+}
+
 // A process that waits for nothing cannot come back for the units that its conditions have kept.
 priv fn check_left(mut sim: Sim, waiting: Vec<bool>) {
-    for pid in 0..sim.lives.len() {
-        if waiting[pid] { continue }
-        let slot = sim.lives[pid].kept
+    for pid in 0..sim.spawned {
+        let at = place_of_life(sim, pid)
+        if at == NOTHING || waiting[at] { continue }
+        let slot = life_of(sim, pid).kept
         while slot != NOTHING {
             let next = sim.asks[slot].next
             if sim.asks[slot].kind == AskKind.Unit { reject_uncollected(mut sim, slot) }
@@ -425,8 +473,10 @@ priv fn check_left(mut sim: Sim, waiting: Vec<bool>) {
 /// Ends the simulation: closes every process and reports. Fails with the model's first
 /// error, if it made one.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
-    let Model { sim, procs, born } = move m
-    // There are none: every step moves what it creates to `procs`.
+    if !m.born.is_empty_linear() { m.adopt() }
+    vacate(mut m)
+    let Model { sim, procs, placed, attic, born } = move m
+    // There are none: `adopt` has moved them to `procs`.
     for p in move born { Process.close<P>(move p, 0, mut sim) }
     // Closing the processes and draining the event list must not move the time reported.
     let now = sim.cal.now
@@ -438,15 +488,8 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
     check_left(mut sim, waiting)
     sim.cal.now = now
     sim.closing = true
-    let pid: u64 = 0
-    for slot in move procs {
-        match move slot {
-            .Some(p) => Process.close<P>(move p, pid, mut sim),
-            .None => {}
-        }
-        pid += 1
-    }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed } = move sim
+    close_all(move procs, move attic, mut sim)
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, signal_count, signal_pages, telling, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, room, far, gone } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

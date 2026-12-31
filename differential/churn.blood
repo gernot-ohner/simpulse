@@ -1,0 +1,303 @@
+namespace differential
+
+// Models that run for long with few things alive, so that the kernel uses its records again and again.
+// The random models of model.blood are over before that. churn.py makes the same models in SimPy.
+//
+// A source creates in every round a signal and one or two processes, which live for a few rounds. Each
+// does up to five things: it waits for signals, for the end of others, for units, items and amounts,
+// all with little patience, fires signals and interrupts others. It takes one signal or process
+// in four from all that there ever were, so that numbers are used whose records have gone. After an
+// interrupt it goes back to its wait at once, or later, or keeps the ticket for later, or gives up.
+
+// Kinds of things that a churner waits for.
+priv const BY_TIME: u64 = 0
+priv const BY_SIGNAL: u64 = 1
+priv const BY_END: u64 = 2
+priv const BY_UNIT: u64 = 3
+priv const BY_AMOUNT: u64 = 4
+priv const BY_PUT: u64 = 5
+priv const BY_GET: u64 = 6
+priv const BY_ALL: u64 = 7
+
+@derive(Copy)
+priv struct Leaf { kind: u64, what: u64, t: simpulse.Ticket }
+
+// What a churner waits for: the last leaf, which the others are parts of.
+priv struct Churner {
+    g: Gen,
+    left: u64,
+    // 0 before it has started, 1 while it waits, 2 while it is away from its wait.
+    mode: u64,
+    // The last round in which something is created.
+    rounds: u64,
+    leaves: Vec<Leaf>,
+    stash: Vec<Leaf>,
+}
+
+priv linear enum Churn {
+    Source { round: u64, rounds: u64, seed: u64 },
+    Lives { c: Churner, units: Vec<simpulse.Unit> },
+}
+
+// How many rounds were over before this moment, and so how many signals there were for sure, but for
+// number 0, and how many processes, but for the source.
+priv fn rounds_over(rounds: u64, sim: simpulse.Sim) -> u64 { std.num.min(sim.now().to_u64(), rounds) }
+
+// One of the numbers 0 to n - 1: one time in four any of them, else one of the last six.
+priv fn some_number(mut g: Gen, n: u64) -> u64 {
+    if draw(mut g, 4) == 0 { return draw(mut g, n) }
+    n - 1 - draw(mut g, std.num.min(n, 6))
+}
+
+priv fn some_signal(mut g: Gen, rounds: u64, sim: simpulse.Sim) -> u64 { some_number(mut g, rounds_over(rounds, sim) + 1) }
+
+// Another process, or 0.
+priv fn somebody(mut g: Gen, rounds: u64, pid: u64, sim: simpulse.Sim) -> u64 {
+    let k = rounds_over(rounds, sim)
+    let p = some_number(mut g, 1 + k + k / 3)
+    if p == pid { 0 } else { p }
+}
+
+priv fn note_churn(pid: u64, code: u64, value: u64, mut sim: simpulse.Sim) { sim.observe(10 * pid + code, value.to_f64()) }
+
+// A one, and a digit for each leaf: whether it has happened.
+priv fn leaf_bits(leaves: Vec<Leaf>, sim: simpulse.Sim) -> u64 {
+    let b: u64 = 1
+    for l in leaves { b = 2 * b + (if sim.happened(l.t) { 1 } else { 0 }) }
+    b
+}
+
+priv fn has_ask(leaves: Vec<Leaf>) -> bool {
+    for l in leaves { if l.kind >= BY_UNIT && l.kind <= BY_GET { return true } }
+    false
+}
+
+// Collects what has come if the process has been told of it, and gives up the rest.
+priv fn close_up(mut c: Churner, told: bool, pid: u64, mut units: Vec<simpulse.Unit>, mut sim: simpulse.Sim) {
+    for l in c.leaves {
+        let come = sim.happened(l.t)
+        if l.kind == BY_UNIT {
+            if told && come {
+                if sim.collect_for(l.t) is .Some(unit) { units.push_linear(move unit) } else { note_churn(pid, 9, 1, mut sim) }
+                note_churn(pid, 2, l.what, mut sim)
+            } else if !sim.leave(l.t) {
+                note_churn(pid, 9, 2, mut sim)
+            }
+        } else if l.kind == BY_GET && told && come {
+            if sim.collect_item(l.t) is .Some(item) { note_churn(pid, 3, item.handle, mut sim) } else { note_churn(pid, 9, 3, mut sim) }
+        } else if l.kind >= BY_AMOUNT && l.kind <= BY_GET {
+            sim.cancel(l.t)
+        } else if !come && draw(mut c.g, 2) == 0 {
+            sim.cancel(l.t)
+        }
+    }
+    c.leaves = []
+}
+
+// Goes back to the wait. Returns false if it is over.
+priv fn go_back(mut c: Churner, mut sim: simpulse.Sim) -> bool {
+    c.mode = 1
+    sim.rejoin(c.leaves[c.leaves.len() - 1].t)
+}
+
+// Makes the leaves and a hold the parts of a condition that is met with the first of them.
+priv fn or_after(mut c: Churner, d: u64, pid: u64, mut sim: simpulse.Sim) {
+    let limit = sim.hold(pid, d.to_f64())
+    let last = c.leaves[c.leaves.len() - 1].t
+    c.leaves.push(Leaf { kind: BY_TIME, what: 0, t: limit })
+    c.leaves.push(Leaf { kind: BY_ALL, what: 0, t: sim.any_of(pid, [last, limit]) })
+}
+
+// Reacts to a wake. Returns whether the process goes on.
+priv fn live(mut c: Churner, wake: simpulse.Wake, pid: u64, mut units: Vec<simpulse.Unit>, mut sim: simpulse.Sim) -> bool {
+    if c.mode > 0 {
+        let cause: u64 = 9
+        let lost: u64 = 0
+        match wake {
+            .Interrupted { cause: x, .. } => { cause = x.to_u64() }
+            .Preempted { by, .. } => {
+                cause = by % 4
+                lost = 1
+            }
+            _ => {}
+        }
+        note_churn(pid, 0, 1000 * (10 * (2 * c.mode + lost) + cause) + leaf_bits(c.leaves, sim), mut sim)
+        if cause == 9 {
+            if c.mode == 2 && go_back(mut c, mut sim) { return true }
+            close_up(mut c, true, pid, mut units, mut sim)
+        } else {
+            let way = draw(mut c.g, 4)
+            if way == 0 && c.mode == 1 {
+                c.mode = 2
+                sim.hold(pid, draw(mut c.g, 3).to_f64())
+                return true
+            }
+            if way == 1 {
+                if go_back(mut c, mut sim) { return true }
+                close_up(mut c, true, pid, mut units, mut sim)
+            } else if way == 2 && !has_ask(c.leaves) {
+                c.stash = std.mem.replace(mut c.leaves, [])
+            } else {
+                close_up(mut c, false, pid, mut units, mut sim)
+            }
+        }
+    }
+    c.mode = 1
+    while c.left > 0 {
+        c.left -= 1
+        if units.len_linear() > 0 && draw(mut c.g, 2) == 0 { give_unit(pid, mut units, mut sim) }
+        let op = draw(mut c.g, 12)
+        if op < 2 {
+            c.leaves = [Leaf { kind: BY_TIME, what: 0, t: sim.hold(pid, draw(mut c.g, 3).to_f64()) }]
+            return true
+        }
+        if op == 2 {
+            let s = simpulse.SignalId { index: some_signal(mut c.g, c.rounds, sim) }
+            let value = draw(mut c.g, 5)
+            if sim.signal_value(s) is .None { sim.fire(s, value.to_f64()) }
+            continue
+        }
+        if op == 3 {
+            let other = somebody(mut c.g, c.rounds, pid, sim)
+            let cause = draw(mut c.g, 4)
+            if other != 0 && !sim.has_ended(other) { sim.interrupt(other, cause.to_f64()) }
+            continue
+        }
+        if op == 4 || op == 5 {
+            let s = simpulse.SignalId { index: some_signal(mut c.g, c.rounds, sim) }
+            c.leaves = [Leaf { kind: BY_SIGNAL, what: s.index, t: sim.wait(s, pid) }]
+            if op == 5 { or_after(mut c, 1 + draw(mut c.g, 3), pid, mut sim) }
+            return true
+        }
+        if op == 6 {
+            let other = somebody(mut c.g, c.rounds, pid, sim)
+            c.leaves = [Leaf { kind: BY_END, what: other, t: sim.await_end(other, pid) }]
+            or_after(mut c, 1 + draw(mut c.g, 3), pid, mut sim)
+            return true
+        }
+        if op == 7 {
+            // Not a second unit that preempts: a process cannot interrupt itself.
+            let r = if draw(mut c.g, 2) == 0 || units.len_linear() > 0 { 0 } else { 1 }
+            let priority = draw(mut c.g, 3).to_i64()
+            let t = if r == 0 { sim.request(sim.resource_at(0), pid) } else { sim.request_with(sim.resource_at(1), pid, priority, true) }
+            c.leaves = [Leaf { kind: BY_UNIT, what: r, t }]
+            or_after(mut c, draw(mut c.g, 4), pid, mut sim)
+            return true
+        }
+        if op == 8 {
+            let fills = draw(mut c.g, 2) == 0
+            let tank = sim.container_at(0)
+            c.leaves = [Leaf { kind: BY_AMOUNT, what: 0, t: if fills { sim.fill(tank, 1.0, pid) } else { sim.draw(tank, 1.0, pid) } }]
+            or_after(mut c, draw(mut c.g, 4), pid, mut sim)
+            return true
+        }
+        if op == 9 {
+            let puts = draw(mut c.g, 2) == 0
+            let store = sim.store_at(0)
+            let item = simpulse.Item { key: 0.0, handle: 10 * pid + c.left }
+            c.leaves = [if puts { Leaf { kind: BY_PUT, what: 0, t: sim.put(store, item, pid) } } else { Leaf { kind: BY_GET, what: 0, t: sim.get(store, pid) } }]
+            or_after(mut c, draw(mut c.g, 4), pid, mut sim)
+            return true
+        }
+        if op == 10 {
+            let s = simpulse.SignalId { index: some_signal(mut c.g, c.rounds, sim) }
+            let other = somebody(mut c.g, c.rounds, pid, sim)
+            let d = draw(mut c.g, 3)
+            let a = sim.wait(s, pid)
+            let b = sim.await_end(other, pid)
+            let e = sim.hold(pid, d.to_f64())
+            c.leaves = [Leaf { kind: BY_SIGNAL, what: s.index, t: a }, Leaf { kind: BY_END, what: other, t: b }, Leaf { kind: BY_TIME, what: 0, t: e }]
+            c.leaves.push(Leaf { kind: BY_ALL, what: 0, t: sim.all_of(pid, [a, b, e]) })
+            or_after(mut c, 3, pid, mut sim)
+            return true
+        }
+        if c.stash.is_empty() {
+            sim.cancel(sim.hold(pid, 100000000.0))
+            continue
+        }
+        c.leaves = std.mem.replace(mut c.stash, [])
+        note_churn(pid, 4, leaf_bits(c.leaves, sim), mut sim)
+        if go_back(mut c, mut sim) { return true }
+        close_up(mut c, true, pid, mut units, mut sim)
+    }
+    while units.len_linear() > 0 { give_unit(pid, mut units, mut sim) }
+    let value = draw(mut c.g, 5)
+    note_churn(pid, 5, value, mut sim)
+    sim.end(pid, value.to_f64())
+    false
+}
+
+priv fn give_unit(pid: u64, mut units: Vec<simpulse.Unit>, mut sim: simpulse.Sim) {
+    let unit = units.pop_linear() catch { NotFound { .. } => { return } }
+    note_churn(pid, 6, units.len_linear(), mut sim)
+    sim.release(move unit)
+}
+
+impl simpulse.Process for Churn {
+    fn step(move p: Churn, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Churn>) -> Churn {
+        match move p {
+            .Source { round, rounds, seed } => {
+                let old = simpulse.SignalId { index: if round > 12 { round - 12 } else { 0 } }
+                if sim.signal_value(old) is .None { sim.fire(old, 9.0) }
+                if round < rounds {
+                    sim.add_signal()
+                    let births: u64 = if round % 3 == 2 { 2 } else { 1 }
+                    for _ in 0..births {
+                        let g = Gen { state: 7919 * seed + sim.now().to_u64(), count: 0, made: 0, hot: 0 }
+                        let c = Churner { g, left: 0, mode: 0, rounds, leaves: [], stash: [] }
+                        sim.spawn(mut born, Churn.Lives { c, units: Vec.new_linear() })
+                    }
+                }
+                if round == rounds + 12 { sim.end(pid, 0.0) } else { sim.hold(pid, 1.0) }
+                Churn.Source { round: round + 1, rounds, seed }
+            }
+            .Lives { c, units } => {
+                if c.mode == 0 {
+                    c.g.state = 7919 * c.g.state + pid
+                    c.left = 1 + draw(mut c.g, 5)
+                }
+                live(mut c, wake, pid, mut units, mut sim)
+                Churn.Lives { c, units }
+            }
+        }
+    }
+
+    fn close(move p: Churn, pid: u64, mut sim: simpulse.Sim) {
+        match move p {
+            .Source { .. } => {}
+            .Lives { c: _, units } => { for u in move units { sim.release(move u) } }
+        }
+    }
+
+    // They have given back their units when they end.
+    fn closes_quietly() -> bool { true }
+}
+
+/// The log of model `seed` with that many rounds, in lines: what each process noted, with the time, and
+/// at the end the value of each signal and each end, and what is left in the resources.
+pub fn churn(seed: u64, rounds: u64) -> str fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Churn>()
+    m.sim.add_signal()
+    m.sim.add_resource(2)
+    m.sim.add_preemptive_resource(1)
+    m.sim.add_container(3.0, 1.0)
+    m.sim.add_store(2)
+    m.spawn(Churn.Source { round: 0, rounds, seed })
+    m.run()
+    let rest = "signals"
+    for i in 0..rounds + 1 {
+        let value = m.sim.signal_value(simpulse.SignalId { index: i }) ?? 99.0
+        rest.push(" ${value.to_u64()}")
+    }
+    rest.push("\nends")
+    for pid in 0..1 + rounds + rounds / 3 {
+        let value = m.sim.end_value(pid) ?? 99.0
+        rest.push(" ${value.to_u64()}")
+    }
+    rest.push("\nleft ${m.sim.in_use(m.sim.resource_at(0))} ${m.sim.in_use(m.sim.resource_at(1))} ${m.sim.level(m.sim.container_at(0)).to_u64()} ${m.sim.stored(m.sim.store_at(0))}\n")
+    let report = simpulse.Model.finish(move m)?
+    let log = ""
+    for o in report.observations { log.push("p${o.key / 10}.${o.key % 10}=${o.value.to_u64()}@${o.time.to_u64()}\n") }
+    log.push(rest)
+    log
+}

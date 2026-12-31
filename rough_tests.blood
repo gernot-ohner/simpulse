@@ -1,0 +1,124 @@
+namespace simpulse
+
+// The same random scripts twice: once the kernel never looks for records of no use, as if memory
+// had no end, and once it does so before every single call. Nobody may see a difference, whatever
+// the scripts do with tickets that are long over.
+
+// A call that something is known to be wrong with would end the run, so the script avoids the
+// commonest model errors. Those that are left are compared as well.
+priv fn rough_script(mut t: VectorGen, me: u64, mut fired: u64) -> Vec<Do> {
+    let script: Vec<Do> = []
+    // By place: whether the ticket there is for a unit.
+    let asks: Vec<bool> = Vec.filled(9, false)
+    for _ in 0..roll(mut t, 120) + 10 {
+        let to = roll(mut t, 9)
+        let near = (fired + roll(mut t, 4)) % SIGNALS
+        let what = roll(mut t, 24)
+        if what <= 13 {
+            if asks[to] && roll(mut t, 20) > 0 { script.push(.Leave { t: to }) }
+            asks[to] = what == 2 || what == 3
+        }
+        match what {
+            0 | 1 => script.push(.Hold { d: roll(mut t, 4).to_f64(), to }),
+            2 => script.push(.Ask { r: roll(mut t, 2), to }),
+            3 => script.push(if roll(mut t, 3) == 0 { .Push { priority: roll(mut t, 3).to_i64(), to } } else { .Ask { r: roll(mut t, 2), to } }),
+            4 => script.push(.Get { s: 0, to }),
+            5 => script.push(.Put { s: 0, handle: roll(mut t, 90) + 1, to }),
+            6 => script.push(.Fill { amount: roll(mut t, 3).to_f64() + 1.0, to }),
+            7 => script.push(.Draw { amount: roll(mut t, 3).to_f64() + 1.0, to }),
+            8 | 9 => script.push(.Wait { s: near, to }),
+            10 => script.push(.Await { pid: (me + 1 + roll(mut t, ROUGH - 1)) % ROUGH, to }),
+            11 | 12 => script.push(.AnyOf { of: roll(mut t, 900) + 10, to }),
+            13 => script.push(.AllOf { of: roll(mut t, 900) + 10, to }),
+            14 | 15 => script.push(.Rejoin { t: to }),
+            16 => script.push(.Cancel { t: to }),
+            17 => script.push(.Leave { t: to }),
+            18 => script.push(.Look { t: to }),
+            19 => script.push(.CollectItem { t: to }),
+            20 => script.push(.Release),
+            21 => {
+                if fired < SIGNALS {
+                    script.push(.Fire { s: fired })
+                    fired += 1
+                }
+            }
+            22 => script.push(.Interrupt { pid: (me + 1 + roll(mut t, ROUGH - 1)) % ROUGH }),
+            _ => script.push(.Collect { t: to })
+        }
+        if roll(mut t, 3) == 0 {
+            script.push(.Hold { d: 1.0, to: 9 })
+            script.push(.Sleep)
+            script.push(.CollectNow)
+            for i in 0..9 { if asks[i] && roll(mut t, 20) > 0 { script.push(.Collect { t: i }) } }
+            if roll(mut t, 3) > 0 { script.push(.Release) }
+        }
+    }
+    if roll(mut t, 8) == 0 { script.push(.End) }
+    script
+}
+
+priv fn roll(mut g: VectorGen, n: u64) -> u64 {
+    g.state = vector_lcg(g.state)
+    (g.state >> 33) % n
+}
+
+priv const ROUGH: u64 = 4
+priv const SIGNALS: u64 = 60
+
+// What there is to see of a run, and how many records it took.
+priv struct Seen { log: str, report: str, records: u64 }
+
+priv fn play_rough(scripts: Vec<Vec<Do>>, sweeps: bool) -> Seen {
+    let m = play_model([])
+    for _ in 4..SIGNALS { m.sim.add_signal() }
+    m.sim.add_preemptive_resource(1)
+    for me in 0..scripts.len() {
+        // The process may use any ticket from the start.
+        m.spawn(Player { next: 0, tickets: Vec.filled(10, void_ticket(me)), units: Vec.new_linear<Unit>(), script: scripts[me].clone(), sweeps })
+    }
+    if !sweeps {
+        m.sim.ask_limit = std.u64.MAX
+        m.sim.listener_limit = std.u64.MAX
+        m.sim.group_limit = std.u64.MAX
+    }
+    m.run()
+    let log = play_words(m.sim)
+    let records = m.sim.asks.len() + m.sim.listeners.len() + m.sim.groups.len()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    let report = match done {
+        .Ok(r) => {
+            let events = r.events
+            let unfinished = r.unfinished
+            let back = r.units_reclaimed
+            let now = r.now
+            "$events $unfinished $back $now"
+        }
+        .Err(e) => std.text.show(e)
+    }
+    Seen { log, report, records }
+}
+
+priv fn rough_scripts(seed: u64) -> Vec<Vec<Do>> {
+    let dice = VectorGen { state: seed }
+    let scripts: Vec<Vec<Do>> = []
+    let fired: u64 = 0
+    for me in 0..ROUGH { scripts.push(rough_script(mut dice, me, mut fired)) }
+    scripts
+}
+
+priv fn looks_alike(scripts: Vec<Vec<Do>>) -> bool {
+    let kept = play_rough(scripts, false)
+    let swept = play_rough(scripts, true)
+    kept.log == swept.log && kept.report == swept.report
+}
+
+test "nobody can tell whether records are used again" {
+    for seed in 0..10 { assert looks_alike(rough_scripts(seed)) }
+    // In this one a process goes back to a condition inside one that is over.
+    assert looks_alike(rough_scripts(62119))
+}
+
+@tag("slow")
+test "nobody can tell in thousands of scripts whether records are used again" {
+    for seed in 10..4000 { assert looks_alike(rough_scripts(seed)) }
+}

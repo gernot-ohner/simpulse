@@ -22,7 +22,7 @@ priv struct Resource {
     capacity: u64,
     in_use: u64,
     // The slots of the asks in line. A cancelled ask stays in the queue until it reaches the
-    // front, so that cancelling does not search; `waiting` counts the others.
+    // front or a sweep finds it, so that cancelling does not search; `waiting` counts the others.
     queue: Fifo<u64>,
     waiting: u64,
     // Where `Sim.ranked` has the queue of a resource with priorities, which does not use the
@@ -69,7 +69,13 @@ pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
 /// keeps such a request among the results of its condition; giving it back frees nothing. The
 /// ticket of another process is a model error.
 pub fn Sim.collect_for(mut sim: Sim, t: Ticket) -> Option<Unit> {
-    if !owns(mut sim, t) || !(is_parked(sim, t) || is_spent(sim, t)) || sim.asks[t.slot].kind != AskKind.Unit { return .None }
+    if !owns(mut sim, t) || kind_of(t) != ON_ASK { return .None }
+    let ask = sim.asks[t.slot]
+    if ask.serial != t.serial {
+        if !settle_lost(mut sim, t) { return .None }
+        return .Some(Unit { resource: object_of(t), serial: t.serial })
+    }
+    if (ask.state != AskState.Parked && ask.state != AskState.Spent) || ask.kind != AskKind.Unit { return .None }
     .Some(take_unit(mut sim, t.slot))
 }
 
@@ -147,4 +153,20 @@ priv fn grant_next(mut sim: Sim, index: u64) {
         serve(mut sim, slot)
         return
     }
+}
+
+// Takes the cancelled asks out of the queue of resource `index`.
+priv fn sweep_queue(mut sim: Sim, index: u64) {
+    let kept: u64 = 0
+    for i in sim.resources[index].queue.head..sim.resources[index].queue.list.len() {
+        let slot = sim.resources[index].queue.list[i]
+        if sim.asks[slot].state == AskState.Cancelled {
+            free_ask(mut sim, slot)
+        } else {
+            sim.resources[index].queue.list[kept] = slot
+            kept += 1
+        }
+    }
+    sim.resources[index].queue.list.truncate(kept)
+    sim.resources[index].queue.head = 0
 }

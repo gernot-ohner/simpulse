@@ -1,0 +1,254 @@
+namespace simpulse
+
+// The records of processes. As long as none has gone, the record of process `pid` is `Sim.lives[pid]`,
+// and a model that never loses one pays nothing for what follows. When all processes of a page
+// (pages.blood) have ended and everybody has been told, the page goes. From then on all records are in
+// `Far.lives`, and `Sim.lives` is empty, so that every pid is past its end.
+
+// It is behind a list of one element, which is empty until a page goes, because a large `Sim` is slower.
+priv struct Far {
+    lives: Vec<Life>,
+    pages: Pages,
+    // The pages that have gone since the last time that the model has looked; see `vacate`.
+    vacated: Vec<Vacancy>,
+    // The places in `Sim.ends` of processes whose records have gone.
+    free_ends: Vec<u64>,
+}
+
+// Page `page` of the processes was at `start`, and the model still has their states there.
+@derive(Copy)
+priv struct Vacancy { page: u64, start: u64 }
+
+// The record of a process that has ended and whose record has gone. No wait has its epoch, and nothing
+// was made after it.
+priv const GONE_LIFE: Life = Life { epoch: std.u64.MAX / 2 - 2, ended: true, hopeless: 0u32, end: GONE, parked: NOTHING, kept: NOTHING }
+
+priv fn life_of(sim: Sim, pid: u64) -> Life { if pid < sim.lives.len() { sim.lives[pid] } else { far_life(sim, pid) } }
+
+priv fn put_life(mut sim: Sim, pid: u64, life: Life) { if pid < sim.lives.len() { sim.lives[pid] = life } else { put_far_life(mut sim, pid, life) } }
+
+// The next five are the same for one field, for the paths that every event takes.
+@inline(always)
+priv fn epoch_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives[pid].epoch } else { far_life(sim, pid).epoch } }
+
+@inline(always)
+priv fn is_ended(sim: Sim, pid: u64) -> bool { if pid < sim.lives.len() { sim.lives[pid].ended } else { far_life(sim, pid).ended } }
+
+@inline(always)
+priv fn end_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives[pid].end } else { far_life(sim, pid).end } }
+
+@inline(always)
+priv fn parked_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives[pid].parked } else { far_life(sim, pid).parked } }
+
+@inline(always)
+priv fn put_parked(mut sim: Sim, pid: u64, slot: u64) { if pid < sim.lives.len() { sim.lives[pid].parked = slot } else { put_far_parked(mut sim, pid, slot) } }
+
+@inline(always)
+priv fn far_life(sim: Sim, pid: u64) -> Life {
+    let slot = place_of_life(sim, pid)
+    if slot == NOTHING { GONE_LIFE } else { sim.far[0].lives[slot] }
+}
+
+// The caller has got `life` from there, so the record has not gone.
+@inline(never)
+priv fn put_far_life(mut sim: Sim, pid: u64, life: Life) {
+    let slot = place_of_life(sim, pid)
+    sim.far[0].lives[slot] = life
+}
+
+@inline(never)
+priv fn put_far_parked(mut sim: Sim, pid: u64, slot: u64) {
+    let life = far_life(sim, pid)
+    life.parked = slot
+    put_far_life(mut sim, pid, life)
+}
+
+// The place of the record of process `pid` in its list, or NOTHING if it has gone.
+@inline(always)
+priv fn place_of_life(sim: Sim, pid: u64) -> u64 { if sim.far.is_empty() { pid } else { place_in(sim.far[0].pages, pid) } }
+
+// Gives process `pid`, the latest one, its record when `Sim.lives` has no room for it.
+@inline(never)
+priv fn add_life(mut sim: Sim, pid: u64, life: Life) {
+    let len = if sim.far.is_empty() { sim.lives.len() } else { sim.far[0].lives.len() }
+    if sim.far.is_empty() || is_full(sim.far[0].pages, pid, len) { sweep_lives(mut sim, pid) }
+    if sim.far.is_empty() {
+        sim.lives.push(life)
+        return
+    }
+    let slot = new_place(mut sim.far[0].pages, pid, len)
+    if slot == len { sim.far[0].lives.push(life) } else { sim.far[0].lives[slot] = life }
+}
+
+// Lets the pages go that are over, before a new one is begun with process `pid`.
+priv fn sweep_lives(mut sim: Sim, pid: u64) {
+    // The next time is when there are twice as many as are left then.
+    if sim.far.is_empty() {
+        let pages = pid / PER_PAGE
+        if !has_page_to_retire(sim, pages) {
+            sim.room = (2 * pages + 1) * PER_PAGE
+            return
+        }
+        move_far(mut sim)
+    }
+    let kept: u64 = 0
+    for i in 0..sim.far[0].pages.here.len() {
+        let page = sim.far[0].pages.here[i]
+        if can_retire(sim, page) {
+            retire_lives(mut sim, page, sim.far[0].pages.starts[page])
+        } else {
+            sim.far[0].pages.here[kept] = page
+            kept += 1
+        }
+    }
+    keep_pages(mut sim.far[0].pages, kept)
+    sim.far[0].pages.limit = 2 * kept + 1
+}
+
+priv fn has_page_to_retire(sim: Sim, pages: u64) -> bool {
+    for page in 0..pages { if can_retire(sim, page) { return true } }
+    false
+}
+
+// The end that is being told is still looked at after each process that it wakes.
+priv fn can_retire(sim: Sim, page: u64) -> bool { sim.telling / (2 * PER_PAGE) != page && is_life_page_over(sim, page) }
+
+priv fn move_far(mut sim: Sim) {
+    let pages = no_pages()
+    need_pages(mut pages, sim.spawned)
+    sim.room = 0
+    sim.far.push(Far { lives: std.mem.replace(mut sim.lives, []), pages, vacated: [], free_ends: [] })
+}
+
+priv fn retire_lives(mut sim: Sim, page: u64, start: u64) {
+    let first = end_value_at(sim, start)
+    let alike = true
+    for i in start..start + PER_PAGE {
+        if std.f64.to_bits(end_value_at(sim, i)) != std.f64.to_bits(first) { alike = false }
+        sim.far[0].free_ends.push(sim.far[0].lives[i].end)
+    }
+    if alike {
+        retire_alike(mut sim.far[0].pages, page, first)
+    } else {
+        let values = Vec.with_capacity<f64>(PER_PAGE)
+        for i in start..start + PER_PAGE { values.push(end_value_at(sim, i)) }
+        retire(mut sim.far[0].pages, page, move values)
+    }
+    sim.far[0].vacated.push(Vacancy { page, start })
+}
+
+// The value with which the process in place `slot` has ended.
+priv fn end_value_at(sim: Sim, slot: u64) -> f64 { sim.ends[sim.far[0].lives[slot].end].value }
+
+// Whether every process in the page has ended, the event of its end has been executed, and nothing
+// waits to be collected.
+priv fn is_life_page_over(sim: Sim, page: u64) -> bool {
+    for pid in page * PER_PAGE..(page + 1) * PER_PAGE {
+        let life = life_of(sim, pid)
+        if !life.ended || life.parked != NOTHING || life.kept != NOTHING { return false }
+        let end = sim.ends[life.end]
+        if end.state != SignalState.Over || end.first != NOTHING { return false }
+    }
+    true
+}
+
+// A place in `Sim.ends` for the end of a process.
+priv fn new_end(mut sim: Sim) -> u64 {
+    if sim.far.is_empty() || sim.far[0].free_ends.is_empty() {
+        sim.ends.push(idle_signal())
+        return sim.ends.len() - 1
+    }
+    let at = sim.far[0].free_ends.pop() catch { NotFound { .. } => 0 }
+    sim.ends[at] = idle_signal()
+    at
+}
+
+// The states of the processes of page `page`.
+priv linear struct Attic<P> { page: u64, states: Vec<Option<P>> }
+
+// Where the state of process `pid` is in `Model.procs` when records have gone, or NOTHING if there is no
+// such process.
+@inline(always)
+priv fn far_place<P: std.Storable + ?Discard>(m: Model<P>, pid: u64) -> u64 { if pid < m.placed { place_of_life(m.sim, pid) } else { NOTHING } }
+
+// Gives process number `placed` its place. The caller has counted it with `admit`.
+@inline(never)
+priv fn give_place<P: Process + std.Storable + ?Discard>(mut m: Model<P>, move p: P) {
+    vacate(mut m)
+    let pid = m.placed
+    m.placed += 1
+    if m.sim.far.is_empty() {
+        m.procs.push_linear(.Some(p))
+        return
+    }
+    let at = if pid < m.sim.spawned { place_of_life(m.sim, pid) } else { NOTHING }
+    if at >= m.procs.len_linear() {
+        // One that was not counted comes here too. That is a model error, so no more places are given.
+        m.procs.push_linear(.Some(p))
+        return
+    }
+    // Nobody is there, because `vacate` has moved them.
+    if move std.mem.replace(mut m.procs[at], .Some(p)) is .Some(stale) { Process.close<P>(move stale, pid, mut m.sim) }
+}
+
+// Moves the states of processes whose records have gone out of the way.
+@inline(never)
+priv fn vacate<P: Process + std.Storable + ?Discard>(mut m: Model<P>) {
+    if m.sim.far.is_empty() || m.sim.far[0].vacated.is_empty() { return }
+    for v in std.mem.take(mut m.sim.far[0].vacated) {
+        if Process.closes_quietly<P>() {
+            for i in 0..PER_PAGE { close_one(std.Option.take(mut m.procs[v.start + i]), v.page * PER_PAGE + i, mut m.sim) }
+            continue
+        }
+        let states = Vec.with_capacity<Option<P>>(PER_PAGE)
+        for i in 0..PER_PAGE { states.push_linear(std.Option.take(mut m.procs[v.start + i])) }
+        m.attic.push_linear(Attic { page: v.page, states })
+    }
+}
+
+// Closes every process, in the order of their pids.
+@inline(never)
+priv fn close_all<P: Process + std.Storable + ?Discard>(move procs: Vec<Option<P>>, move attic: Vec<Attic<P>>, mut sim: Sim) {
+    if !sim.far.is_empty() { close_far(mut procs, mut attic, mut sim) }
+    // If records have gone, nobody is left here, except after a `BadSpawn`.
+    close_list(move procs, mut sim)
+    for chest in move attic {
+        let Attic { page: _, states } = move chest
+        close_list(move states, mut sim)
+    }
+}
+
+priv fn close_far<P: Process + std.Storable + ?Discard>(mut procs: Vec<Option<P>>, mut attic: Vec<Attic<P>>, mut sim: Sim) {
+    let starts = sim.far[0].pages.starts.clone()
+    // By page: which element of `attic` has the states, or NOTHING.
+    let chests: Vec<u64> = Vec.filled(starts.len(), NOTHING)
+    for i in 0..attic.len_linear() { chests[attic[i].page] = i }
+    for page in 0..starts.len() {
+        for i in 0..PER_PAGE {
+            let state: Option<P> = if chests[page] != NOTHING {
+                std.Option.take(mut attic[chests[page]].states[i])
+            } else if starts[page] < GONE && starts[page] + i < procs.len_linear() {
+                std.Option.take(mut procs[starts[page] + i])
+            } else {
+                .None
+            }
+            close_one(move state, page * PER_PAGE + i, mut sim)
+        }
+    }
+}
+
+// Closes every process in the list. The pid is the place there.
+priv fn close_list<P: Process + std.Storable + ?Discard>(move procs: Vec<Option<P>>, mut sim: Sim) {
+    let pid: u64 = 0
+    for state in move procs {
+        close_one(move state, pid, mut sim)
+        pid += 1
+    }
+}
+
+priv fn close_one<P: Process + std.Storable + ?Discard>(move state: Option<P>, pid: u64, mut sim: Sim) {
+    match move state {
+        .Some(p) => Process.close<P>(move p, pid, mut sim),
+        .None => {}
+    }
+}

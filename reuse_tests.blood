@@ -1,0 +1,694 @@
+namespace simpulse
+
+// Records are used again; see docs/m3-design.md, section 7. A ticket keeps its meaning when the
+// record that it names has another owner, and a record that an event names is not touched.
+
+// A model of `n` processes that do nothing by themselves. The tests make the calls for them.
+priv fn bystanders(n: u64) -> Model<Player> {
+    let scripts: Vec<Vec<Do>> = []
+    for _ in 0..n { scripts.push([]) }
+    let m = play_model(scripts)
+    m.run()
+    m
+}
+
+// Whether the unit of the ticket can be collected. It goes back.
+priv fn had_unit(mut sim: Sim, t: Ticket) -> bool {
+    match move sim.collect_for(t) {
+        .Some(unit) => {
+            sim.release(move unit)
+            true
+        }
+        .None => false
+    }
+}
+
+// --- Asks
+
+// What can wait in a line behind something that is not served.
+priv fn ask_in_vain(mut sim: Sim, what: u64, pid: u64) -> Ticket {
+    match what {
+        0 => sim.request(ResourceId { index: 0 }, pid),
+        1 => sim.fill(ContainerId { index: 0 }, 5.0, pid),
+        2 => sim.draw(ContainerId { index: 0 }, 5.0, pid),
+        3 => sim.get(StoreId { index: 0 }, pid),
+        4 => sim.put(StoreId { index: 1 }, Item { key: 0.0, handle: 7 }, pid),
+        5 => sim.get_where(StoreId { index: 2 }, .KeyIs { key: 1.0 }, pid),
+        _ => sim.request_with(ResourceId { index: 2 }, pid, 3, false)
+    }
+}
+
+// A model in which nobody gets what `ask_in_vain` asks for, and process 0 has asked first.
+priv fn blocked(what: u64) -> Model<Player> {
+    let m = bystanders(3)
+    m.sim.add_store(1)
+    m.sim.add_filter_store(4)
+    m.sim.add_priority_resource(1)
+    m.sim.request(ResourceId { index: 0 }, 2)
+    m.sim.request(ResourceId { index: 2 }, 2)
+    m.sim.put(StoreId { index: 1 }, Item { key: 0.0, handle: 1 }, 2)
+    ask_in_vain(mut m.sim, what, 0)
+    m
+}
+
+test "an ask that is cancelled behind others leaves nothing behind, whatever it was for" {
+    for what in 0..7 {
+        let m = blocked(what)
+        let stale = ask_in_vain(mut m.sim, what, 1)
+        assert m.sim.cancel(stale)
+        for _ in 0..500 {
+            let t = ask_in_vain(mut m.sim, what, 1)
+            assert !m.sim.happened(t)
+            assert m.sim.cancel(t) && m.sim.happened(t)
+        }
+        assert m.sim.asks.len() <= 20
+        // The first ticket names the record of others by now. It is as it was: over.
+        let owner = ask_in_vain(mut m.sim, what, 0)
+        assert m.sim.asks[stale.slot].serial != stale.serial
+        assert m.sim.happened(stale) && !m.sim.cancel(stale) && !m.sim.leave(stale) && !m.sim.rejoin(stale)
+        assert !had_unit(mut m.sim, stale) && m.sim.collect_item(stale) is .None
+        assert !m.sim.happened(owner) && m.sim.cancel(owner)
+        assert m.sim.error is .None
+        let _ = fault_of(move m)
+    }
+}
+
+// The hazard of `post`: its events cannot be cancelled and name an ask by its slot.
+test "the slot of an ask that was given up is not used while the event of its grant is to come" {
+    let m = bystanders(3)
+    let given_up = m.sim.request(ResourceId { index: 0 }, 0)
+    assert m.sim.leave(given_up)
+    assert m.sim.asks[given_up.slot].state == AskState.Cancelled
+    // Enough for several sweeps before the event is executed.
+    let first = m.sim.request(ResourceId { index: 1 }, 1)
+    for _ in 0..100 {
+        let t = m.sim.request(ResourceId { index: 1 }, 2)
+        assert t.slot != given_up.slot
+        assert m.sim.cancel(t)
+    }
+    assert m.sim.asks[given_up.slot].serial == given_up.serial
+    m.run()
+    // Nobody hears of the one that was given up.
+    assert m.sim.asks[given_up.slot].state == AskState.Over
+    assert m.sim.error == .Some(ModelError.UncollectedGrant { pid: 1, resource: 1 }) && m.sim.happened(first)
+    let _ = fault_of(move m)
+}
+
+// The same with a request that a preemption took away before its event: the event frees it, or
+// notes that it is lost.
+test "the slot of a lost request is not used while the event of its grant is to come" {
+    let m = bystanders(3)
+    let r = m.sim.add_preemptive_resource(1)
+    let lost = m.sim.request_with(r, 0, 9, true)
+    let won = m.sim.request_with(r, 1, 0, true)
+    assert m.sim.asks[lost.slot].state == AskState.Struck
+    for _ in 0..100 {
+        let t = m.sim.request_with(r, 2, 5, true)
+        assert t.slot != lost.slot && t.slot != won.slot
+        assert m.sim.cancel(t)
+    }
+    assert !m.sim.happened(lost)
+    assert m.sim.leave(won)
+    m.run()
+    ask_in_vain(mut m.sim, 3, 2)
+    for _ in 0..100 { assert m.sim.cancel(ask_in_vain(mut m.sim, 3, 2)) }
+    assert m.sim.asks[lost.slot].serial != lost.serial
+    assert m.sim.happened(lost) && !m.sim.cancel(lost) && !m.sim.rejoin(lost)
+    assert m.sim.leave(lost) && !m.sim.leave(lost) && !had_unit(mut m.sim, lost)
+    assert fault_of(move m) == .None
+}
+
+test "the ticket of another process is a model error after its record has been used again" {
+    let m = blocked(3)
+    let stale = ask_in_vain(mut m.sim, 3, 1)
+    assert m.sim.cancel(stale)
+    for _ in 0..50 { assert m.sim.cancel(ask_in_vain(mut m.sim, 3, 1)) }
+    assert m.sim.asks[stale.slot].serial != stale.serial
+    // As in a step of process 0.
+    m.sim.running = 0
+    assert !m.sim.cancel(stale)
+    m.sim.running = NOBODY
+    assert fault_of(move m) == .Some(ModelError.NotYourTicket { pid: 0, owner: 1 })
+}
+
+// --- Waits for a signal, and conditions
+
+// Makes the kernel use every record again that it can, as often as it can.
+priv fn churn(mut sim: Sim, pid: u64) {
+    for _ in 0..100 {
+        sim.cancel(sim.wait(SignalId { index: 3 }, pid))
+        sim.cancel(sim.any_of(pid, [sim.wait(SignalId { index: 3 }, pid)]))
+        // An empty condition is over at once, so this one has a member until it is taken away.
+        let h = sim.hold(pid, 1.0)
+        sim.any_of(pid, [h])
+        sim.cancel(h)
+    }
+}
+
+// A process that waits for signal 0 by itself, for signal 1 in a condition and for one that nothing
+// is left in. Then it is interrupted, and all three lapse.
+priv fn lapsed_waits() -> (Model<Player>, Ticket, Ticket, Ticket) {
+    let m = bystanders(2)
+    let alone = m.sim.wait(SignalId { index: 0 }, 0)
+    let h = m.sim.hold(0, 1.0)
+    let hollow = m.sim.any_of(0, [h])
+    m.sim.cancel(h)
+    let member = m.sim.wait(SignalId { index: 1 }, 0)
+    let outer = m.sim.any_of(0, [member])
+    assert m.sim.cancel(outer)
+    m.sim.interrupt(0, 0.0)
+    m.run()
+    churn(mut m.sim, 1)
+    // The records have other owners by now.
+    assert place_of(m.sim, alone) == NOTHING && place_of(m.sim, member) == NOTHING && place_of(m.sim, hollow) == NOTHING
+    assert m.sim.listeners.len() < 20 && m.sim.groups.len() < 20
+    (move m, alone, member, hollow)
+}
+
+test "a wait whose record has been used again is still to come" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] { assert !m.sim.happened(t) }
+    // It is over when the signal is, and not earlier.
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    assert !m.sim.happened(alone)
+    m.run()
+    assert m.sim.happened(alone) && !m.sim.cancel(alone) && !m.sim.rejoin(alone)
+    assert !m.sim.happened(member) && !m.sim.happened(hollow)
+    let _ = fault_of(move m)
+}
+
+test "a wait whose record has been used again can be given up once" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] {
+        assert m.sim.cancel(t) && m.sim.happened(t)
+        assert !m.sim.cancel(t) && !m.sim.rejoin(t)
+    }
+    assert fault_of(move m) == .None
+}
+
+test "a process can go back to a wait whose record has been used again" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] { assert m.sim.rejoin(t) && !m.sim.happened(t) }
+    churn(mut m.sim, 1)
+    assert place_of(m.sim, alone) != NOTHING && place_of(m.sim, alone) != alone.slot
+    // The wake has the ticket that the process has.
+    let slot = place_of(m.sim, alone)
+    assert news_for(m.sim.listeners[slot], 2.0) == Wake.Signalled { signal: SignalId { index: 0 }, value: 2.0, ticket: alone }
+    let before = m.sim.executed
+    m.sim.fire(SignalId { index: 0 }, 2.0)
+    m.sim.fire(SignalId { index: 1 }, 2.0)
+    m.run()
+    assert m.sim.executed == before + 2 && m.sim.happened(alone) && m.sim.happened(member) && !m.sim.happened(hollow)
+    // The condition can never be met, so process 0 still waits, and so does process 1.
+    let report = Model.finish(move m)?
+    assert report.unfinished == 2
+}
+
+test "a wait whose record has been used again can join a condition" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    let all = m.sim.all_of(0, [alone, member])
+    let any = m.sim.any_of(0, [hollow, member])
+    churn(mut m.sim, 1)
+    m.sim.fire(SignalId { index: 1 }, 1.0)
+    m.run()
+    assert !m.sim.happened(all) && m.sim.happened(any)
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    m.run()
+    assert m.sim.happened(all)
+    assert fault_of(move m) == .None
+}
+
+test "a process that waits for a condition that nothing is left in counts as unfinished" {
+    for churns in 0..2 {
+        let m = bystanders(3)
+        for pid in 0..3 {
+            let h = m.sim.hold(pid, 1.0)
+            m.sim.any_of(pid, [h])
+            m.sim.cancel(h)
+        }
+        if churns == 1 { churn(mut m.sim, 2) }
+        // It does not wait any more, and it does not live any more.
+        m.sim.interrupt(0, 0.0)
+        m.run()
+        m.sim.end(1, 0.0)
+        let report = Model.finish(move m)?
+        assert report.unfinished == 1
+    }
+}
+
+// The hazard of `execute_signal`: it goes on with the line after each process that it wakes, and
+// the first of them makes the kernel look for records of no use, and new signals.
+test "a signal reaches all who wait for it while the first of them uses records again" {
+    let greedy: Vec<Do> = [.Wait { s: 0, to: 1 }, .Sleep]
+    for _ in 0..60 {
+        greedy.push(.Wait { s: 1, to: 2 })
+        greedy.push(.Cancel { t: 2 })
+        greedy.push(.Hold { d: 1.0, to: 3 })
+        greedy.push(.AnyOf { of: 3, to: 4 })
+        greedy.push(.Cancel { t: 3 })
+    }
+    let m = play_model([greedy.clone(), [.Wait { s: 0, to: 1 }, .Sleep], [.Wait { s: 0, to: 5 }, .AnyOf { of: 5, to: 6 }, .Sleep], [.Wait { s: 0, to: 7 }]])
+    m.run()
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    m.run()
+    assert m.sim.listeners.len() < 20
+    let log = play_log(move m)
+    assert log.contains("0:signal1 ") && log.contains("1:signal1 ") && log.contains("3:signal7 ") && log.contains("2:met6 ")
+}
+
+// Three answers that depended on records that are now used again. Nothing in SimPy corresponds.
+test "a condition that is over or given up does not listen for the process" {
+    // Ticket 2 is given up, and 3 is met because 2 is over. Its member 1 tells neither.
+    let log = play(play_model([
+        [.Wait { s: 0, to: 1 }, .AnyOf { of: 1, to: 2 }, .Cancel { t: 2 }, .AnyOf { of: 2, to: 3 }, .Rejoin { t: 1 }, .Sleep, .Sleep, .End],
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ]))
+    assert log == "0:cancel2=1.0 0:rejoin1=1.0 0:met3 1:hold1@1.0 0:signal1@1.0 "
+}
+
+// Process 0 waits for `outer`, which has `middle` in it, which had `inner` in it and is over. So nothing of
+// `inner` comes by way of `outer`, and the process waits for it by itself when it goes back to it.
+test "a process can wait for a condition inside one that is over while it waits for one around that" {
+    for churns in 0..2 {
+        let m = bystanders(3)
+        let limit = m.sim.hold(0, 1.0)
+        let inner = m.sim.all_of(0, [m.sim.wait(SignalId { index: 0 }, 0)])
+        let middle = m.sim.any_of(0, [inner, limit])
+        let outer = m.sim.all_of(0, [middle, m.sim.hold(0, 2.0)])
+        m.run_until(1.5)
+        if churns == 1 { churn(mut m.sim, 2) }
+        // It waits for what `churn` has left.
+        m.sim.end(2, 0.0)
+        assert m.sim.happened(middle) && !m.sim.happened(inner) && !m.sim.happened(outer)
+        assert m.sim.rejoin(inner)
+        m.run()
+        assert m.sim.happened(outer)
+        assert Model.finish(move m)?.unfinished == 1
+    }
+}
+
+test "a wait that nobody hears of cannot be given up once its signal is told" {
+    let log = play(play_model([
+        // The turn of ticket 1 is still to come when that of 2 has come.
+        [.Wait { s: 0, to: 2 }, .Wait { s: 0, to: 1 }, .AnyOf { of: 1, to: 3 }, .Cancel { t: 3 }, .Sleep, .Cancel { t: 1 }],
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ]))
+    assert log == "0:cancel3=1.0 1:hold1@1.0 0:signal2@1.0 0:cancel1=0.0@1.0 "
+}
+
+// --- Signals
+
+// Adds `n` signals and lets each of them happen.
+priv fn burn(mut m: Model<Player>, n: u64, value: f64) {
+    for _ in 0..n {
+        m.sim.fire(m.sim.add_signal(), value)
+        m.run()
+    }
+}
+
+test "a signal whose record has been used again keeps its number, its state and its value" {
+    let m = bystanders(2)
+    // Signal 0 never happens and stays where it is.
+    m.sim.fire(SignalId { index: 1 }, 1.0)
+    for i in 4..3000u64 {
+        assert m.sim.add_signal() == SignalId { index: i }
+        // Pages with equal values, with others, and with one that is not a number.
+        m.sim.fire(SignalId { index: i }, if i < 1500 { 7.0 } else if i == 2000 { 0.0 / 0.0 } else { i.to_f64() })
+        m.run()
+    }
+    assert m.sim.signals.len() <= 3 * PER_PAGE
+    for i in 4..3000u64 {
+        let value = m.sim.signal_value(SignalId { index: i }) ?? -1.0
+        assert if i < 1500 { value == 7.0 } else if i == 2000 { value != value } else { value == i.to_f64() }
+    }
+    assert m.sim.signal_value(SignalId { index: 0 }) is .None && m.sim.signal_value(SignalId { index: 3000 }) is .None
+    assert m.sim.error is .None
+    m.sim.fire(SignalId { index: 700 }, 1.0)
+    assert fault_of(move m) == .Some(ModelError.FiredTwice { signal: 700 })
+}
+
+test "a process that waits for a signal whose record has been used again goes on at once" {
+    let m = bystanders(2)
+    burn(mut m, 1000, 3.0)
+    assert place_in(m.sim.signal_pages, 300) == NOTHING
+    let t = m.sim.wait(SignalId { index: 300 }, 0)
+    assert m.sim.happened(t)
+    let before = m.sim.executed
+    m.run()
+    assert m.sim.executed == before + 1 && m.sim.now() == 0.0
+    // It counts at once in a condition, too.
+    let any = m.sim.any_of(0, [m.sim.wait(SignalId { index: 301 }, 0), m.sim.wait(SignalId { index: 0 }, 0)])
+    m.run()
+    assert m.sim.happened(any)
+    assert fault_of(move m) == .None
+}
+
+test "the ticket of a wait is over when the record of its signal has been used again" {
+    let m = bystanders(2)
+    burn(mut m, PER_PAGE, 3.0)
+    let s = m.sim.add_signal()
+    let t = m.sim.wait(s, 0)
+    // It lapses, and then its signal happens and goes.
+    m.sim.interrupt(0, 0.0)
+    m.run()
+    churn(mut m.sim, 1)
+    assert place_of(m.sim, t) == NOTHING && !m.sim.happened(t)
+    m.sim.fire(s, 1.0)
+    burn(mut m, 1000, 3.0)
+    assert place_in(m.sim.signal_pages, s.index) == NOTHING
+    assert m.sim.happened(t) && !m.sim.cancel(t) && !m.sim.rejoin(t)
+    assert fault_of(move m) == .None
+}
+
+// The hazard of `execute_signal` again: the first process that is woken adds signals enough for
+// several pages, after it has left the line, which is empty then, by its other wait.
+@derive(Copy)
+priv enum Crowd { Adds { second: Option<Ticket> }, Listens }
+
+impl Process for Crowd {
+    fn step(move p: Crowd, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Crowd>) -> Crowd {
+        match move p {
+            .Adds { second } => {
+                if wake is .Start {
+                    sim.wait(SignalId { index: 0 }, pid)
+                    return Crowd.Adds { second: .Some(sim.wait(SignalId { index: 0 }, pid)) }
+                }
+                if second is .Some(t) { sim.cancel(t) }
+                for _ in 0..3 * PER_PAGE { sim.add_signal() }
+                Crowd.Adds { second: .None }
+            }
+            .Listens => {
+                if wake is .Start { sim.wait(SignalId { index: sim.signal_count - 1 - pid }, pid) }
+                if wake is .Signalled { value, .. } { sim.observe(pid, value) }
+                Crowd.Listens
+            }
+        }
+    }
+
+    fn close(move p: Crowd, pid: u64, mut sim: Sim) {}
+}
+
+test "the record of a signal is not used again while it is told" {
+    let m = Model.new<Crowd>()
+    for _ in 0..PER_PAGE { m.sim.add_signal() }
+    m.spawn(Crowd.Adds { second: .None })
+    m.run()
+    // The rest of the page is over when the turn of signal 0 comes.
+    for i in 1..PER_PAGE { m.sim.fire(SignalId { index: i }, 1.0) }
+    m.run()
+    m.sim.fire(SignalId { index: 0 }, 5.0)
+    m.run()
+    assert m.sim.executed == 2 && place_in(m.sim.signal_pages, 0) == 0
+    // One that had its place would wake these too early, or not at all.
+    for _ in 0..5 { m.spawn(Crowd.Listens) }
+    m.run()
+    let last = m.sim.signal_count
+    for pid in 1..6u64 { m.sim.fire(SignalId { index: last - 1 - pid }, pid.to_f64()) }
+    m.run()
+    assert m.sim.observations.len() == 5
+    for i in 0..5 { assert m.sim.observations[i].value == m.sim.observations[i].key.to_f64() }
+    assert fault_of(move m) == .None
+}
+
+// --- Processes and their ends
+
+// A model whose first `n` processes have ended with their pids as values and whose records have gone,
+// and which has three more that do nothing.
+priv fn veterans(n: u64) -> Model<Player> {
+    assert n % PER_PAGE == 0
+    let m = bystanders(n)
+    for pid in 0..n { m.sim.end(pid, pid.to_f64()) }
+    m.run()
+    for _ in 0..3 { m.spawn(player([])) }
+    m.run()
+    // The next process begins a page, and that is when they go.
+    while place_of_life(m.sim, 0) != NOTHING { m.spawn(player([])) }
+    m.run()
+    m
+}
+
+test "a process whose record has been used again keeps its pid and has ended with its value" {
+    let m = veterans(3 * PER_PAGE)
+    for pid in 0..3 * PER_PAGE {
+        assert place_of_life(m.sim, pid) == NOTHING
+        assert m.sim.has_ended(pid) && m.sim.end_value(pid) == .Some(pid.to_f64())
+    }
+    let alive = m.sim.spawned
+    // The records are used again, and the pids go on.
+    for pid in alive..3 * PER_PAGE + 300 { assert m.spawn(player([])) == pid }
+    m.run()
+    assert m.sim.far[0].lives.len() <= 4 * PER_PAGE
+    assert !m.sim.has_ended(alive) && m.sim.end_value(alive) is .None
+    assert m.sim.end_value(5) == .Some(5.0)
+    assert m.sim.error is .None
+    assert !m.sim.has_ended(3 * PER_PAGE + 300)
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 3 * PER_PAGE + 300 })
+}
+
+test "what a process that has ended cannot do is the same model error after its record has been used again" {
+    for what in 0..6 {
+        for gone in [false, true] {
+            let m = if gone { veterans(PER_PAGE) } else { bystanders(PER_PAGE + 3) }
+            if !gone {
+                m.sim.end(3, 3.0)
+                m.run()
+            }
+            assert (place_of_life(m.sim, 3) == NOTHING) == gone
+            match what {
+                0 => { m.sim.interrupt(3, 0.0) }
+                1 => { m.sim.end(3, 0.0) }
+                2 => { m.sim.hold(3, 1.0) }
+                3 => { m.sim.request(ResourceId { index: 0 }, 3) }
+                4 => { m.sim.await_end(PER_PAGE, 3) }
+                _ => { m.sim.wait(SignalId { index: 0 }, 3) }
+            }
+            assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 3 })
+        }
+    }
+}
+
+test "a process that waits for the end of one whose record has been used again goes on at once" {
+    let m = veterans(PER_PAGE)
+    let me = PER_PAGE
+    let t = m.sim.await_end(7, me)
+    assert m.sim.happened(t)
+    let any = m.sim.any_of(me, [m.sim.await_end(8, me), m.sim.wait(SignalId { index: 0 }, me)])
+    m.run()
+    assert m.sim.happened(any) && m.sim.now() == 0.0
+    assert fault_of(move m) == .None
+}
+
+test "a unit for a process whose record has been used again goes back" {
+    let scripts: Vec<Vec<Do>> = []
+    for _ in 0..PER_PAGE { scripts.push([]) }
+    scripts.push([.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Sleep, .Release])
+    let user = PER_PAGE
+    let m = play_model(scripts)
+    m.run()
+    let r = ResourceId { index: 0 }
+    // Process 4 leaves a request behind.
+    m.sim.request(r, 4)
+    for pid in 0..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    while place_of_life(m.sim, 4) != NOTHING { m.spawn(player([])) }
+    m.run()
+    assert m.sim.error is .None && m.sim.in_use(r) == 1 && m.sim.queue_len(r) == 1
+    m.sim.hold(user, 1.0)
+    m.run()
+    // As it is for a process whose record has not gone.
+    assert m.sim.in_use(r) == 0 && m.sim.queue_len(r) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 4, resource: 0 })
+}
+
+// Processes of which many end, and which note their steps and when they are closed.
+@derive(Copy)
+priv enum Clan { Head { rounds: u64 }, Kid { left: u64 }, Watch { pid: u64 } }
+
+impl Process for Clan {
+    fn step(move p: Clan, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Clan>) -> Clan {
+        sim.observe(pid, sim.now())
+        match move p {
+            .Head { rounds } => {
+                if wake is .Signalled { .. } || rounds == 0 { return Clan.Head { rounds } }
+                // Up to four in a step, so that pages also change in the middle of one. The 97th kid
+                // lives for long.
+                for i in 0..rounds % 5 { sim.spawn(mut born, Clan.Kid { left: if (rounds + i) % 97 == 0 { 400 } else { (rounds + i) % 3 } }) }
+                if rounds % 50 == 0 { sim.spawn(mut born, Clan.Watch { pid: sim.spawned - 1 }) }
+                sim.hold(pid, 1.0)
+                Clan.Head { rounds: rounds - 1 }
+            }
+            .Kid { left } => {
+                if left == 0 { sim.end(pid, (pid % 7).to_f64()) } else { sim.hold(pid, 1.0) }
+                Clan.Kid { left: if left == 0 { 0 } else { left - 1 } }
+            }
+            .Watch { pid: whom } => {
+                if wake is .Start { sim.await_end(whom, pid) }
+                if wake is .Ended { value, .. } {
+                    sim.observe(pid, value)
+                    sim.end(pid, 1.0)
+                }
+                Clan.Watch { pid: whom }
+            }
+        }
+    }
+
+    fn close(move p: Clan, pid: u64, mut sim: Sim) {
+        let kind: f64 = match p {
+            .Head { .. } => 1.0,
+            .Kid { .. } => 2.0,
+            .Watch { .. } => 3.0
+        }
+        sim.observe(1000000 + pid, kind)
+    }
+}
+
+priv fn clan(room: u64) -> (Report, u64) fails { ModelError } {
+    let m = Model.new<Clan>()
+    m.sim.room = room
+    m.spawn(Clan.Head { rounds: 3000 })
+    m.run()
+    // Some more from outside, which can find no room at the end.
+    for i in 0..600 {
+        m.spawn(Clan.Kid { left: i % 2 })
+        if i % 100 == 0 { m.run() }
+    }
+    m.run()
+    let gone = if m.sim.far.is_empty() { 0 } else { m.sim.far[0].pages.starts.len() - m.sim.far[0].lives.len() / PER_PAGE }
+    let report = Model.finish(move m)?
+    (report, gone)
+}
+
+test "nothing changes for a model whose processes come and go when their records are used again" {
+    let (a, none) = clan(std.u64.MAX)?
+    let (b, gone) = clan(PER_PAGE)?
+    assert none == 0 && gone >= 10
+    assert a.events == b.events && a.unfinished == b.unfinished && a.now == b.now
+    assert a.observations.len() == b.observations.len()
+    for i in 0..a.observations.len() {
+        assert a.observations[i].key == b.observations[i].key && a.observations[i].value == b.observations[i].value
+    }
+    // Everybody is closed once, in the order of the pids.
+    let pid: u64 = 0
+    for o in b.observations {
+        if o.key < 1000000 { continue }
+        assert o.key == 1000000 + pid
+        pid += 1
+    }
+    assert pid > 6000
+}
+
+// A process that waits for the end of number 0 and has many children when it comes, whose ends
+// are asked for at once.
+@derive(Copy)
+priv enum Brood { Mother, Idle, Stray { put: bool } }
+
+impl Process for Brood {
+    fn step(move p: Brood, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Brood>) -> Brood {
+        match p {
+            .Mother => {
+                if wake is .Start { sim.await_end(0, pid) }
+                if wake is .Ended { .. } {
+                    for _ in 0..3 * PER_PAGE {
+                        let child = sim.spawn(mut born, Brood.Idle)
+                        if child % 100 == 0 { sim.await_end(child, pid) }
+                    }
+                }
+            }
+            .Stray { put } => {
+                if put { born.push_linear(Brood.Idle) }
+                sim.hold(pid, 1.0)
+            }
+            .Idle => {}
+        }
+        p
+    }
+
+    fn close(move p: Brood, pid: u64, mut sim: Sim) { sim.observe(pid, 0.0) }
+}
+
+test "the record of a process is not used again while its end is told" {
+    let m = Model.new<Brood>()
+    for _ in 0..PER_PAGE { m.spawn(Brood.Idle) }
+    m.spawn(Brood.Mother)
+    m.spawn(Brood.Mother)
+    m.run()
+    for pid in 1..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    m.sim.room = 0
+    m.sim.end(0, 0.0)
+    m.sim.room = PER_PAGE + 2
+    m.run()
+    assert m.sim.spawned == 7 * PER_PAGE + 2 && m.sim.error is .None
+    let n = Model.finish(move m)?.observations.len()
+    assert n == 7 * PER_PAGE + 2
+}
+
+test "a child without a pid is a model error after records have been used again" {
+    let m = Model.new<Brood>()
+    for _ in 0..PER_PAGE { m.spawn(Brood.Idle) }
+    m.run()
+    for pid in 0..PER_PAGE { m.sim.end(pid, 0.0) }
+    m.run()
+    let stray = m.spawn(Brood.Stray { put: true })
+    m.run()
+    assert stray == PER_PAGE && !m.sim.far.is_empty()
+    assert m.sim.error == .Some(ModelError.BadSpawn { pid: stray })
+    // It is closed all the same.
+    m.sim.error = .None
+    assert Model.finish(move m)?.observations.len() == PER_PAGE + 2
+}
+
+// A process whose `close` does nothing that matters. It counts, so that the test can see it.
+@derive(Copy)
+priv enum Mayfly { Queen, Fly, Drone }
+
+impl Process for Mayfly {
+    fn step(move p: Mayfly, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Mayfly>) -> Mayfly {
+        match p {
+            .Queen => {
+                sim.spawn(mut born, if sim.spawned % 500 == 0 { Mayfly.Drone } else { Mayfly.Fly })
+                if sim.spawned < 3000 { sim.hold(pid, 1.0) }
+            }
+            .Fly => { sim.end(pid, 0.0) }
+            .Drone => {}
+        }
+        p
+    }
+
+    fn close(move p: Mayfly, pid: u64, mut sim: Sim) { sim.observe(pid, 0.0) }
+    fn closes_quietly() -> bool { true }
+}
+
+test "a process that closes quietly is closed once, and early only if it has ended" {
+    let m = Model.new<Mayfly>()
+    m.spawn(Mayfly.Queen)
+    m.run()
+    let early = m.sim.observations.len()
+    assert early > 1000 && m.sim.far[0].lives.len() < 3000
+    for o in m.sim.observations { assert o.key != 0 && o.key % 500 != 0 }
+    let times: Vec<u64> = Vec.filled(3000, 0)
+    for o in Model.finish(move m)?.observations { times[o.key] += 1 }
+    for n in times { assert n == 1 }
+}
+
+// Otherwise the work of a run would grow with the square of its length. Two pages at a time are begun
+// here, and one is never over: that of the process that waits for the ends, or the first signal.
+test "a search for records looks only at pages whose records are there" {
+    let m = bystanders(1)
+    m.sim.add_signal()
+    for _ in 0..200 {
+        burn(mut m, 256, 0.0)
+        assert m.sim.signal_pages.here.len() <= 4
+    }
+    assert m.sim.signal_pages.starts.len() == 201 && m.sim.signals.len() <= 4 * PER_PAGE
+    let _ = Model.finish(move m)?
+
+    let flies = Model.new<Mayfly>()
+    flies.spawn(Mayfly.Queen)
+    flies.run()
+    // The queen and the drones keep 6 pages of the 12.
+    let pages = flies.sim.far[0].pages
+    assert pages.starts.len() == 12 && pages.here.len() == flies.sim.far[0].lives.len() / PER_PAGE - pages.free.len()
+    for i in 0..pages.here.len() { assert pages.starts[pages.here[i]] < GONE && (i == 0 || pages.here[i - 1] < pages.here[i]) }
+    let _ = Model.finish(move flies)?
+}

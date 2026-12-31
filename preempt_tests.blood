@@ -424,23 +424,21 @@ priv fn pick_up(mut sim: Sim, t: Ticket) -> bool {
     false
 }
 
-// Rules 7.8 and 7.10. SimPy frees a request that nobody refers to any more. A ticket can be kept
-// without the kernel knowing, so it remembers the last few lost requests of a process.
-test "a process that asks again and again can still leave its latest lost requests" {
-    for rounds in [1u64, 7, 8, 9, 30] {
+// Rules 7.8 and 7.10. In SimPy the program can release a lost request as long as it refers to it. The
+// kernel uses the records again and remembers what is left to know in `Gone.lost`.
+test "a process that asks again and again can still leave all its lost requests" {
+    for rounds in [1u64, 7, 8, 9, 30, 3000] {
         let m = idlers(2)
         let r = m.sim.add_preemptive_resource(1)
         let lost: Vec<Ticket> = []
         for _ in 0..rounds {
             for t in lose_requests(mut m, r, 1) { lost.push(t) }
         }
-        // The two asks of the last round, and eight more.
         assert m.sim.asks.len() <= 10
         for i in 0..rounds {
             assert m.sim.happened(lost[i])
             assert !m.sim.cancel(lost[i])
-            // The last round has made its request before it lost it.
-            assert m.sim.leave(lost[i]) == (i + 9 >= rounds)
+            assert m.sim.leave(lost[i])
             assert !m.sim.leave(lost[i])
         }
         assert m.sim.asks.len() == m.sim.free_asks.len()
@@ -448,20 +446,22 @@ test "a process that asks again and again can still leave its latest lost reques
     }
 }
 
-test "the unit of a lost request can be collected for as long as the request is remembered" {
+test "the unit of a lost request can be collected at any time, once" {
     let m = idlers(2)
     let r = m.sim.add_preemptive_resource(1)
     let first = lose_requests(mut m, r, 1)
     let last = first.clone()
-    for _ in 0..9 { last = lose_requests(mut m, r, 1) }
-    assert !pick_up(mut m.sim, first[0])
+    for _ in 0..40 { last = lose_requests(mut m, r, 1) }
+    // The first one is gone, and its slot has another ask by now.
+    assert m.sim.asks[first[0].slot].serial != first[0].serial
+    assert pick_up(mut m.sim, first[0])
+    assert !pick_up(mut m.sim, first[0]) && !m.sim.leave(first[0])
     assert pick_up(mut m.sim, last[0])
     assert m.sim.in_use(r) == 0
     assert !pick_up(mut m.sim, last[0])
     let _ = Model.finish(move m)?
 }
 
-// The requests are forgotten when the process asks again, and not when it loses them.
 test "a process can leave any number of requests that it lost at one instant" {
     let m = idlers(21)
     let r = m.sim.add_preemptive_resource(20)
@@ -475,7 +475,7 @@ test "a process can leave any number of requests that it lost at one instant" {
     m.run()
     let left: u64 = 0
     for old in again { if m.sim.leave(old) { left += 1 } }
-    assert left == 8
+    assert left == 20
     assert m.sim.asks.len() == m.sim.free_asks.len()
     let _ = Model.finish(move m)?
 }

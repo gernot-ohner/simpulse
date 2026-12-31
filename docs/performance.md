@@ -159,6 +159,71 @@ out:
 - The checks of resource ids do not show up in the samples. They are inline, so a small cost would be
   hidden in their callers.
 
+## Records that are used again
+
+Measured on the branch `bounded-memory`, which starts from `5a11c16`, the kernel that is "now" above.
+How it works is in `docs/m3-design.md`, section 7.
+
+Memory of the whole program after 1,000,000 rounds of a loop, in MB (largest resident size; a program
+that does nothing takes 1.6):
+
+| in each round | `5a11c16` | now | after 10,000,000 |
+|---|---|---|---|
+| a process is spawned and ends | 248.2 | 88.0 | 862 |
+| the same, and the process type `closes_quietly` | 248.2 | 2.2 | 3.1 |
+| `any_of([wait(s), hold(1)])`, and `s` never fires | 229.5 | 1.8 | 1.9 |
+| a `wait` is interrupted | 132.0 | 1.8 | 1.9 |
+| an `await_end` is interrupted | 132.0 | 1.8 | 1.9 |
+| a long hold is cancelled at once | 82.6 | 1.7 | 1.7 |
+| a condition whose members are cancelled | 98.7 | 1.8 | 1.9 |
+| `add_signal` and `fire`, always with the same value | 66.4 | 1.9 | 2.2 |
+| the same, each with a value of its own | 66.5 | 12.9 | 110.7 |
+| `any_of([all_of([wait(s), wait(s)]), hold(1)])` | 458.9 | 2.3 | 14.4 |
+| a request behind a blocked one is cancelled | 116.9 | 1.7 | 1.7 |
+
+The 88 MB are the last states of the processes, which `Model.finish` has to close: 88 bytes each in this
+program. The loop with two conditions keeps up to two bits for each condition and one for each wait.
+A long hold took 115 MB in the review of M3; the calendar of the speed work had brought that to 82.6.
+
+The benchmarks, for 1,000,000 units (`blood profile`, both measured in one session):
+
+| | instructions, `5a11c16` | now | change | allocations | cycles |
+|---|---|---|---|---|---|
+| queue | 2.103 B | 2.088 B | −0.7 % | 125, 125 | 424 M, 417 M |
+| renege | 3.660 B | 3.640 B | −0.5 % | 124, 124 | 954 M, 920 M |
+| fan-out | 371.8 M | 357.5 M | −3.8 % | 75, 77 | 62.7 M, 52.7 M |
+| single: hold | 341.1 M | 319.3 M | −6.4 % | 9, 9 | 54.1 M, 53.1 M |
+| single: spawn | 373.5 M | 372.1 M | −0.4 % | 42, 42 | 90.5 M, 84.4 M |
+| single: request | 743.2 M | 747.5 M | +0.6 % | 10, 10 | 108.6 M, 114.0 M |
+
+No process ends in these models, so they do not show what it costs to use the record of a process or a
+signal again. The loops above do. Millions of instructions for 1,000,000 rounds, and seconds for 3,000,000
+(median of 7):
+
+| loop | instructions, `5a11c16` | now | time | now |
+|---|---|---|---|---|
+| spawned and ends | 1,768 | 2,422 | 0.27 | 0.42 |
+| `any_of([wait(s), hold(1)])` | 1,707 | 1,954 | 0.23 | 0.26 |
+| interrupted `wait` | 1,031 | 1,209 | 0.17 | 0.16 |
+| interrupted `await_end` | 1,081 | 1,282 | 0.18 | 0.17 |
+| cancelled hold | 2,437 | 825 | 0.58 | 0.11 |
+| condition without members | 1,293 | 1,280 | 0.18 | 0.18 |
+| `add_signal` and `fire` | 689 | 724 | 0.09 | 0.12 |
+| two conditions | 2,757 | 3,598 | 0.38 | 0.50 |
+
+**So a model in which many processes end pays about 650 instructions more for each of them** once the
+first 256 have gone: the search, moving the state away, and one more look for each access.
+
+### What the compiler puts inline
+
+Small functions on the way of every event have `@inline(always)` now. Without it the instruction count of
+renege changed by up to 5 % after edits that had nothing to do with it. The compiler splits a program into
+parts, and a function can be put inline in another part only if its body is copied there. There is a limit to
+what is copied. What is beyond it is called, `@inline(always)` or not. So more hints are not better: with a
+few too many, the loop that executes the events lost five small functions and renege rose by 4 %. What
+helped was to take hints from functions that are not on the way, and to write out the innermost ones by hand
+(`next_entry`). If a count jumps after a harmless change, look for calls to small functions in the loop first.
+
 ## Taken back
 
 `db6a6a6` wrote a new listener once, with its place in the line, instead of writing it and then
@@ -203,7 +268,8 @@ The work stopped after four failures in a row.
 
 - The short way in `enlist`, `Model.run` out of line, and the four inline helpers of the last table
   together. Each is small and safe, and just under the bar.
-- Make `Life` smaller again. `kept` and `lost` are rarely used and could be in a table of their own.
+- Make `Life` smaller again. `lost` is gone; `kept` is rarely used and could be in a table of its own.
+- Make it cheaper to use the record of a process again (see "Records that are used again").
 - Grant a free unit without putting the request into the queue first. In the queue benchmark only
   about 9 % of the requests find a free unit, so a less loaded model should be measured too.
 - Do not put a granted unit into the list of its process if the process collects it in the same step.
@@ -221,5 +287,5 @@ The work stopped after four failures in a row.
   function to read it would settle this, but it changes the public interface.
 - **What the optimisations assume about slots.** An event made with `post` cannot be cancelled and
   names its ask, condition, signal, resource or process by index alone. That record must not be used
-  for anything else before the event has been executed. `Model.adopt` appends new processes, so
-  a pid has to be the position in `procs`; the check for `BadSpawn` compares the two lengths.
+  for anything else before the event has been executed. The searches for records keep to that; see
+  `docs/m3-design.md`, section 7, "What a search leaves alone".

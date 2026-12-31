@@ -1,0 +1,74 @@
+namespace simpulse
+
+// What the kernel still has to know about a ticket when its record has been used again. Records
+// go by serial number, and no two waits have the same one, so a ticket whose number is not in the
+// record that it names is of a wait that is gone. Almost always it is then over. The few that
+// are not over have a mark here, one bit for each serial number. A stretch of numbers in which all
+// that matter have the same mark takes a single word, so a model that does the same thing again and
+// again needs next to nothing.
+priv struct Marks {
+    // For each PAGE numbers: what they are, or BLOCKS plus the number of a block of `bits`.
+    pages: Vec<u32>,
+    bits: Vec<u64>,
+}
+
+priv const PAGE: u64 = 4096
+// The words of a block, and how many pages and blocks there is room for at first.
+priv const WORDS: u64 = 64
+priv const FIRST_ROOM: u64 = 32
+
+// Nothing has been noted yet.
+priv const BLANK: u32 = 0
+// Everything that has been noted is without a mark, or has one.
+priv const NONE_MARKED: u32 = 1
+priv const ALL_MARKED: u32 = 2
+priv const BLOCKS: u32 = 3
+
+priv fn no_marks() -> Marks { Marks { pages: [], bits: [] } }
+
+// Whether `serial` has a mark. Only for a number that has been noted; the answer for any other
+// means nothing.
+priv fn is_marked(m: Marks, serial: u64) -> bool {
+    let at = serial / PAGE
+    if at >= m.pages.len() { return false }
+    let page = m.pages[at]
+    if page < BLOCKS { return page == ALL_MARKED }
+    let word = m.bits[(page - BLOCKS).to_u64() * WORDS + serial % PAGE / 64]
+    (word >> (serial % 64)) & 1 == 1
+}
+
+// Notes that `serial` has a mark, or that it has none. `latest` is the latest serial number. Nothing
+// is written down before the first mark, so that a model without any does not pay for this.
+@inline
+priv fn note(mut m: Marks, serial: u64, mark: bool, latest: u64) {
+    if m.pages.is_empty() && !mark { return }
+    let at = serial / PAGE
+    let same = if mark { ALL_MARKED } else { NONE_MARKED }
+    if at < m.pages.len() && m.pages[at] == same { return }
+    note_other(mut m, serial, mark, latest)
+}
+
+@inline(never)
+priv fn note_other(mut m: Marks, serial: u64, mark: bool, latest: u64) {
+    let at = serial / PAGE
+    if m.pages.is_empty() {
+        m.pages = Vec.with_capacity(latest / PAGE + FIRST_ROOM)
+        for _ in 0..latest / PAGE + 1 { m.pages.push(NONE_MARKED) }
+    }
+    for _ in m.pages.len()..at + 1 { m.pages.push(BLANK) }
+    let page = m.pages[at]
+    if page == BLANK {
+        m.pages[at] = if mark { ALL_MARKED } else { NONE_MARKED }
+        return
+    }
+    if page < BLOCKS {
+        let rest = if page == ALL_MARKED { std.u64.MAX } else { 0 }
+        page = BLOCKS + (m.bits.len() / WORDS).to_u32()
+        m.pages[at] = page
+        if m.bits.is_empty() { m.bits = Vec.with_capacity(FIRST_ROOM * WORDS) }
+        for _ in 0..WORDS { m.bits.push(rest) }
+    }
+    let word = (page - BLOCKS).to_u64() * WORDS + serial % PAGE / 64
+    let bit: u64 = 1 << (serial % 64)
+    m.bits[word] = if mark { m.bits[word] | bit } else { m.bits[word] & ~bit }
+}

@@ -516,8 +516,9 @@ priv fn cancel_at_random(seed: u64, lasting: u64) -> (u64, u64) fails { ModelErr
                 place += 1
             }
             line.insert(place, (priority, now, preempt, t)) catch { NotFound { .. } => { assert false } }
-            // At most as many cancelled requests as others, and the one that has just come.
-            assert m.sim.ranked[0].line.len() <= 2 * line.len()
+            // At most as many cancelled requests as there ever were others and a few. The others are
+            // the line, the one that has just come, and all that were served, whose events wait.
+            assert m.sim.ranked[0].line.len() <= 2 * (longest + served + 2) + FEW + 1
         } else if roll < 50 + 5 * (10 - lasting) {
             if line.is_empty() { continue }
             let at = state / 1600 % line.len()
