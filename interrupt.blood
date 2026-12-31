@@ -4,7 +4,7 @@ namespace simpulse
 @derive(Copy)
 priv struct Life {
     // Raised when the process is interrupted or ends. A wait counts only while the process
-    // has the epoch in which it began to wait; see `link_to`.
+    // has the epoch in which it began to wait; see link.blood.
     epoch: u64,
     ended: bool,
     // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.

@@ -239,13 +239,13 @@ Not every event has to exist in a reimplementation. One that, when it is process
 
 5.10. The value of a nested condition is flat. It lists the processed leaves in the order in which they were written, never an inner condition, and includes leaves of inner conditions that were not met. Source: events.py:559-567. Case: `05_condition_nested_value`.
 
-5.11. When an outer condition is processed, all inner conditions are detached from their operands. An inner condition that has not fired by then never fires, and a process that waits for it directly waits for ever. Source: events.py:571, 585-589. Cases: `05_condition_shared_inner_dies`, `05_condition_fired_inner_survives`.
+5.11. When an outer condition is processed, all inner conditions are detached from their operands. An inner condition that has not fired by then never fires, and a process that waits for it directly waits for ever. That is so even if nobody waits for the outer condition any more. Until the outer condition is processed the inner one counts, though the outer one may be triggered. Source: events.py:571, 585-589. Cases: `05_condition_shared_inner_dies`, `05_condition_fired_inner_survives`, `05_condition_back_to_a_part`, `05_condition_outer_triggered_inner_taken`, `05_condition_dead_inner_with_unit`.
 
 5.12. The first operand that fails makes the condition fail, AllOf too, without waiting for the others. That operand is defused; the waiter gets its exception one event later. Source: events.py:599-602. Case: `05_condition_operand_fails`.
 
 5.13. An operand that fails when the condition is already triggered is not defused and stops the run. This holds for a second failure at the same instant, though the waiter would have handled it, and for a failure long after AnyOf fired. Source: events.py:594-595, 585-587; core.py:206. Cases: `05_condition_two_failures`, `05_condition_late_failure`.
 
-5.14. Interrupting a process that waits for a condition does not dissolve the condition. It goes on collecting, fires later and resumes nobody. The process can yield it again, and if it is over by then goes on at once with its value. Source: events.py:309, 431-436. Cases: `05_condition_interrupted`, `05_condition_collects_while_away`.
+5.14. Interrupting a process that waits for a condition does not dissolve the condition. It goes on collecting, fires later and resumes nobody. The process can yield it again, and if it is over by then goes on at once with its value. Source: events.py:309, 431-436. Cases: `05_condition_interrupted`, `05_condition_collects_while_away`, `05_condition_back_to_a_part`.
 
 **Traps**
 

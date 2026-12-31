@@ -48,7 +48,7 @@ priv struct Ask {
     // The process tried to cancel it when it was too late for that. It wants to hear of a unit
     // then, so that it can give it back, and it does not want an item.
     refused: bool,
-    // Who hears of it; see `link_to`.
+    // Who hears of it; see link.blood.
     link: u64,
     // The next ask in the same list of the process, `Life.parked` or `Life.kept`, or NOTHING.
     next: u64,
@@ -77,8 +77,7 @@ priv fn serve(mut sim: Sim, slot: u64) {
 priv fn free_ask(mut sim: Sim, slot: u64) {
     sim.asks[slot].state = .Over
     sim.free_asks.push(slot)
-    let link = sim.asks[slot].link
-    if link % 2 == 1 { drop_member(mut sim, link / 2) }
+    let _ = leave_conditions(mut sim, sim.asks[slot].link)
 }
 
 // The event of the ask has been executed: the unit or the item waits at the ask, among those
@@ -126,8 +125,8 @@ priv enum Fate {
 priv fn fate_of(sim: Sim, ask: Ask) -> Fate {
     if sim.lives[ask.pid].ended { return .IsLost }
     if ask.link % 2 == 0 { return if ask.link == UNHEARD { .IsKept } else { .IsLost } }
-    if is_live(sim, ask.link / 2) { return .Stays }
-    if is_left(sim, ask.link / 2) { .IsKept } else { .IsLost }
+    if leads_to(sim, ask.link, .Awaited) { return .Stays }
+    if leads_to(sim, ask.link, .Left) { .IsKept } else { .IsLost }
 }
 
 // The unit or the item of a parked or spent ask has gone, and with it the ask.
@@ -164,7 +163,7 @@ priv fn spend(mut sim: Sim, slot: u64) {
     let link = sim.asks[slot].link
     sim.asks[slot].state = .Spent
     sim.asks[slot].link = NO_LINK
-    if link % 2 == 1 { drop_member(mut sim, link / 2) }
+    let _ = leave_conditions(mut sim, link)
 }
 
 // See `Sim.cancel`. As in SimPy, no event is made and nobody else is served. The queue that

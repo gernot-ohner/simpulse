@@ -19,7 +19,7 @@ priv enum Shape {
     AllTwice,
     AnyOfNone,
     AllOfNone,
-    // a & b, given b | c already, which is refused.
+    // a & b, with b | c already. The process waits for both.
     Shared,
 }
 
@@ -312,10 +312,9 @@ test "a condition without members is met at once, by an event" {
     }
 }
 
-test "one hold cannot be in two conditions that the process waits for" {
-    let m = choice(1.0, 2.0, 3.0, .Shared)
-    m.run()
-    assert fault_of(move m) == .Some(ModelError.TicketInUse { pid: 0 })
+// `b` decides both, and the older one hears of it first.
+test "one hold can be in two conditions that the process waits for" {
+    assert verdict(choice(1.0, 2.0, 3.0, .Shared))? == "5@2.0 2@2.0 1@2.0 2@2.0 110.0 110.0 "
 }
 
 // Rules 5.6 and 5.14. The interrupt at 4 takes the process away from its first condition. By

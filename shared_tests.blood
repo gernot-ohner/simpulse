@@ -1,0 +1,165 @@
+namespace simpulse
+
+// One wait that several listen to: the conditions that it is in and the process itself. SimPy
+// keeps a list of callbacks with each event.
+
+// Process 0 plays `script`, and process 1 interrupts it at 1.
+priv fn hit_once(move script: Vec<Do>) -> Model<Player> { play_model([script, [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }]]) }
+
+// Holds of 2 and 3 in the inner condition 4, and in the outer condition 5 a hold of `limit`.
+priv fn two_levels(limit: f64, all: bool, then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [.Hold { d: 2.0, to: 1 }, .Hold { d: 3.0, to: 2 }, .Hold { d: limit, to: 3 }, .AllOf { of: 21, to: 4 }]
+    script.push(if all { .AllOf { of: 43, to: 5 } } else { .AnyOf { of: 43, to: 5 } })
+    script.push(.Sleep)
+    for d in then { script.push(d) }
+    hit_once(move script)
+}
+
+// Case 05_condition_back_to_a_part, process p.
+test "a process can wait for a member, then for the inner condition and then for the whole" {
+    let log = play(two_levels(5.0, true, [.Rejoin { t: 1 }, .Sleep, .Rejoin { t: 4 }, .Sleep, .Rejoin { t: 5 }, .Sleep, .Look { t: 3 }]))
+    assert log == "1:hold1@1.0 0:hit0@1.0 0:rejoin1=1.0@1.0 0:hold1@2.0 0:rejoin4=1.0@2.0 0:met4@3.0 0:rejoin5=1.0@3.0 0:met5@5.0 0:over3=1.0@5.0 "
+}
+
+// The same case, process q.
+test "the outer condition kills the inner one that the process has gone back to" {
+    let m = two_levels(2.0, false, [.Rejoin { t: 4 }, .Sleep])
+    m.run()
+    assert play_words(m.sim) == "1:hold1@1.0 0:hit0@1.0 0:rejoin4=1.0@1.0 "
+    let r = Model.finish(move m)?
+    assert r.now == 3.0
+    // It waits for ever.
+    assert r.unfinished == 1
+}
+
+test "an inner condition can be used in a new condition, and the old one still counts" {
+    let log = play(two_levels(5.0, true, [.Hold { d: 9.0, to: 6 }, .AnyOf { of: 46, to: 7 }, .Sleep, .Rejoin { t: 5 }, .Sleep]))
+    assert log == "1:hold1@1.0 0:hit0@1.0 0:met7@3.0 0:rejoin5=1.0@3.0 0:met5@5.0 "
+    // The old one is over at 2, and with it the inner condition.
+    let dead = play(two_levels(2.0, false, [.Hold { d: 9.0, to: 6 }, .AnyOf { of: 46, to: 7 }, .Sleep, .Look { t: 4 }]))
+    assert dead == "1:hold1@1.0 0:hit0@1.0 0:met7@10.0 0:over4=0.0@10.0 "
+}
+
+// Case 05_condition_shared_operands, process p.
+test "a wait can be in two conditions that the process waits for" {
+    let log = play(play_model([[.Hold { d: 2.0, to: 1 }, .Hold { d: 9.0, to: 2 }, .Hold { d: 3.0, to: 3 }, .AllOf { of: 21, to: 4 }, .AllOf { of: 31, to: 5 }, .AnyOf { of: 54, to: 6 }, .Sleep, .Look { t: 1 }, .Look { t: 2 }, .Look { t: 3 }, .Look { t: 5 }]]))
+    assert log == "0:met6@3.0 0:over1=1.0@3.0 0:over2=0.0@3.0 0:over3=1.0@3.0 0:over5=1.0@3.0 "
+}
+
+// The same case, processes q and r. Process 2 begins to wait for the signal between the two conditions.
+test "each condition has its own place in the line of a signal" {
+    let m = hit_once([
+        .Wait { s: 0, to: 1 }, .Wait { s: 1, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .AnyOf { of: 21, to: 4 }, .Rejoin { t: 3 }, .Sleep, .Look { t: 4 },
+        .Rejoin { t: 4 }, .Sleep,
+    ])
+    m.spawn(player([.Hold { d: 0.5, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .Sleep, .Hold { d: 0.0, to: 3 }, .Sleep]))
+    m.spawn(player([.Hold { d: 4.0, to: 1 }, .Sleep, .Fire { s: 0 }]))
+    assert play(move m) == "2:hold1@0.5 1:hold1@1.0 0:hit0@1.0 0:rejoin3=1.0@1.0 3:hold1@4.0 2:signal2@4.0 0:met3@4.0 0:over4=0.0@4.0 0:rejoin4=1.0@4.0 2:hold3@4.0 0:met4@4.0 "
+}
+
+// A process that goes back to the signal alone is last in line, and the condition keeps its place.
+test "a process can wait for a signal that a condition waits for too" {
+    let m = hit_once([.Wait { s: 0, to: 1 }, .Wait { s: 1, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Rejoin { t: 1 }, .Sleep, .Rejoin { t: 3 }, .Sleep])
+    m.spawn(player([.Hold { d: 1.5, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .Sleep]))
+    m.spawn(player([.Hold { d: 4.0, to: 1 }, .Sleep, .Fire { s: 0 }]))
+    assert play(move m) == "1:hold1@1.0 0:hit0@1.0 0:rejoin1=1.0@1.0 2:hold1@1.5 3:hold1@4.0 0:signal1@4.0 0:rejoin3=1.0@4.0 2:signal2@4.0 0:met3@4.0 "
+}
+
+// Interrupted twice, it goes back to the signal twice and is woken once.
+test "a process that goes back to a signal again is in its line once" {
+    let m = hit_once([.Wait { s: 0, to: 1 }, .Wait { s: 1, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Rejoin { t: 1 }, .Sleep, .Rejoin { t: 1 }, .Sleep])
+    m.spawn(player([.Hold { d: 2.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }, .Hold { d: 2.0, to: 1 }, .Sleep, .Fire { s: 0 }]))
+    m.run()
+    assert m.sim.listeners.len() == 3
+    assert m.sim.free_listeners.len() == 2
+    assert play_words(m.sim) == "1:hold1@1.0 0:hit0@1.0 0:rejoin1=1.0@1.0 2:hold1@2.0 0:hit0@2.0 0:rejoin1=1.0@2.0 2:hold1@4.0 0:signal1@4.0 "
+    assert Model.finish(move m)?.unfinished == 0
+}
+
+test "a wait that is cancelled leaves all its conditions" {
+    let m = hit_once([
+        .Wait { s: 0, to: 1 }, .Hold { d: 9.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .AnyOf { of: 21, to: 4 }, .Cancel { t: 1 }, .Cancel { t: 2 }, .Cancel { t: 3 },
+        .Cancel { t: 4 }, .Fire { s: 0 }, .Hold { d: 3.0, to: 5 }, .Sleep,
+    ])
+    m.run()
+    assert m.sim.free_groups.len() == m.sim.groups.len()
+    assert m.sim.free_listeners.len() == m.sim.listeners.len()
+    assert m.sim.free_forks.len() == m.sim.forks.len()
+    assert play(move m) == "1:hold1@1.0 0:hit0@1.0 0:cancel1=1.0@1.0 0:cancel2=1.0@1.0 0:cancel3=1.0@1.0 0:cancel4=1.0@1.0 0:hold5@4.0 "
+}
+
+// The unit comes at 0. The process hears of the second condition and does not collect it, and
+// the first one still has it.
+test "a unit stays as long as one of its conditions keeps it" {
+    let back: Vec<Do> = [
+        .Ask { r: 0, to: 1 }, .Hold { d: 5.0, to: 2 }, .AllOf { of: 21, to: 3 }, .Sleep, .Hold { d: 2.0, to: 4 }, .AllOf { of: 41, to: 5 }, .Sleep, .Rejoin { t: 3 }, .Sleep,
+        .Collect { t: 1 }, .Release,
+    ]
+    assert play(hit_once(move back)) == "1:hold1@1.0 0:hit0@1.0 0:met5@3.0 0:rejoin3=1.0@3.0 0:met3@5.0 0:unit1=1.0@5.0 "
+    // Without the way back it is lost, as soon as the first condition is given up.
+    let gone: Vec<Do> = [
+        .Ask { r: 0, to: 1 }, .Hold { d: 5.0, to: 2 }, .AllOf { of: 21, to: 3 }, .Sleep, .Hold { d: 2.0, to: 4 }, .AllOf { of: 41, to: 5 }, .Sleep, .Cancel { t: 3 },
+        .Hold { d: 1.0, to: 6 }, .Sleep,
+    ]
+    assert play(hit_once(move gone)) == "1:hold1@1.0 0:hit0@1.0 0:met5@3.0 0:cancel3=1.0@3.0 ModelError.UncollectedGrant { pid: 0, resource: 0 }"
+}
+
+// A request that a process tries again and again: every round makes a new condition with it.
+test "a wait that is used in many conditions keeps no record of those that are over" {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Wait { s: 0, to: 2 }, .Wait { s: 1, to: 6 }, .AllOf { of: 6, to: 7 }]
+    for _ in 0..50 {
+        script.push(.Hold { d: 1.0, to: 3 })
+        script.push(.AnyOf { of: 7321, to: 4 })
+        script.push(.Sleep)
+    }
+    script.push(.Fire { s: 0 })
+    script.push(.Leave { t: 1 })
+    let m = play_model([[.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 99.0, to: 1 }, .Sleep, .Release], script])
+    m.run()
+    assert m.sim.groups.len() <= 3
+    assert m.sim.forks.len() <= 6
+    assert m.sim.listeners.len() == 2
+    assert Model.finish(move m)?.now == 99.0
+}
+
+// Case 05_condition_dead_inner_with_unit. Ticket 4 is the inner condition.
+test "a process in a dead condition is undisturbed until an interrupt gets it out" {
+    let m = play_model([
+        [.Ask { r: 1, to: 1 }, .Sleep, .CollectNow, .Hold { d: 3.0, to: 2 }, .Sleep, .Release],
+        [
+            .Ask { r: 0, to: 1 }, .Ask { r: 1, to: 2 }, .Wait { s: 0, to: 3 }, .AllOf { of: 321, to: 4 }, .Hold { d: 1.0, to: 5 }, .AnyOf { of: 45, to: 6 }, .Sleep,
+            .Rejoin { t: 4 }, .Sleep, .Collect { t: 1 }, .Collect { t: 2 }, .Release, .Release, .Hold { d: 1.0, to: 5 }, .Sleep, .Count { r: 0 }, .Count { r: 1 },
+        ],
+        [.Hold { d: 5.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }],
+    ])
+    m.run_until(4.0)
+    assert m.sim.in_use(ResourceId { index: 1 }) == 1
+    let log = play_of_one(move m)
+    assert log == "1:met6@1.0 1:rejoin4=1.0@1.0 1:hit0@5.0 1:unit1=1.0@5.0 1:unit2=1.0@5.0 1:hold5@6.0 1:used0=0.0@6.0 1:queue0=0.0@6.0 1:used1=0.0@6.0 1:queue1=0.0@6.0 "
+}
+
+test "to cancel a condition that is not decided leaves the inner conditions alive" {
+    assert play(two_levels(2.0, false, [.Cancel { t: 5 }, .Rejoin { t: 4 }, .Sleep])) == "1:hold1@1.0 0:hit0@1.0 0:cancel5=1.0@1.0 0:rejoin4=1.0@1.0 0:met4@3.0 "
+    // The one in the middle is given up, and the outermost one still kills the innermost.
+    let m = hit_once([
+        .Hold { d: 3.0, to: 1 }, .Hold { d: 4.0, to: 2 }, .AllOf { of: 21, to: 3 }, .AllOf { of: 3, to: 4 }, .Hold { d: 2.0, to: 5 }, .AnyOf { of: 54, to: 6 }, .Sleep,
+        .Cancel { t: 4 }, .Rejoin { t: 3 }, .Sleep,
+    ])
+    m.run()
+    assert play_words(m.sim) == "1:hold1@1.0 0:hit0@1.0 0:cancel4=1.0@1.0 0:rejoin3=1.0@1.0 "
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+// Case 05_condition_outer_triggered_inner_taken. To cancel the outer one is to forget it.
+priv fn decided_outer(then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [
+        .Hold { d: 2.0, to: 1 }, .Hold { d: 1.0, to: 2 }, .Sleep, .Hold { d: 1.0, to: 2 }, .Hold { d: 0.0, to: 3 }, .AllOf { of: 32, to: 4 }, .AnyOf { of: 41, to: 5 }, .Sleep,
+    ]
+    for d in then { script.push(d) }
+    play_model([script, [.Hold { d: 2.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }]])
+}
+
+test "a condition that is decided kills the inner ones when its event is executed and not before" {
+    assert play(decided_outer([.Rejoin { t: 4 }, .Sleep])) == "0:hold2@1.0 1:hold1@2.0 0:hit0@2.0 0:rejoin4=1.0@2.0 0:met4@2.0 "
+    assert play(decided_outer([.Cancel { t: 5 }, .Rejoin { t: 4 }, .Sleep])) == "0:hold2@1.0 1:hold1@2.0 0:hit0@2.0 0:cancel5=1.0@2.0 0:rejoin4=1.0@2.0 0:met4@2.0 "
+}
