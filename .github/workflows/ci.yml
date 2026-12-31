@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # No cache is restored in this job. A cache is shared by every workflow of the repository,
       # the daily "Newest Blood" workflow runs a compiler that no hash here pins, and a restored
       # entry can write any file. The archive is downloaded and checked on every run instead.
@@ -32,7 +32,7 @@ jobs:
         run: blood lint
       # The docs are what a user, or an agent, sees of the library; `blood lint` has no rule for them.
       - name: Every public item has a doc comment
-        run: ci/check-docs.py
+        run: ci/check_api_docs.py
       # The default run sends each test to an engine that can execute it.
       - name: Test the workspace
         run: blood test
@@ -56,8 +56,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       # The WebAssembly file is committed, because building it needs a linker from LLVM 21.
@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # No cache is restored in this job. A cache is shared by every workflow of the repository,
       # the daily "Newest Blood" workflow runs a compiler that no hash here pins, and a restored
       # entry can write any file. The archive is downloaded and checked on every run instead.
@@ -86,7 +86,7 @@ jobs:
         run: |
           ci/install-blood.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
       - name: Install SimPy

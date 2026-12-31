@@ -299,7 +299,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 732 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 743 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 `ci/check_docs.py` fails when the first model or its output in this file differs from [docs/code/](docs/code/), or when [the SimPy table](docs/simpy-to-simpulse.md) has a name that the library does not have or code that is not compiled, or when the command of [Install](#install) does not give a package that `blood check` accepts. `ci/check_docs_tests.py` plants the faults it has to notice.
 
@@ -318,9 +318,9 @@ python3 -m venv .venv
 .venv/bin/pip install 'simpy==4.1.2'
 ```
 
-`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. All three need the Python environment above. The cases were recorded with Python 3.11.
+`spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. `examples/compare.sh [COUNT]` runs every ported example and its SimPy original on the same random draws, 200 seeds each by default. All four need the Python environment above. The cases were recorded with Python 3.11.
 
-Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third runs `spike/run.sh`, `differential/run.sh` and `differential/simpy_cases/check.sh`. CI installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
+Every push to any branch runs the [CI workflow](.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks that every public item has a doc comment (`ci/check_api_docs.py`), checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third runs `spike/run.sh`, `differential/run.sh`, `differential/simpy_cases/check.sh` and `examples/compare.sh 40`. A separate workflow, [Newest Blood](.github/workflows/newest-blood.yml), runs once a day and repeats the checks on the newest Blood release when that is newer than the pin; it blocks nothing. CI restores no cache and installs Blood with [ci/install-blood.sh](ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
 
 The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
 
@@ -352,6 +352,8 @@ The package is a library with no `entry:` field and no `@export` functions, so `
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
 - [examples/queue/](examples/queue/): the single-server queue of [Speed](#speed), with its tests.
 - [examples/mmc/](examples/mmc/): an experiment, a clinic with two doctors run thirty times.
+- Seven models of the SimPy documentation, each with the SimPy original beside the port, which prints the same lines: [bank_renege](examples/bank_renege/) (a request with a time limit), [carwash](examples/carwash/) (waiting for another process), [gas_station](examples/gas_station/) (`Container`), [machine_shop](examples/machine_shop/) (interrupts and preemption), [movie_renege](examples/movie_renege/) (a shared signal), [process_communication](examples/process_communication/) and [event_latency](examples/event_latency/) (`Store`). Run one with `blood run carwash.main`.
+- [examples/porting/](examples/porting/): what the ports share (recorded random draws, Python's number formats), and SimPy's MIT licence.
 - [docs/experiments.md](docs/experiments.md): how to write an experiment and what its results guarantee.
 - [verification/stats/](verification/stats/): the script that plants faults in the statistics and experiments, and the one that computes the table of t quantiles.
 - [web/](web/): the live queue lab above. `web/lab` is its model, `web/site` the page, the engine and their tests.

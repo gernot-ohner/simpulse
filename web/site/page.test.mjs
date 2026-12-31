@@ -415,6 +415,10 @@ test('the version to install is the same on the page, in the README and in the p
   assert.match(await read('web/when-public/status.html'), new RegExp(`Version ${version.replaceAll('.', '\\.')} `));
   assert.ok(install.includes(`needs Blood ${toolchain}.`));
   assert.ok(readme.includes(`git tag v${version} && git push origin v${version}`));
+  // The whole command, with its flags, is the README's: a flag missing on the page gives a package
+  // that `blood check` refuses.
+  const onPage = /<code id="command">(.*?)<\/code>/.exec(install)[1].replace(/<[^>]+>/g, '');
+  assert.equal(onPage, /^blood pkg add github:\S+@v\S+.*$/m.exec(readme)[0]);
   // The first program is the README's.
   const program = /<pre[^>]*><code>([^]*?)<\/code>/.exec(install)[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>');
   assert.ok(readme.includes(program), 'another program than in the README');
