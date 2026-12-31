@@ -13,6 +13,13 @@ test "to ask whether a process that does not exist has ended is a model error" {
     assert fault_of(move w) == .Some(ModelError.UnknownProcess { pid: 7 })
 }
 
+test "no process has the highest number, not even between the steps" {
+    // It stands for nobody in `Sim.running`.
+    let m = lone()
+    m.sim.hold(std.u64.MAX, 1.0)
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: std.u64.MAX })
+}
+
 // A request, the wait for a signal and a condition of another model.
 priv fn strange_tickets() -> Vec<Ticket> {
     let m = lone()

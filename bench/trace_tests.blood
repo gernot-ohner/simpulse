@@ -24,8 +24,63 @@ priv fn checksum<P: simpulse.Process + std.Storable + ?Discard>(move m: simpulse
     h.finish()
 }
 
-// The model that `queue.run` makes for `n` customers. That function does not hand out its trace.
-priv fn new_queue(n: u64) -> simpulse.Model<queue.Actor> {
+// The customers of `queue` as they were when the numbers below were written down: they stop without
+// `sim.end`. Those of the example end now, which is one more event for each, so the later events have
+// other numbers. This copy keeps the old number as a check of the kernel.
+priv linear enum Lasting {
+    Source { next: u64, gaps: simpulse.SeriesId, services: simpulse.SeriesId, server: simpulse.ResourceId },
+    Arriving { id: u64, service: f64, server: simpulse.ResourceId },
+    Queued { id: u64, arrived: f64, service: f64 },
+    Serving { unit: simpulse.Unit },
+    Done,
+}
+
+impl simpulse.Process for Lasting {
+    fn step(move a: Lasting, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Lasting>) -> Lasting {
+        match move a {
+            .Source { next, gaps, services, server } => {
+                let i = next
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Lasting.Arriving { id: i, service: sim.series_value(services, i), server })
+                    i += 1
+                }
+                if i == sim.series_len(gaps) { return Lasting.Done }
+                sim.hold(pid, sim.series_value(gaps, i))
+                Lasting.Source { next: i, gaps, services, server }
+            }
+            .Arriving { id, service, server } => {
+                sim.request(server, pid)
+                Lasting.Queued { id, arrived: sim.now(), service }
+            }
+            .Queued { id, arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(id, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Lasting.Serving { unit }
+                }
+                .None => Lasting.Queued { id, arrived, service }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                Lasting.Done
+            }
+            .Done => Lasting.Done
+        }
+    }
+
+    fn close(move a: Lasting, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Serving { unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// The inputs that `queue.run` makes for `n` customers: the gaps between them and their services.
+priv fn queue_inputs(n: u64) -> (Vec<f64>, Vec<f64>) {
     let gaps: Vec<f64> = []
     let services: Vec<f64> = []
     let state: u64 = 7
@@ -35,14 +90,69 @@ priv fn new_queue(n: u64) -> simpulse.Model<queue.Actor> {
         state = lcg(state)
         services.push(((state >> 33) % 9).to_f64() + 1.0)
     }
+    (gaps, services)
+}
+
+// The model that `queue.run` makes. That function does not hand out its trace.
+priv fn new_queue(n: u64) -> simpulse.Model<queue.Actor> {
+    let (gaps, services) = queue_inputs(n)
     queue.new_model(gaps, services)
+}
+
+priv fn new_lasting(n: u64) -> simpulse.Model<Lasting> {
+    let (gaps, services) = queue_inputs(n)
+    let m = simpulse.Model.new<Lasting>()
+    let server = m.sim.add_resource(1)
+    let gap_series = m.sim.add_series(gaps)
+    let service_series = m.sim.add_series(services)
+    m.spawn(Lasting.Source { next: 0, gaps: gap_series, services: service_series, server })
+    m
 }
 
 // The numbers were written down before the first change of docs/performance.md, and the kernel with
 // the fixes of the M3 reviews gave the same ones before it was tuned. A change that is meant to make
 // the kernel faster must not alter them.
 test "the benchmarks leave the traces and reports that they left before the kernel was tuned" {
-    assert checksum(new_queue(2000))? == 12344050992650252763
+    assert checksum(new_lasting(2000))? == 12344050992650252763
     assert checksum(new_renege(2000, 7))? == 9874067550231108952
     assert checksum(new_fanout(20, 100))? == 8965941508586751707
+}
+
+// The trace without the numbers of the events.
+priv fn unnumbered(trace: str) -> str {
+    let out = ""
+    for line in trace.lines() {
+        // Time, priority, number, kind, process, resource, detail.
+        let fields = line.split(" ")
+        for i in 0..fields.len() {
+            if i != 2 { out.push("${fields[i]} ") }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+test "the customers of the example do what they did before they ended" {
+    let n: u64 = 2000
+    let old = new_lasting(n)
+    old.sim.trace.start()
+    old.run()
+    let before = simpulse.Model.finish(move old)?
+    let new = new_queue(n)
+    new.sim.trace.start()
+    new.run()
+    let after = simpulse.Model.finish(move new)?
+    // The trace has a line for each wake. An end that nobody waits for wakes nobody, but it is an event
+    // with a number, so the later numbers are others.
+    assert before.trace != after.trace
+    assert unnumbered(before.trace) == unnumbered(after.trace)
+    assert before.now == after.now
+    assert before.events == after.events
+    assert before.observations.len() == n && after.observations.len() == n
+    for i in 0..n {
+        assert before.observations[i].key == after.observations[i].key
+        assert before.observations[i].value == after.observations[i].value
+    }
+    // Nobody waits for anything, whether it has ended or not.
+    assert before.unfinished == 0 && after.unfinished == 0
 }

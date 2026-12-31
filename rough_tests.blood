@@ -82,6 +82,9 @@ priv fn play_rough(scripts: Vec<Vec<Do>>, sweeps: bool) -> Seen {
         m.sim.group_limit = std.u64.MAX
     }
     m.run()
+    let parked: u64 = 0
+    for ask in m.sim.asks { if ask.state == AskState.Parked { parked += 1 } }
+    assert m.sim.parked == parked
     let log = play_words(m.sim)
     let records = m.sim.asks.len() + m.sim.listeners.len() + m.sim.groups.len()
     let done: Result<Report, ModelError> = try Model.finish(move m)

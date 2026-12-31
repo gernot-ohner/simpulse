@@ -32,7 +32,7 @@ Some differences from SimPy are deliberate. [Section 6 of the M3 design](docs/m3
 
 One limit is not deliberate:
 
-- **A process that ends still costs memory until the run is over**, unless its type says that closing it needs no care. The kernel keeps the last state of every ended process, because `Model.finish` hands it to `Process.close`. A type whose `close` only consumes the state can declare `fn closes_quietly() -> bool { true }`; the kernel then closes ended processes during the run. A process that stops without calling `sim.end` counts as alive and is kept in any case, which is what the customers of the example and of the live lab do. Records of finished waits, signals and conditions are used again, so the loops that grew without bound before no longer do: `differential/growth_tests.blood` measures them, and [section 7 of the M3 design](docs/m3-design.md#7-records-that-are-used-again) lists the few bytes that still remain per page of records.
+- **A process that ends still costs memory until the run is over**, unless its type says that closing it needs no care. The kernel keeps the last state of every ended process, because `Model.finish` hands it to `Process.close`. A type whose `close` only consumes the state can declare `fn closes_quietly() -> bool { true }`; the kernel then closes ended processes during the run. A process that stops without calling `sim.end` counts as alive and is kept in any case. The customers of the example and of the live lab do both, call `sim.end` and close quietly, so one that has left costs next to nothing. Records of finished waits, signals and conditions are used again, so the loops that grew without bound before no longer do: `differential/growth_tests.blood` measures them, and [section 7 of the M3 design](docs/m3-design.md#7-records-that-are-used-again) lists the few bytes that still remain per page of records.
 
 ## Install
 
@@ -206,11 +206,11 @@ A process that never calls `sim.end` counts as alive, so whoever waits for its e
 blood run queue.main -- 100000
 ```
 
-It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 115 to 130 ms in a release build on an Apple M1 Pro (five runs), and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). The SimPy time was measured earlier the same day. [docs/performance.md](docs/performance.md) says where the time goes. This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
+It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 126 to 128 ms in a release build on an Apple M1 Pro (nine runs, 31 December 2026, Blood 0.0.28), and 5,547 ms in SimPy 4.1.2 (30 December 2026), with identical results. The whole program needed 93 MB, most of it for the inputs and the waiting times. [docs/performance.md](docs/performance.md) says where the time goes. This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
 
 ## Live queue lab
 
-`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 68,664 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts. It opens with an introduction that says what simpulse is, and a link to a changed or compared run opens at the lab below it.
+`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 96,969 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts. It opens with an introduction that says what simpulse is, and a link to a changed or compared run opens at the lab below it.
 
 ```
 python3 -m http.server --directory web/site 8765
@@ -280,7 +280,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 577 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 582 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
 

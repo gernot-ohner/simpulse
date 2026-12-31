@@ -636,9 +636,9 @@ priv fn wanted(sim: Sim, filling: bool) -> (f64, bool) {
     let c = sim.containers[0]
     let total = 0.0
     let ready = false
-    let n = if filling { c.fills.len() } else { c.draws.len() }
+    let n = if filling { fifo_len(c.fills) } else { fifo_len(c.draws) }
     for i in 0..n {
-        let .Some(p) = (if filling { c.fills.get(i) } else { c.draws.get(i) }) else { continue }
+        let .Some(p) = (if filling { fifo_get(c.fills, i) } else { fifo_get(c.draws, i) }) else { continue }
         if i == 0 { ready = if filling { c.capacity - c.level >= p.amount } else { c.level >= p.amount } }
         total += p.amount
     }
