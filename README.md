@@ -84,6 +84,15 @@ python3 -m http.server --directory web/site 8765
 
 Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 300 to 350 ms in Chrome on an Apple M1 Pro. The page was checked in Chrome only.
 
+The lab is published at <https://simpulse.ohner.dev>, as the static assets of a Cloudflare Worker named `simpulse-lab` (first published 30 December 2026). Nothing republishes it automatically. To republish after a change, follow Cloudflare's [direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/) steps:
+
+1. `node web/publish.mjs manifest` prints the manifest of the ten files a visitor needs. Tests, the mock engine and build records are left out.
+2. Start an upload session for the Worker with that manifest (`POST /accounts/{account}/workers/scripts/simpulse-lab/assets-upload-session`). This call needs the account's authorization.
+3. `node web/publish.mjs upload ACCOUNT_ID SESSION.json OUT.txt` uploads the files the session asks for, using the session's one-hour upload token, and writes the completion token.
+4. Create the new version from the completion token (`PUT /accounts/{account}/workers/scripts/simpulse-lab` with `assets.jwt` in the metadata). This call needs the account's authorization too.
+
+A new version took under a minute to reach the address; in the first seconds some files answered with HTTP 500.
+
 `web/build.sh` rebuilds `lab.wasm`; it needs `wasm-ld` from LLVM 21 or later (`BLOOD_WASM_LD` names it), which CI does not have. The file is therefore committed, with a fingerprint of its sources in `web/site/lab.wasm.sources`. CI runs `web/sources.sh --check`, which fails when the library or the model has changed without a rebuild, then `node web/site/engine.test.mjs` and `node web/site/page.test.mjs`. The second also drives the page in headless Chrome.
 
 ## Contents
