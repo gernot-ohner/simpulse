@@ -299,7 +299,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 710 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 732 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 `ci/check_docs.py` fails when the first model or its output in this file differs from [docs/code/](docs/code/), or when [the SimPy table](docs/simpy-to-simpulse.md) has a name that the library does not have or code that is not compiled, or when the command of [Install](#install) does not give a package that `blood check` accepts. `ci/check_docs_tests.py` plants the faults it has to notice.
 
