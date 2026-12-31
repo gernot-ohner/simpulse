@@ -1,6 +1,6 @@
-// A stand-in for engine.js: the same interface, with a plain JavaScript M/M/c
-// simulation behind it instead of simpulse. Its results carry `mock: true`,
-// and the page shows a notice for as long as it sees that field.
+// A stand-in for engine.js, used only by the tests: the same interface, with a
+// plain JavaScript M/M/c simulation behind it instead of simpulse. Its results
+// carry `mock: true`, and the page shows a notice whenever it sees that field.
 
 export const BINS = 40;
 export const POINTS = 240;
