@@ -91,8 +91,14 @@ class Gen:
         program = []
         for _ in range(3):
             program.append(HOLD + self.pick(4))
-            self.take(program, PLAIN)
+            both = self.pick(4) == 0
+            if both:
+                program.append(self.rank(PLAIN) + PAIR + 10 * PLAIN)
+            else:
+                self.take(program, PLAIN)
             program += [HOLD + 1 + self.pick(4), RELEASE + 10 * PLAIN]
+            if both:
+                program.append(RELEASE + 10 * partner(PLAIN))
         return program
 
 
