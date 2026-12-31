@@ -118,6 +118,16 @@ pub fn Sim.stored(mut sim: Sim, s: StoreId) -> u64 {
     sim.stores[s.index].items.len() + sim.stores[s.index].sorted.len()
 }
 
+/// The number of this store: how many the model had when it was added. For tables of a model, such
+/// as a series that says where each customer goes; `Sim.store_at` is the way back.
+pub fn StoreId.number(s: StoreId) -> u64 { s.index }
+
+/// The store with this number. If there is none, that is a model error.
+pub fn Sim.store_at(mut sim: Sim, number: u64) -> StoreId {
+    let _ = has_store(mut sim, number)
+    StoreId { index: number }
+}
+
 // Whether there is a store `index`. If not, that is a model error.
 priv fn has_store(mut sim: Sim, index: u64) -> bool {
     if index < sim.stores.len() { return true }
