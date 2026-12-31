@@ -66,6 +66,7 @@ pub fn Sim.request_with(mut sim: Sim, r: ResourceId, pid: u64, priority: i64, pr
         fault(mut sim, .NoPriorities { resource: r.index })
         return void_ticket(pid)
     }
+    forget_lost(mut sim, pid)
     let ticket = new_ask(mut sim, .Unit, r.index, pid)
     sim.resources[r.index].waiting += 1
     let time = sim.cal.now
@@ -157,6 +158,29 @@ priv fn strike_user(mut sim: Sim, index: u64, serial: u64) -> bool {
         }
     }
     false
+}
+
+// How many lost requests of a process are kept when it makes another request.
+priv const LOST_KEPT: u64 = 8
+
+// Frees the lost requests of process `pid` except the latest ones. It runs when the process asks
+// again. A process that goes on after a preemption without giving the request up would otherwise
+// leave one more behind each time. SimPy frees a request that nobody refers to, but the kernel
+// cannot know who still has a ticket. `leave` of a request that has been freed returns `false`
+// and makes no release event, and `collect_for` gives nothing.
+priv fn forget_lost(mut sim: Sim, pid: u64) {
+    let slot = sim.lives[pid].lost
+    for _ in 1..LOST_KEPT {
+        if slot == NOTHING { return }
+        slot = sim.asks[slot].next
+    }
+    if slot == NOTHING { return }
+    let old = std.mem.replace(mut sim.asks[slot].next, NOTHING)
+    while old != NOTHING {
+        let next = sim.asks[old].next
+        free_ask(mut sim, old)
+        old = next
+    }
 }
 
 // Puts an ask that has become Spent in front of the others of its process.
