@@ -1,0 +1,6 @@
+Package {
+    name: "carwash"
+    version: "0.1.0"
+    entry: "carwash.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}
