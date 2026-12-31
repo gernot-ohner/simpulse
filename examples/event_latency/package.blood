@@ -1,0 +1,6 @@
+Package {
+    name: "event_latency"
+    version: "0.1.0"
+    entry: "event_latency.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}

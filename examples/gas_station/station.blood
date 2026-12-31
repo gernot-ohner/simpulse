@@ -1,0 +1,156 @@
+/// The "Gas Station Refueling" example of SimPy 4.1.2, ported: cars take fuel from a common
+/// tank, and a control process calls a tank truck when the tank runs low.
+namespace gas_station
+
+priv const PUMPS: u64 = 2
+priv const TANK_SIZE: f64 = 200.0
+/// The truck is called below this level, in percent of the size of the tank.
+priv const THRESHOLD: f64 = 25.0
+priv const CAR_TANK_SIZE: f64 = 50.0
+priv const LITRES_PER_SECOND: f64 = 2.0
+priv const TRUCK_TIME: f64 = 300.0
+priv const CHECK_INTERVAL: f64 = 10.0
+
+@derive(Copy)
+pub struct Station { pumps: simpulse.ResourceId, tank: simpulse.ContainerId, tape: porting.Tape }
+
+pub linear enum Actor {
+    /// Creates car `next` when the time to it has passed.
+    Road { station: Station, next: u64 },
+    Arriving { station: Station, car: u64 },
+    AtPump { station: Station, car: u64, litres: f64 },
+    /// Has a pump and waits until the tank has enough.
+    Drawing { car: u64, litres: f64, pump: simpulse.Unit },
+    Refueling { car: u64, litres: f64, pump: simpulse.Unit },
+    /// Looks at the level of the tank each time it is woken.
+    Control { station: Station },
+    AwaitingTruck { station: Station },
+    TruckCalled { station: Station },
+    TruckOnItsWay { station: Station },
+    Gone,
+}
+
+// The lines printed. An observation has the key LINES * car + line.
+priv const LINES: u64 = 4
+priv const ARRIVED: u64 = 0
+priv const REFUELED: u64 = 1
+priv const CALLING: u64 = 2
+priv const TRUCK: u64 = 3
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Road { station, next } => {
+                let cars = next
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Actor.Arriving { station, car: cars })
+                    cars += 1
+                }
+                sim.hold(pid, station.tape.draw(mut sim))
+                Actor.Road { station, next: cars }
+            }
+            .Arriving { station, car } => {
+                let litres = CAR_TANK_SIZE - station.tape.draw(mut sim)
+                sim.observe(LINES * car + ARRIVED, 0.0)
+                sim.request(station.pumps, pid)
+                Actor.AtPump { station, car, litres }
+            }
+            .AtPump { station, car, litres } => match sim.collect() {
+                .Some(pump) => {
+                    sim.draw(station.tank, litres, pid)
+                    Actor.Drawing { car, litres, pump }
+                }
+                .None => Actor.AtPump { station, car, litres }
+            },
+            .Drawing { car, litres, pump } => {
+                sim.hold(pid, litres / LITRES_PER_SECOND)
+                Actor.Refueling { car, litres, pump }
+            }
+            .Refueling { car, litres, pump } => {
+                sim.observe(LINES * car + REFUELED, litres)
+                sim.release(move pump)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Control { station } => {
+                if sim.level(station.tank) / TANK_SIZE * 100.0 < THRESHOLD {
+                    sim.observe(CALLING, 0.0)
+                    let truck = sim.spawn(mut born, Actor.TruckCalled { station })
+                    sim.await_end(truck, pid)
+                    return Actor.AwaitingTruck { station }
+                }
+                sim.hold(pid, CHECK_INTERVAL)
+                Actor.Control { station }
+            }
+            .AwaitingTruck { station } => {
+                sim.hold(pid, CHECK_INTERVAL)
+                Actor.Control { station }
+            }
+            .TruckCalled { station } => {
+                sim.hold(pid, TRUCK_TIME)
+                Actor.TruckOnItsWay { station }
+            }
+            .TruckOnItsWay { station } => {
+                let litres = TANK_SIZE - sim.level(station.tank)
+                // As in the original, nobody waits for the fill: the process ends in this step.
+                sim.fill(station.tank, litres, pid)
+                sim.observe(TRUCK, litres)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Drawing { pump, .. } => sim.release(move pump),
+            .Refueling { pump, .. } => sim.release(move pump),
+            .Road { .. } => {}
+            .Arriving { .. } => {}
+            .AtPump { .. } => {}
+            .Control { .. } => {}
+            .AwaitingTruck { .. } => {}
+            .TruckCalled { .. } => {}
+            .TruckOnItsWay { .. } => {}
+            .Gone => {}
+        }
+    }
+
+    // A process ends only in the step that makes it `Gone`, and `close` does nothing with that. So the
+    // kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
+}
+
+/// Runs the model on the draws of a SimPy run and returns what SimPy printed.
+pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, move draws)
+    let pumps = m.sim.add_resource(PUMPS)
+    let tank = m.sim.add_container(TANK_SIZE, TANK_SIZE)
+    let station = Station { pumps, tank, tape }
+    m.spawn(Actor.Control { station })
+    m.spawn(Actor.Road { station, next: 0 })
+    m.run_until(until)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let report = simpulse.Model.finish(move m)?
+    used?
+    let out = "Gas Station refuelling\n"
+    for o in report.observations {
+        if o.key != porting.BOARD_KEY { print(mut out, o) }
+    }
+    out
+}
+
+priv fn print(mut out: str, o: simpulse.Observation) {
+    let now = porting.fixed(o.time, 6, 1)
+    let car = o.key / LINES
+    let litres = porting.fixed(o.value, 0, 1)
+    out.push("$now s: ")
+    match o.key % LINES {
+        ARRIVED => out.push("Car $car arrived at gas station\n"),
+        REFUELED => out.push("Car $car refueled with ${litres}L\n"),
+        CALLING => out.push("Calling tank truck\n"),
+        _ => out.push("Tank truck arrived and refuelled station with ${litres}L\n")
+    }
+}
