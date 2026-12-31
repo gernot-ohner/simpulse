@@ -1,6 +1,6 @@
 # Porting a SimPy model to simpulse
 
-For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) What was not tried is not described, or is marked as such.
+For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) The rows of the table on random numbers, results and replications come from `examples/mmc`, which is not a port. What was not tried is not described, or is marked as such.
 
 simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.28). Names can change.
 
@@ -55,6 +55,7 @@ impl simpulse.Process for Customer {
             },
             .Served { unit } => {
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Customer.Gone
             }
             .Gone => Customer.Gone
@@ -85,10 +86,11 @@ for o in report.observations {
 
 This code is kept running by [guide_tests.blood](../examples/porting/guide_tests.blood). It says `0.0` where Python says `0`, because simpulse has no integer times for processes.
 
-Three things have no counterpart in the Python version:
+Four things have no counterpart in the Python version:
 
 - `pid` is the number of the running process. Every call that makes it wait takes it.
 - `born` receives the processes that this one creates with `sim.spawn`.
+- `sim.end` says that the process is over, which a generator says by returning. The number is the return value, for those who wait for the end of the process.
 - `close` is called for each process when the model is finished. A process that holds a unit gives it back there.
 
 All processes of a model are variants of one enum. SimPy's `source` and `customer` are two functions; in simpulse they are two groups of variants.
@@ -97,30 +99,34 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 
 | SimPy | simpulse | Used in |
 | --- | --- | --- |
-| `yield env.timeout(d)` | `sim.hold(pid, d)` and return the next state | [bank.blood:34](../examples/bank_renege/bank.blood#L34) |
-| `env.process(f(..))` | `sim.spawn(mut born, State)` in a step, `m.spawn(State)` before the run. Both return the pid | [bank.blood:33](../examples/bank_renege/bank.blood#L33), [shop.blood:136](../examples/machine_shop/shop.blood#L136) |
+| `yield env.timeout(d)` | `sim.hold(pid, d)` and return the next state | [bank.blood:37](../examples/bank_renege/bank.blood#L37) |
+| `env.process(f(..))` | `sim.spawn(mut born, State)` in a step, `m.spawn(State)` before the run. Both return the pid | [bank.blood:36](../examples/bank_renege/bank.blood#L36), [shop.blood:136](../examples/machine_shop/shop.blood#L136) |
 | `with res.request() as req: yield req` | `sim.request(r, pid)`; when woken, `sim.collect()` gives the unit; `sim.release(move unit)` where the `with` block ends | [carwash.blood:45](../examples/carwash/carwash.blood#L45), [carwash.blood:48](../examples/carwash/carwash.blood#L48), [carwash.blood:59](../examples/carwash/carwash.blood#L59) |
-| `yield req \| env.timeout(p)` | `sim.any_of(pid, [request, patience])` with the tickets that `sim.request` and `sim.hold` returned | [bank.blood:41](../examples/bank_renege/bank.blood#L41) |
-| `if req in results` | `sim.collect_for(request)`: `.Some(unit)` or `.None` | [bank.blood:46](../examples/bank_renege/bank.blood#L46) |
-| leaving the `with` block without the unit | `sim.leave(request)` | [bank.blood:54](../examples/bank_renege/bank.blood#L54) |
-| `yield env.process(f(..))` | `let p = sim.spawn(..)`, then `sim.await_end(p, pid)`; the other process calls `sim.end(pid, value)` in its last step | [carwash.blood:52](../examples/carwash/carwash.blood#L52), [carwash.blood:68](../examples/carwash/carwash.blood#L68) |
-| `e = env.event()` | `m.sim.add_signal()` | [theater.blood:105](../examples/movie_renege/theater.blood#L105) |
-| `e.succeed()` | `sim.fire(s, value)`; the value is a number and has to be given | [theater.blood:71](../examples/movie_renege/theater.blood#L71) |
+| `yield req \| env.timeout(p)` | `sim.any_of(pid, [request, patience])` with the tickets that `sim.request` and `sim.hold` returned | [bank.blood:44](../examples/bank_renege/bank.blood#L44) |
+| `if req in results` | `sim.collect_for(request)`: `.Some(unit)` or `.None` | [bank.blood:49](../examples/bank_renege/bank.blood#L49) |
+| leaving the `with` block without the unit | `sim.leave(request)` | [bank.blood:57](../examples/bank_renege/bank.blood#L57) |
+| `yield env.process(f(..))` | `let p = sim.spawn(..)`, then `sim.await_end(p, pid)`; the other process calls `sim.end(pid, value)` in its last step | [carwash.blood:52](../examples/carwash/carwash.blood#L52), [carwash.blood:69](../examples/carwash/carwash.blood#L69) |
+| a list of resources or stores | keep the first id: `first.number() + i` is the number of the one added `i` later, and `sim.store_at(n)` or `sim.resource_at(n)` gives its id | [pipes.blood:39](../examples/process_communication/pipes.blood#L39) |
+| `e = env.event()` | `m.sim.add_signal()` | [theater.blood:111](../examples/movie_renege/theater.blood#L111) |
+| `e.succeed()` | `sim.fire(s, value)`; the value is a number and has to be given | [theater.blood:72](../examples/movie_renege/theater.blood#L72) |
 | `yield req \| e` | `sim.any_of(pid, [sim.request(..), sim.wait(s, pid)])` | [theater.blood:53](../examples/movie_renege/theater.blood#L53) |
 | `p.interrupt()` | `sim.interrupt(p, cause)`; the cause is a number and has to be given | [shop.blood:88](../examples/machine_shop/shop.blood#L88) |
 | `except simpy.Interrupt` around a `yield` | `if wake is .Interrupted { .. }` in the arm of that `yield` | [shop.blood:66](../examples/machine_shop/shop.blood#L66) |
 | `except simpy.Interrupt` of a preempted user | `if wake is .Preempted { .. }`: a wake of its own | [shop.blood:106](../examples/machine_shop/shop.blood#L106) |
 | `PreemptiveResource(env, n)`, `request(priority=1)` | `m.sim.add_preemptive_resource(n)`, `sim.request_with(r, pid, 1, true)` | [shop.blood:133](../examples/machine_shop/shop.blood#L133), [shop.blood:68](../examples/machine_shop/shop.blood#L68) |
-| `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | [station.blood:125](../examples/gas_station/station.blood#L125) |
-| `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | [station.blood:60](../examples/gas_station/station.blood#L60), [station.blood:95](../examples/gas_station/station.blood#L95) |
-| `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | [station.blood:75](../examples/gas_station/station.blood#L75) |
-| `Store(env)` | `m.sim.add_store(std.u64.MAX)` | [cable.blood:52](../examples/event_latency/cable.blood#L52) |
+| `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | [station.blood:130](../examples/gas_station/station.blood#L130) |
+| `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | [station.blood:60](../examples/gas_station/station.blood#L60), [station.blood:96](../examples/gas_station/station.blood#L96) |
+| `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | [station.blood:76](../examples/gas_station/station.blood#L76) |
+| `Store(env)` | `m.sim.add_store(std.u64.MAX)` | [cable.blood:56](../examples/event_latency/cable.blood#L56) |
 | `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | [cable.blood:33](../examples/event_latency/cable.blood#L33), [cable.blood:38](../examples/event_latency/cable.blood#L38) |
-| `env.now` | `sim.now()` | [bank.blood:45](../examples/bank_renege/bank.blood#L45) |
-| `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:85](../examples/bank_renege/bank.blood#L85), [carwash.blood:94](../examples/carwash/carwash.blood#L94) |
+| `env.now` | `sim.now()` | [bank.blood:48](../examples/bank_renege/bank.blood#L48) |
+| `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:94](../examples/bank_renege/bank.blood#L94), [carwash.blood:99](../examples/carwash/carwash.blood#L99) |
 | constants of the module | `const`, or a struct that each state carries | [bank.blood:7](../examples/bank_renege/bank.blood#L7) |
-| variables of the module, attributes of shared objects | no direct form; see "Model data" | [theater.blood:69](../examples/movie_renege/theater.blood#L69) |
-| `print` in a process | `sim.observe(key, value)`, and print after the run | [bank.blood:38](../examples/bank_renege/bank.blood#L38), [bank.blood:96](../examples/bank_renege/bank.blood#L96) |
+| variables of the module, attributes of shared objects | no direct form; see "Model data" | [theater.blood:70](../examples/movie_renege/theater.blood#L70) |
+| `random.expovariate(1 / mean)` | `stream.draw(dist)` with `simpulse.Dist.exponential(mean)?`, made before the model; the process owns the `RngStream`. See "When random draws happen" | [clinic.blood:36](../examples/mmc/clinic.blood#L36) |
+| `waits.append(x)` and a mean at the end | `sim.observe(KEY, x)`; after the run `report.tally(KEY, 0.0).mean()`, or `r.mean(report, KEY)` in a replication | [clinic.blood:107](../examples/mmc/clinic.blood#L107) |
+| a loop over seeds | `simpulse.Experiment`, which also gives confidence intervals; see [experiments.md](experiments.md) | [main.blood:14](../examples/mmc/main.blood#L14) |
+| `print` in a process | `sim.observe(key, value)`, and print after the run | [bank.blood:41](../examples/bank_renege/bank.blood#L41), [bank.blood:105](../examples/bank_renege/bank.blood#L105) |
 
 ## Pitfalls
 
@@ -152,6 +158,8 @@ To give the same results as the original, a port must make its draws in the same
 - `env.process(..)` and `sim.spawn(..)` do not run the new process at once. In `source`, the time to the next customer is drawn before the new customer draws its patience, although the line stands below the call.
 - A draw in the argument of a `yield`, as in `yield env.timeout(random.expovariate(..))`, happens before the wait. It belongs to the arm that calls `sim.hold`, not to the arm that is woken.
 
+The ports have to repeat Python's numbers. A model that need not do so takes its numbers from `simpulse.RngStream`, one stream for each source of randomness, each owned by the process that draws from it. The results then agree with SimPy's on average and not line by line. A stream can also read recorded numbers (`RngStream.from_variates`), but it belongs to one process; here all processes draw from one sequence, as they do from Python's `random`, so the ports share a tape through the board ([tape.blood](../examples/porting/tape.blood)).
+
 The ports read draws that the original recorded, and fail if any are left over. For Movie Renege and Machine Shop, which print only a summary, that check says more than the output.
 
 ### Every wake comes to the current state
@@ -159,7 +167,7 @@ The ports read draws that the original recorded, and fail if any are left over. 
 A SimPy process hears only of the event that it yields. A simpulse process is woken for everything it asked for, in whatever state it is then. Three cases:
 
 - **Two waits without a condition.** If a process asks for a unit and a hold, and does not combine them with `any_of`, the hold still wakes it after the unit has come. In Bank Renege without `any_of`, a customer who was to be served until 5 left at 2, when the patience ended. Use `any_of`, or cancel the other wait.
-- **An operation nobody waits for.** `store.put(x)` without `yield` is common in SimPy. In simpulse the process gets a `Stored` wake for it all the same. The generator of Process Communication has to ignore that wake ([pipes.blood](../examples/process_communication/pipes.blood)); without the test it sent messages at the wrong times. A process that ends in the same step, with `sim.end`, does not hear of it.
+- **An operation nobody waits for.** `store.put(x)` without `yield` is common in SimPy. In simpulse the process gets a `Stored` wake for it all the same. The generator of Process Communication has to ignore that wake ([pipes.blood](../examples/process_communication/pipes.blood)); without the test it sent messages at the wrong times and drew more numbers than the original. A process that ends in the same step, with `sim.end`, does not hear of it.
 - **The first step.** `Wake.Start` calls the same `step`. A process that loops, such as a source, has to tell the start from the end of a hold, or needs a variant of its own for the start.
 
 ### A unit must be given back
@@ -180,9 +188,13 @@ For a port of a `with` block use `leave`. In Bank Renege and Movie Renege, `canc
 
 A call that gives nothing up at all shows at once: Bank Renege stopped with a model error.
 
-### Processes that somebody waits for must call `sim.end`
+### A process that is finished must call `sim.end`
 
-A generator ends when it returns. A state machine ends when it calls `sim.end`. Returning a last state such as `Gone` is not enough: without `sim.end` in the washing process, the cars of Carwash waited for ever, and simpulse reported no error. A process that nobody waits for or interrupts can do without the call.
+A generator ends when it returns. A state machine ends when it calls `sim.end`. Returning a last state such as `Gone` is not enough: without `sim.end` in the washing process, the cars of Carwash waited for ever, and simpulse reported no error.
+
+Call it also when nobody waits for the process. One that never ends stays in memory until the run is over. The kernel still keeps the last state of a process that has ended, to give it to `close`, unless the type says that `close` does nothing with such a state: `fn closes_quietly() -> bool { true }` ([bank.blood:85](../examples/bank_renege/bank.blood#L85)). It is right if a process holds no unit when it ends. The ports whose processes end say so.
+
+After `sim.end` the process is never woken again. If it left a request in a queue, the grant is a model error, so give the request up with `sim.leave` first.
 
 ### Do not merge processes
 
@@ -215,21 +227,22 @@ Met while porting:
 - **Variables that all processes share**, except through the workaround above.
 - **Output during the run.**
 - **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Text cannot be sent. Several numbers could go into a series that the sender adds with `sim.add_series`, with its index as the item; this was not tried.
-- **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one.
+- **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one. For stores, containers and resources `sim.store_at`, `sim.container_at` and `sim.resource_at` do this; for a signal the port writes `simpulse.SignalId { index: .. }`.
 
 From section 6 of [m3-design.md](m3-design.md), not met in the examples:
 
 - events that fail, and processes that raise an exception;
-- one ticket in two conditions, as in `(a & b) | (a & c)`;
+- waiting for one's own release, as in `yield res.release(req)`;
 - `run(until=event)`;
-- causes of interrupts and values of signals that are not numbers;
-- filters of a `FilterStore` that look at several attributes.
+- causes of interrupts, values of signals and return values of processes that are not numbers.
+
+A filter of a `FilterStore` is one of four fixed kinds and cannot look at several attributes ([section 4](m3-design.md#4-what-the-later-types-stand-on)).
 
 Two of the originals can stop with a Python exception where the port goes on. Movie Renege raises a `TypeError` if a movie is not sold out, because its test `if theater.sold_out[movie]` is always true; the port leaves the movie out. Machine Shop does not catch an interrupt that comes while it yields the request, which needs two events at the same time; the port asks again. Neither case came up in the comparisons.
 
 ## The examples in numbers
 
-`compare.sh` in each directory runs both sides on the same draws and compares the output byte by byte. Each of the 200 seeds, 1001 to 1200, was run at two sizes.
+`compare.sh` in each directory runs both sides on the same draws and compares the output byte by byte; `examples/compare.sh` runs all seven, and CI does so with 40 seeds. Each of the 200 seeds, 1001 to 1200, was run at two sizes.
 
 | Example | Sizes | Result | Lines compared |
 | --- | --- | --- | --- |
@@ -245,30 +258,30 @@ Lines of code, without blank lines, comments and docstrings. The original is cou
 
 | Example | SimPy | simpulse |
 | --- | --- | --- |
-| Bank Renege | 33 | 99 |
-| Carwash | 38 | 108 |
-| Gas Station Refueling | 46 | 142 |
-| Movie Renege | 60 | 113 |
+| Bank Renege | 33 | 105 |
+| Carwash | 38 | 110 |
+| Gas Station Refueling | 46 | 144 |
+| Movie Renege | 60 | 116 |
 | Machine Shop | 70 | 133 |
 | Process Communication | 50 | 87 |
-| Event Latency | 28 | 59 |
+| Event Latency | 28 | 60 |
 
-Run time in seconds of the whole program, three runs each. The SimPy side draws from `random` and records nothing; the simpulse side reads the draws from a file, which is part of its time. Both sides wrote their output to a pipe, and it was the same. The machine was busy with other work (load average falling from 38 to 12), so the numbers show an order of magnitude and no more. At the small sizes the SimPy time is mostly the start of Python.
+Run time in seconds of the whole program, three runs each, on an Apple M1 Pro on 31 December 2026. The SimPy side draws from `random` and records nothing; the simpulse side reads the draws from a file, which is part of its time. Both sides wrote their output to a pipe, and it was the same. Other programs were running (load average 2 to 4), so the numbers show an order of magnitude. At the small sizes the SimPy time is mostly the start of Python.
 
 | Example | Size | SimPy | simpulse |
 | --- | --- | --- | --- |
-| Bank Renege | 500 customers | 0.06, 0.06, 0.06 | 0.004, 0.003, 0.003 |
-| Bank Renege | 200,000 customers | 2.12, 2.10, 2.12 | 0.176, 0.180, 0.177 |
-| Carwash | 2,000 minutes | 0.05, 0.05, 0.05 | 0.003, 0.004, 0.003 |
-| Carwash | 1,000,000 minutes | 1.50, 1.52, 1.66 | 0.153, 0.155, 0.161 |
-| Gas Station Refueling | 100,000 seconds | 0.06, 0.06, 0.07 | 0.007, 0.004, 0.004 |
-| Gas Station Refueling | 10,000,000 seconds | 1.18, 1.18, 1.19 | 0.086, 0.088, 0.088 |
+| Bank Renege | 500 customers | 0.05, 0.05, 0.05 | 0.003, 0.003, 0.003 |
+| Bank Renege | 200,000 customers | 1.97, 2.04, 1.94 | 0.141, 0.142, 0.141 |
+| Carwash | 2,000 minutes | 0.05, 0.05, 0.05 | 0.004, 0.004, 0.004 |
+| Carwash | 1,000,000 minutes | 1.39, 1.38, 1.39 | 0.117, 0.115, 0.114 |
+| Gas Station Refueling | 100,000 seconds | 0.06, 0.06, 0.06 | 0.004, 0.004, 0.004 |
+| Gas Station Refueling | 10,000,000 seconds | 1.22, 1.18, 1.18 | 0.059, 0.059, 0.059 |
 | Movie Renege | 12,000 minutes | 0.08, 0.08, 0.08 | 0.007, 0.007, 0.007 |
-| Movie Renege | 12,000 minutes, 5000 tickets | 0.18, 0.18, 0.18 | 0.010, 0.010, 0.010 |
-| Machine Shop | 400 weeks | 4.98, 5.08, 5.55 | 0.446, 0.452, 0.454 |
-| Process Communication | 10,000 time units | 0.07, 0.07, 0.07 | 0.005, 0.005, 0.005 |
-| Process Communication | 1,000,000 time units | 2.17, 2.17, 2.14 | 0.153, 0.155, 0.155 |
-| Event Latency | 10,000 time units | 0.06, 0.06, 0.06 | 0.004, 0.004, 0.005 |
-| Event Latency | 1,000,000 time units | 1.27, 1.27, 1.40 | 0.096, 0.096, 0.123 |
+| Movie Renege | 12,000 minutes, 5000 tickets | 0.18, 0.18, 0.17 | 0.009, 0.009, 0.009 |
+| Machine Shop | 400 weeks | 4.91, 4.87, 4.96 | 0.314, 0.314, 0.312 |
+| Process Communication | 10,000 time units | 0.07, 0.08, 0.08 | 0.010, 0.008, 0.009 |
+| Process Communication | 1,000,000 time units | 2.10, 2.08, 2.08 | 0.134, 0.135, 0.133 |
+| Event Latency | 10,000 time units | 0.06, 0.06, 0.06 | 0.005, 0.005, 0.005 |
+| Event Latency | 1,000,000 time units | 1.24, 1.23, 1.23 | 0.066, 0.066, 0.065 |
 
 The last line for Movie Renege has 5000 tickets for each movie instead of 50, on both sides. With a longer horizon alone, nothing happens after the movies are sold out except arrivals that leave at once.
