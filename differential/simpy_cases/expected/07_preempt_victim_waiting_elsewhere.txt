@@ -1,0 +1,23 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[high]
+0.0 env process prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=0.0 prio=1 eid=2 Request[victim]
+0.0 env schedule at=0.0 prio=1 eid=3 PriorityRequest[victim]
+0.0 env process prio=0 eid=1 Initialize[high]
+0.0 env schedule at=1.0 prio=1 eid=4 Timeout[high]
+0.0 env process prio=1 eid=2 Request[victim]
+0.0 env process prio=1 eid=3 PriorityRequest[victim]
+1.0 env process prio=1 eid=4 Timeout[high]
+1.0 env schedule at=1.0 prio=0 eid=5 Interruption[victim]
+1.0 env schedule at=1.0 prio=1 eid=6 PriorityRequest[high]
+1.0 env process prio=0 eid=5 Interruption[victim]
+1.0 victim preempted lost-res=True
+1.0 victim sees other-queue=1
+1.0 victim cancelled other-queue=0
+1.0 env schedule at=1.0 prio=1 eid=7 Process[victim]
+1.0 env process prio=1 eid=6 PriorityRequest[high]
+1.0 high granted
+1.0 env schedule at=1.0 prio=1 eid=8 Process[high]
+1.0 env process prio=1 eid=7 Process[victim]
+1.0 env process prio=1 eid=8 Process[high]
+1.0 main run-returned None

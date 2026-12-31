@@ -1,0 +1,25 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[producer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[consumer]
+0.0 env process prio=0 eid=0 Initialize[producer]
+0.0 env schedule at=0.0 prio=1 eid=2 StorePut[producer]
+0.0 producer puts x items=1
+0.0 env schedule at=0.0 prio=1 eid=3 StorePut[producer]
+0.0 producer puts y items=2
+0.0 env schedule at=0.0 prio=1 eid=4 Timeout[producer]
+0.0 env process prio=0 eid=1 Initialize[consumer]
+0.0 env schedule at=0.0 prio=1 eid=5 StoreGet[consumer]
+0.0 consumer asks triggered=True items=1
+0.0 env process prio=1 eid=2 StorePut[producer]
+0.0 env process prio=1 eid=3 StorePut[producer]
+0.0 env process prio=1 eid=4 Timeout[producer]
+0.0 env schedule at=0.0 prio=1 eid=6 Process[producer]
+0.0 env process prio=1 eid=5 StoreGet[consumer]
+0.0 consumer got x
+0.0 env schedule at=0.0 prio=1 eid=7 StoreGet[consumer]
+0.0 consumer asks triggered=True items=0
+0.0 env process prio=1 eid=6 Process[producer]
+0.0 env process prio=1 eid=7 StoreGet[consumer]
+0.0 consumer got y
+0.0 env schedule at=0.0 prio=1 eid=8 Process[consumer]
+0.0 env process prio=1 eid=8 Process[consumer]
+0.0 main run-returned None

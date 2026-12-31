@@ -1,0 +1,11 @@
+0.0 env schedule at=0.0 prio=1 eid=0 Event[done]
+0.0 env schedule at=1.0 prio=1 eid=1 Timeout[timeout]
+0.0 main succeed-twice RuntimeError
+0.0 main fail-after-succeed RuntimeError
+0.0 main succeed-a-timeout RuntimeError
+0.0 main fail-without-exception TypeError
+0.0 main trigger-from-untriggered AttributeError
+0.0 main fresh triggered=False
+0.0 env process prio=1 eid=0 Event[done]
+1.0 env process prio=1 eid=1 Timeout[timeout]
+1.0 main run-returned None

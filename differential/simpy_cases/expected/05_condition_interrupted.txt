@@ -1,0 +1,18 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env schedule at=3.0 prio=1 eid=2 Timeout[a]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[boss]
+1.0 env process prio=1 eid=3 Timeout[boss]
+1.0 env schedule at=1.0 prio=0 eid=4 Interruption[p]
+1.0 env schedule at=1.0 prio=1 eid=5 Process[boss]
+1.0 env process prio=0 eid=4 Interruption[p]
+1.0 p interrupted
+1.0 env schedule at=1.0 prio=1 eid=6 Process[p]
+1.0 env process prio=1 eid=5 Process[boss]
+1.0 env process prio=1 eid=6 Process[p]
+3.0 env process prio=1 eid=2 Timeout[a]
+3.0 env schedule at=3.0 prio=1 eid=7 Condition[a|b]
+3.0 env process prio=1 eid=7 Condition[a|b]
+3.0 main run-returned None

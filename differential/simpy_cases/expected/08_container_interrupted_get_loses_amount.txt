@@ -1,0 +1,16 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=1 eid=2 ContainerGet[consumer]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=0.0 prio=0 eid=3 Interruption[consumer]
+0.0 env schedule at=0.0 prio=1 eid=4 Timeout[boss]
+0.0 env process prio=0 eid=3 Interruption[consumer]
+0.0 consumer interrupted triggered=True level=1
+0.0 env schedule at=0.0 prio=1 eid=5 Process[consumer]
+0.0 env process prio=1 eid=2 ContainerGet[consumer]
+0.0 env process prio=1 eid=4 Timeout[boss]
+0.0 env schedule at=0.0 prio=1 eid=6 Process[boss]
+0.0 env process prio=1 eid=5 Process[consumer]
+0.0 env process prio=1 eid=6 Process[boss]
+0.0 main run-returned None
