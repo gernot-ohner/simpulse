@@ -1,5 +1,7 @@
 // The page's three charts, drawn as SVG without a library.
-import { formatCompact, formatCount, formatPercent, formatQuantity } from './format.js';
+import { formatCompact, formatCount, formatPercent } from './format.js';
+import { UNITS } from './settings.js';
+import { formatDuration, inUnit } from './words.js';
 
 // ---- Pure helpers ---------------------------------------------------------
 
@@ -45,6 +47,29 @@ export function linearScale(domainStart, domainEnd, rangeStart, rangeEnd) {
 /** The index in 0..count-1 nearest to `fraction` of the way along. */
 export function nearestIndex(fraction, count) {
   return Math.max(0, Math.min(count - 1, Math.round(fraction * (count - 1))));
+}
+
+/**
+ * The share of all customers still waiting at each edge of the histogram's bins. At 0 that
+ * is everyone who had to wait at all; at the last edge, the longest wait, it is nobody.
+ */
+export function stillWaiting({ waitHistogram, waitedFraction, customers }) {
+  const shares = new Float64Array(waitHistogram.length + 1);
+  let beyond = 0;
+  for (let i = waitHistogram.length - 1; i > 0; i--) {
+    beyond += waitHistogram[i];
+    shares[i] = beyond / customers;
+  }
+  shares[0] = waitedFraction;
+  return shares;
+}
+
+/** Reads evenly spaced `values` over 0..`end` at `x`, between two points on the line that joins them; null past the end. */
+export function valueAt(values, end, x) {
+  if (x > end) return null;
+  const position = (x / end) * (values.length - 1);
+  const i = Math.min(values.length - 2, Math.floor(position));
+  return values[i] + (values[i + 1] - values[i]) * (position - i);
 }
 
 function decimalsOf(step) {
@@ -179,10 +204,10 @@ function tipRow({ value, label, key }) {
   return row;
 }
 
-function drawFrame({ xMax, yMax, xTitle, yTitle }, width) {
-  const yTicks = ticksCovering(yMax, 4);
-  const yLabels = tickLabels(yTicks);
-  const left = Math.max(...yLabels.map((label) => label.length)) * TICK_CHARACTER + 10;
+function drawFrame({ xMax, yMax, yPercent, xTitle, yTitle }, width) {
+  const yTicks = yPercent ? [0, 0.25, 0.5, 0.75, 1] : ticksCovering(yMax, 4);
+  const yLabels = yPercent ? yTicks.map((tick) => `${tick * 100}%`) : tickLabels(yTicks);
+  const left = Math.max(...yLabels.map((label) => label.length)) * TICK_CHARACTER + (yPercent ? 16 : 10);
   const right = width - 14;
   const bottom = TOP + PLOT_HEIGHT;
   const x = linearScale(0, xMax, left, right);
@@ -195,7 +220,7 @@ function drawFrame({ xMax, yMax, xTitle, yTitle }, width) {
       svgElement('text', { class: 'tick', x: left - 8, y: y(tick) + 4, 'text-anchor': 'end' }, yLabels[i]),
     );
   });
-  const xTicks = ticksUpTo(xMax, Math.max(2, Math.floor((right - left) / 105)));
+  const xTicks = ticksUpTo(xMax, Math.max(2, Math.floor((right - left) / 80)));
   tickLabels(xTicks).forEach((label, i) => {
     // A label centred on the last tick would run off the edge.
     const overflow = x(xTicks[i]) + (label.length * TICK_CHARACTER) / 2 > width;
@@ -229,76 +254,82 @@ export function referenceLabelY(lineY, labelLeft, points) {
   return lineY - above <= below - lineY ? above : below;
 }
 
-// ---- The three charts -----------------------------------------------------
-
-export function histogramSummary({ waitHistogram, histogramMax, customers, waitedFraction }) {
-  const width = histogramMax / waitHistogram.length;
-  let seen = 0;
-  let bins = 0;
-  while (bins < waitHistogram.length && seen < 0.9 * customers) seen += waitHistogram[bins++];
-  const most = `${formatPercent(seen / customers)} of customers waited no longer than ${formatQuantity(bins * width)}.`;
-  if (waitedFraction === 1) return `${most} Every customer had to wait.`;
-  return `${most} The first bar includes the ${formatPercent(1 - waitedFraction)} who did not wait at all.`;
+/** A group whose marks are cut off at the edges of the plot. */
+function clipped({ svg, left, right, top, bottom }, id) {
+  const clip = svgElement('clipPath', { id });
+  clip.append(svgElement('rect', { x: left, y: top - 2, width: right - left, height: bottom - top + 4 }));
+  const group = svgElement('g', { 'clip-path': `url(#${id})` });
+  svg.append(clip, group);
+  return group;
 }
 
-export function createHistogram(host) {
+// ---- The three charts -----------------------------------------------------
+//
+// Times come in the engine's own numbers, in `unit`; `shown` is the unit of the axis.
+// `baseline` is an earlier run in the same unit, or null.
+
+export function waitsSummary(result, unit, shown) {
+  const { histogramMax, waitedFraction } = result;
+  if (waitedFraction === 0) return 'Nobody waited in this run.';
+  const shares = stillWaiting(result);
+  const edge = shares.findIndex((share) => share <= 0.1);
+  const none = waitedFraction === 1 ? 'Every customer had to wait.' : `${formatPercent(1 - waitedFraction)} did not wait at all.`;
+  if (edge === 0) return `${none} The longest wait was ${formatDuration(histogramMax, unit, shown)}.`;
+  const by = formatDuration((histogramMax * edge) / (shares.length - 1), unit, shown);
+  return `${none} After ${by} in the line, ${formatPercent(shares[edge])} of all customers were still waiting.`;
+}
+
+export function createWaitsChart(host) {
   const plot = createPlot(host);
-  return (result) => {
-    const { waitHistogram, histogramMax, customers } = result;
-    const count = waitHistogram.length;
-    const binWidth = histogramMax / count;
-    const bar = (frame, i) => {
-      const slotLeft = frame.x(i * binWidth);
-      const slot = frame.x((i + 1) * binWidth) - slotLeft;
-      const width = Math.min(24, slot - 2);
-      const left = slotLeft + (slot - width) / 2;
-      const height = frame.bottom - frame.y(waitHistogram[i]);
-      const r = Math.min(4, width / 2, height);
-      return (
-        `M${left} ${frame.bottom}v${-(height - r)}q0 ${-r} ${r} ${-r}` +
-        `h${width - 2 * r}q${r} 0 ${r} ${r}v${height - r}z`
-      );
-    };
+  return (result, { unit, shown, baseline }) => {
+    const shares = stillWaiting(result);
+    const earlier = baseline && stillWaiting(baseline);
+    const count = shares.length;
+    const end = inUnit(result.histogramMax, unit, shown);
+    const earlierEnd = baseline && inUnit(baseline.histogramMax, unit, shown);
+    const waitAt = (i) => (end * i) / (count - 1);
     plot.render({
-      name: 'Histogram of waiting times',
-      summary: histogramSummary(result),
-      xMax: histogramMax,
-      yMax: Math.max(...waitHistogram),
-      xTitle: 'Wait (time units)',
-      yTitle: 'Customers',
+      name: 'Share of customers still waiting, by time in the line',
+      summary: waitsSummary(result, unit, shown),
+      xMax: end,
+      yPercent: true,
+      xTitle: `Time in the line (${UNITS[shown].short})`,
+      yTitle: 'Customers still waiting',
       count,
-      position: (i) => (i + 0.5) * binWidth,
-      indexAt: (fraction) => Math.min(count - 1, Math.floor(fraction * count)),
+      position: waitAt,
+      indexAt: (fraction) => nearestIndex(fraction, count),
       marks(frame) {
-        for (let i = 0; i < count; i++) {
-          if (waitHistogram[i] > 0) frame.svg.append(svgElement('path', { class: 'bar waiting', d: bar(frame, i) }));
+        const { svg, x, y, left, right, bottom } = frame;
+        const line = linePath(Array.from(shares, (share, i) => [x(waitAt(i)), y(share)]));
+        svg.append(svgElement('path', { class: 'area waiting', d: `${line}L${right} ${bottom}L${left} ${bottom}Z` }));
+        if (earlier) {
+          const points = Array.from(earlier, (share, i) => [x((earlierEnd * i) / (count - 1)), y(share)]);
+          clipped(frame, 'waits-clip').append(svgElement('path', { class: 'line earlier', d: linePath(points) }));
         }
+        svg.append(svgElement('path', { class: 'line waiting', d: line }));
       },
       highlight(frame, i) {
-        const left = frame.x(i * binWidth);
-        const band = svgElement('rect', {
-          class: 'band-highlight',
-          x: left,
-          y: frame.top,
-          width: frame.x((i + 1) * binWidth) - left,
-          height: frame.bottom - frame.top,
-        });
-        return [band];
+        const x = frame.x(waitAt(i));
+        return [crosshair(frame, x), dot(x, frame.y(shares[i]), 'waiting')];
       },
-      readout: (i) => ({
-        title: `Wait ${formatQuantity(i * binWidth)} to ${formatQuantity((i + 1) * binWidth)}`,
-        rows: [{ value: formatCount(waitHistogram[i]), label: `customers (${formatPercent(waitHistogram[i] / customers)})` }],
-      }),
+      readout(i) {
+        const rows = [{ value: formatPercent(shares[i]), label: 'still waiting', key: 'waiting' }];
+        if (earlier) {
+          rows.push({ value: formatPercent(valueAt(earlier, earlierEnd, waitAt(i)) ?? 0), label: 'in the baseline', key: 'earlier' });
+        }
+        return { title: `After ${formatDuration(waitAt(i), shown, shown)}`, rows };
+      },
     });
   };
 }
 
-export function inSystemSummary({ inSystem, endTime }) {
+export function inSystemSummary({ inSystem, endTime }, unit, shown) {
   const busiest = indexOfMaximum(inSystem);
   const time = (endTime * busiest) / (inSystem.length - 1);
   return (
     `Read at ${inSystem.length} evenly spaced times. The most seen was ` +
-    `${formatCount(inSystem[busiest])}, at time ${formatQuantity(time)}.`
+    `${formatCount(inSystem[busiest])}, after ${formatDuration(time, unit, shown)}. ` +
+    'Arrivals stop with the last customer, so the line always empties at the end.'
   );
 }
 
@@ -308,23 +339,21 @@ export function indexOfMaximum(values) {
   return best;
 }
 
-let clipCount = 0;
-
 /** Customers in the system: the part below `servers` is being served, the rest waits. */
 export function createInSystemChart(host) {
   const plot = createPlot(host);
-  const clipId = `in-service-${++clipCount}`;
-  return (result, servers, moment) => {
-    const { inSystem, endTime } = result;
+  return (result, { unit, shown, servers, moment }) => {
+    const { inSystem } = result;
     const count = inSystem.length;
-    const timeAt = (i) => (endTime * i) / (count - 1);
+    const end = inUnit(result.endTime, unit, shown);
+    const timeAt = (i) => (end * i) / (count - 1);
     plot.render({
       name: 'Customers in the system over simulated time',
-      summary: inSystemSummary(result),
-      xMax: endTime,
+      summary: inSystemSummary(result, unit, shown),
+      xMax: end,
       yMax: Math.max(servers, ...inSystem),
-      xTitle: 'Simulated time (time units)',
-      yTitle: 'Customers in the system',
+      xTitle: `Simulated time (${UNITS[shown].short})`,
+      yTitle: 'Customers, waiting or being served',
       count,
       position: timeAt,
       indexAt: (fraction) => nearestIndex(fraction, count),
@@ -337,9 +366,9 @@ export function createInSystemChart(host) {
           ['waiting', top - 4, level - top + 4],
           ['serving', level, bottom - level + 2],
         ].forEach(([key, from, height]) => {
-          const clip = svgElement('clipPath', { id: `${clipId}-${key}` });
+          const clip = svgElement('clipPath', { id: `in-system-${key}` });
           clip.append(svgElement('rect', { x: left - 2, y: from, width: right - left + 4, height }));
-          const group = svgElement('g', { 'clip-path': `url(#${clipId}-${key})` });
+          const group = svgElement('g', { 'clip-path': `url(#in-system-${key})` });
           group.append(svgElement('path', { class: `area ${key}`, d: area }), svgElement('path', { class: `line thin ${key}`, d: line }));
           svg.append(clip, group);
         });
@@ -351,7 +380,7 @@ export function createInSystemChart(host) {
         return [crosshair(frame, x), dot(x, frame.y(inSystem[i]), inSystem[i] > servers ? 'waiting' : 'serving')];
       },
       readout: (i) => ({
-        title: `Time ${formatQuantity(timeAt(i))}`,
+        title: `After ${formatDuration(timeAt(i), shown, shown)}`,
         rows: [
           { value: formatCount(Math.max(0, inSystem[i] - servers)), label: 'waiting', key: 'waiting' },
           { value: formatCount(Math.min(servers, inSystem[i])), label: 'being served', key: 'serving' },
@@ -361,40 +390,55 @@ export function createInSystemChart(host) {
   };
 }
 
-export function runningMeanSummary({ runningMeanWait, customers }, steadyMeanWait) {
+export function runningMeanSummary({ runningMeanWait, customers }, steadyMeanWait, unit) {
   const last = runningMeanWait.at(-1);
-  const measured = `After ${formatCount(customers)} customers the mean wait is ${formatQuantity(last)}`;
-  if (steadyMeanWait === null) return `${measured}. There is no steady state for it to settle at.`;
-  return `${measured}; the Erlang C steady state is ${formatQuantity(steadyMeanWait)}.`;
+  const measured = `After ${formatCount(customers)} customers the average is ${formatDuration(last, unit)}`;
+  if (steadyMeanWait === null) return `${measured}. In an overloaded queue it never settles.`;
+  return `${measured}; in theory it settles at ${formatDuration(steadyMeanWait, unit)}.`;
+}
+
+/** Whether both runs' averages can share one scale without flattening this run's line. */
+export function shareScale(result, baseline) {
+  return Math.max(...baseline.runningMeanWait) <= 2.5 * Math.max(...result.runningMeanWait);
 }
 
 export function createRunningMeanChart(host) {
   const plot = createPlot(host);
-  return (result, steadyMeanWait) => {
-    const { runningMeanWait, customers } = result;
-    const count = runningMeanWait.length;
-    const customersAt = (i) => Math.ceil((customers * (i + 1)) / count);
+  return (result, { unit, shown, baseline, steadyMeanWait }) => {
+    const { customers } = result;
+    const means = result.runningMeanWait.map((mean) => inUnit(mean, unit, shown));
+    const steady = steadyMeanWait === null ? null : inUnit(steadyMeanWait, unit, shown);
+    const count = means.length;
+    const customersAt = (i, total = customers) => Math.ceil((total * (i + 1)) / count);
+    const own = Math.max(...means, (steady ?? 0) * 1.15); // headroom keeps the label inside the plot
+    const earlier = baseline && shareScale(result, baseline) && {
+      means: baseline.runningMeanWait.map((mean) => inUnit(mean, unit, shown)),
+      customers: baseline.customers,
+    };
     plot.render({
-      name: 'Running mean wait',
-      summary: runningMeanSummary(result, steadyMeanWait),
+      name: 'Average wait as customers add up',
+      summary: runningMeanSummary(result, steadyMeanWait, unit),
       xMax: customers,
-      // Headroom keeps the reference label inside the plot.
-      yMax: Math.max(...runningMeanWait, (steadyMeanWait ?? 0) * 1.15),
+      yMax: earlier ? Math.max(own, ...earlier.means) : own,
       xTitle: 'Customers counted so far',
-      yTitle: 'Mean wait (time units)',
+      yTitle: `Average wait (${UNITS[shown].short})`,
       count,
-      position: customersAt,
+      position: (i) => customersAt(i),
       indexAt: (fraction) => Math.max(0, Math.min(count - 1, Math.round(fraction * count) - 1)),
       marks(frame) {
         const { svg, x, y } = frame;
-        const points = Array.from(runningMeanWait, (mean, i) => [x(customersAt(i)), y(mean)]);
+        const points = Array.from(means, (mean, i) => [x(customersAt(i)), y(mean)]);
         const line = [svgElement('path', { class: 'line waiting', d: linePath(points) }), dot(...points.at(-1), 'waiting')];
-        if (steadyMeanWait === null) {
+        if (earlier) {
+          const before = Array.from(earlier.means, (mean, i) => [x(customersAt(i, earlier.customers)), y(mean)]);
+          clipped(frame, 'means-clip').append(svgElement('path', { class: 'line earlier', d: linePath(before) }));
+        }
+        if (steady === null) {
           svg.append(...line);
           return;
         }
-        const level = y(steadyMeanWait);
-        const label = `Erlang C ${formatQuantity(steadyMeanWait)}`;
+        const level = y(steady);
+        const label = `Theory ${formatDuration(steadyMeanWait, unit)}`;
         const labelRight = frame.right - 10;
         const labelY = referenceLabelY(level, labelRight - label.length * TICK_CHARACTER, points);
         svg.append(
@@ -405,15 +449,17 @@ export function createRunningMeanChart(host) {
       },
       highlight(frame, i) {
         const x = frame.x(customersAt(i));
-        return [crosshair(frame, x), dot(x, frame.y(runningMeanWait[i]), 'waiting')];
+        return [crosshair(frame, x), dot(x, frame.y(means[i]), 'waiting')];
       },
-      readout: (i) => ({
-        title: `First ${formatCount(customersAt(i))} customers`,
-        rows: [
-          { value: formatQuantity(runningMeanWait[i]), label: 'mean wait', key: 'waiting' },
-          ...(steadyMeanWait === null ? [] : [{ value: formatQuantity(steadyMeanWait), label: 'Erlang C' }]),
-        ],
-      }),
+      readout(i) {
+        const rows = [{ value: formatDuration(means[i], shown), label: 'average wait', key: 'waiting' }];
+        if (earlier && customersAt(i) <= earlier.customers) {
+          const j = Math.max(0, Math.round((customersAt(i) / earlier.customers) * count) - 1);
+          rows.push({ value: formatDuration(earlier.means[j], shown), label: 'in the baseline', key: 'earlier' });
+        }
+        if (steady !== null) rows.push({ value: formatDuration(steady, shown), label: 'in theory' });
+        return { title: `First ${formatCount(customersAt(i))} customers`, rows };
+      },
     });
   };
 }
