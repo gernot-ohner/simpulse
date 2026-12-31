@@ -459,6 +459,8 @@ The differential test of section 4.4 is checked by faults planted in the library
 | Priorities: a cancelled request at the head swallows a scan | 717 |
 | Priorities: a resource with priorities only preempts | 122 |
 
+The use of records again (`docs/m3-design.md`, section 7) has faults of its own, which these short models cannot show. `differential/churn.sh`, 40 models of 3,000 rounds each, finds all seven that were planted (verified): the serial number of an ask is ignored; a wait that a condition still listens for is taken; a wait that has lapsed counts as over; the values of a page of signals count as equal when they are not; and a page goes although one process in it is alive, the end of one has not been told, or a signal in it is still to be told. The last three stop the program at an assertion, and only with the pages of 2 records that the script uses the second time.
+
 ### 4.9 Compiler churn
 
 The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes are to detect behavioural change between versions (none is stored yet). They see what a trace line holds (section 3.8) and nothing else, for example not the values that a model observes; they are regression evidence only and are never treated as proof of correctness.
@@ -510,11 +512,12 @@ Open, found while building M2 and M3:
 - OPEN-16, on `run(until=event)`: `Model.run_until` takes a time. A run that ends when a signal is over or a process has ended would need `Model.run_until_signal` or the like, with the rules of section 10 of `docs/simpy-semantics.md`. Raised in M3.
 - OPEN-17 (answered in M3: a ticket can be in any number of conditions, and one that is in a single condition costs nothing extra), on a ticket in two conditions, as in `(a & b) | (a & c)`.
 - OPEN-18, on records that are kept: some records are never used again, and a long run that makes many of them grows. The cases are:
-  - Open: a condition that can never be met.
-  - Open: a cancelled operation keeps its record and its place in the queue until it reaches the head. If the head is blocked for ever, all those behind it stay. That concerns the queue of a plain resource, both queues of a container, the puts of every store, and the gets of a plain or a priority store.
+  - Answered: the records of processes, ends, signals, conditions, waits, holds and cancelled operations. They are used again when nothing can come of them any more (`docs/m3-design.md`, section 7; the numbers are in `docs/performance.md`). Signal numbers and pids are still given out only once.
+  - By design: the last state of every process that has ended stays until `Model.finish`, which has to close it, unless the process type says with `Process.closes_quietly` that nobody can tell.
+  - Bounded in practice: 8 bytes for each 256 signals or processes, 8 for the value of each if they differ, and at most two bits for each wait.
   - Answered: cancelled requests behind better ones on a resource with priorities. They are dropped when they are more than those that wait. A million of them took 205 MB and take 1.5 MB now (verified).
-  - Answered: requests that a process lost to preemptions before it heard of the grant, and never gave up. The kernel keeps the latest 8 of each process, and frees the others when the process asks a resource with priorities again (`docs/m3-design.md`, section 6). A million of them took 94 MB and take 1.5 MB now (verified).
-  - Open: what a process has left behind after interrupts, a condition or the units and items that came for it, stays until the process goes back, cancels the condition or ends (`docs/m3-design.md`, section 2).
+  - Answered: requests that a process lost to preemptions before it heard of the grant, and never gave up. The kernel remembers all of them, at a bit or less for each. A million of them took 94 MB (verified); that they add no records now is a growth test.
+  - Open: the units and items that came for a process while it was away, and the conditions they are in, stay until the process goes back, cancels the condition or ends (`docs/m3-design.md`, section 2).
   - Bounded: cancelled gets of a filter store go when the line has doubled.
 
   Raised in M3.
