@@ -1,0 +1,21 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[user]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[user]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[user]
+0.0 env schedule at=0.0 prio=0 eid=3 Initialize[user]
+0.0 env process prio=0 eid=0 Initialize[user]
+0.0 env schedule at=0.0 prio=1 eid=4 ContainerPut[user]
+0.0 env process prio=0 eid=1 Initialize[user]
+0.0 env schedule at=0.0 prio=1 eid=5 ContainerGet[user]
+0.0 env process prio=0 eid=2 Initialize[user]
+0.0 env process prio=0 eid=3 Initialize[user]
+0.0 env process prio=1 eid=4 ContainerPut[user]
+0.0 a put inf level=inf
+0.0 env schedule at=0.0 prio=1 eid=6 ContainerGet[user]
+0.0 env process prio=1 eid=5 ContainerGet[user]
+0.0 b get 1 level=nan
+0.0 env schedule at=0.0 prio=1 eid=7 Process[user]
+0.0 env process prio=1 eid=6 ContainerGet[user]
+0.0 a get inf level=nan
+0.0 env process prio=1 eid=7 Process[user]
+0.0 main run-returned None
+0.0 main queues puts=1 gets=0 puts=0 gets=2

@@ -145,11 +145,15 @@ priv fn serve(mut sim, slot: u64)                                          // se
 
 **Capacities.** A store's is a `u64`, with `std.u64.MAX` for SimPy's infinite default. A container's is an `f64` and can be infinite.
 
+**Ids.** A `ResourceId`, `ContainerId` or `StoreId` that the model does not have is a model error (`UnknownResource` and so on), in every call that takes one. The index in an id is private, so an id of one kind cannot be made into one of another by hand. A model that keeps the numbers of its resources in a table, for example in a series, uses `r.number()` and `sim.resource_at(number)`, which checks the number.
+
+An id of *another model* is still accepted if this model has an object with that number. The operation then goes to the wrong object, without a word. To find it, each id would carry a number of its model. Tried on `examples/queue` with 10^6 customers, that costs 1.1% more instructions and 7% more memory, because process states hold ids. The price is not the obstacle. A model has no way to get a number that no other model has: Blood has no global counter, so `Model.new` would have to take the number as an argument, and two models with the same one would be as before. A program with several models at once, the only one that can make the mistake, is better served by a type of its own around each model's ids. The same holds for tickets and units.
+
 ## 5. What each type has to do
 
 All of them are built, as described here: `PriorityResource` and `PreemptiveResource` in `priority.blood`, `Container` in `container.blood`, `Store`, `FilterStore` and `PriorityStore` in `store.blood`. What follows is the specification they were built to.
 
-For all three: write the tests first, one for each rule, from the cases in `differential/simpy_cases` whose names begin with the number of the section. Show that each test can fail. Add the operations to `differential/` on both sides, with a new kind number for each, in `Gen.pause` or in a kind of round of their own, and list the planted faults in section 4.8 of the specification. Asks belong in `either` and `pair` conditions too, and must meet interrupts with all four causes. Update the table in section 3.5 of the specification.
+For all three: write the tests first, one for each rule, from the cases in `differential/simpy_cases` whose names begin with the number of the section. Three rules have no test, because nothing here corresponds to them: 6.6 (a process that waits for its own release), 9.10 (removal by equality) and 9.11 (a filter whose answer changes). Show that each test can fail. Add the operations to `differential/` on both sides, with a new kind number for each, in `Gen.pause` or in a kind of round of their own, and list the planted faults in section 4.8 of the specification. Asks belong in `either` and `pair` conditions too, and must meet interrupts with all four causes. Update the table in section 3.5 of the specification.
 
 ### `priority.blood`: PriorityResource and PreemptiveResource
 
@@ -158,7 +162,7 @@ Source: `resources/resource.py`. Rules: sections 6 and 7. Cases: `06_priority_*`
 | Function | What it has to do |
 | --- | --- |
 | `Sim.add_priority_resource`, `Sim.add_preemptive_resource` | A `Resource` with a `ranked` entry. `BadCapacity` for 0. |
-| `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. |
+| `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. Before that, `forget_lost` and `drop_cancelled` free records that nobody needs (OPEN-18). |
 | `scan_ranked(index)` | Try the head only (7.12). A free unit goes to it. Without one, if the resource is preemptive and the head wants to preempt, the user with the greatest key loses its unit if that key is strictly greater (7.1, 7.2), the first granted among equals (7.3). Then, in this order: strike the victim off `users`, `preempt_user`, add the winner to `users`, `serve` it (7.6). `in_use` does not change in a preemption. At most one grant for each scan (6.5). |
 | `strike_user(index, serial)` | Take the ask off `users`; `false` if it is not there (7.8). |
 
@@ -173,7 +177,7 @@ Source: `resources/container.py`, `resources/base.py` 204-280. Rules: section 8.
 | Function | What it has to do |
 | --- | --- |
 | `Sim.add_container(capacity, level)` | `BadContainer` unless `capacity > 0` and `0 <= level <= capacity` (8.11). |
-| `Sim.fill(c, amount, pid)`, `Sim.draw(c, amount, pid)` | `may_wait`; `BadAmount` unless `amount > 0`, which also refuses NaN; `new_ask(.Fill)` or `(.Draw)`; append to the own queue and scan that queue only (8.2, 8.6). |
+| `Sim.fill(c, amount, pid)`, `Sim.draw(c, amount, pid)` | `may_wait`; `BadAmount` unless `amount > 0` and finite, which also refuses NaN (SimPy accepts NaN and infinity, see section 6); `new_ask(.Fill)` or `(.Draw)`; append to the own queue and scan that queue only (8.2, 8.6). |
 | a scan, one for each queue | From the head, serve while it can be served: a fill if `capacity - level >= amount`, in that form (8.9), a draw if `level >= amount`. Change the level by one addition or subtraction for each (8.1, 8.5). Stop at the first that cannot be served (8.4). |
 | `after_container_ask(ask)` | Scan the other queue: draws after a fill, fills after a draw (8.2). |
 
@@ -188,7 +192,7 @@ Source: `resources/store.py`, `resources/base.py` 204-280. Rules: section 9. Cas
 | `new_store(kind, capacity)` | `BadCapacity` for 0 (9.15). |
 | `Sim.put(s, item, pid)` | `may_wait`; `new_ask(.Store)`; append to `puts` and scan `puts`: if there is room, the head's item goes in and the head is served, one for each scan (9.2, 9.4). |
 | `Sim.get_where(s, filter, pid)` | `may_wait`; `new_ask(.Get)`; append to `gets` and scan `gets`. A filter other than `Any` on a store that is not a filter store is the model error `NoFilters`; SimPy has no such call. |
-| a scan of `gets` | Plain and priority store: the head only, one item for each scan (9.1, 9.2, 9.12). Filter store: all gets from the oldest to the newest, each with the oldest item that fits; one without an item keeps its place and blocks nobody (9.7 to 9.9). `put_goods(slot, item)` before `serve(slot)`. |
+| a scan of `gets` | Plain and priority store: the head only, one item for each scan (9.1, 9.2, 9.12). Filter store: all gets from the oldest to the newest, each with the oldest item that fits; one without an item keeps its place and blocks nobody (9.7 to 9.9). `put_goods(slot, item)` before `serve(slot)`. A get that waits is tried only on the items that came in since the last scan, because it has refused all the others and a filter is a value. So n gets that find nothing cost n tries and not n^2. Finding one item is still linear in the items, and a put is still shown to every get that waits. |
 | `after_store_ask(ask)` | Scan `gets` after a put, `puts` after a get (9.2, 9.3). |
 
 The priority store keeps its items in `sorted`, a `PyHeap` with the key as priority and the handle as item. It moves its entries exactly as `heapq` does, so equal keys leave in SimPy's order, which is not that of arrival (9.13); do not use another heap. Rule 9.10, removal by equality, matters only if two items are equal in key and handle, and then nobody can tell them apart.
@@ -200,6 +204,7 @@ Differential operations: put and get on all three kinds with a capacity of 2 and
 Constructs of SimPy that simpulse does not have:
 
 - **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
+- **Waiting for one's own release** (6.6), as in `yield res.release(req)`. `sim.release` returns nothing, so there is no ticket for the release event. A hold of 0 right after the release resumes the process after that event, but as one event more.
 - **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
 - `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
 
@@ -212,10 +217,16 @@ Places where a model that has the same calls can still behave differently:
 - A process that `sim.end` ends from outside before its start makes its end event at once, not when its start would have come.
 - A ticket of another model is noticed (`UnknownTicket`) only if this one has no record at its place. Otherwise it counts as a ticket of something that is over, or is mistaken for one with the same serial number.
 
-Where SimPy loses something without a word, simpulse reports it. These behaviours are listed in `docs/simpy-suspected-bugs.md`:
+Where SimPy loses a *unit of a resource* without a word, simpulse reports it. These behaviours are listed in `docs/simpy-suspected-bugs.md`:
 
 - 1.7, releasing a request that is still queued: impossible, since there is no `Unit` to release before the grant.
 - 1.9, a grant that arrives while patience runs out: `leave` gives the unit back, and after a `cancel` that came too late the `Granted` wake brings it.
 - 2.4, the request of an interrupted process: the grant wakes the process, and `UncollectedGrant` ends the run if it ignores the unit. The same holds for a request that lost an `any_of`.
+
+Items and amounts are different. An amount that was taken for a process which does not hear of it is lost without a word, as in SimPy (8.8). An item waits at its ticket, and is lost without a word in the four cases of section 2: the process has been told of the get or of its condition and does not collect the item in that step; it had cancelled the get, too late; it cancels the condition; or it ends (9.6). Items and amounts are plain numbers and not linear values, and no error and no counter reports the loss.
+
+A request that a process lost to a preemption before it heard of the grant can still be given up with `leave`, however late, and that makes a release event, as leaving the `with` block does in SimPy. simpulse remembers only the latest 8 such requests of a process, and forgets the older ones when the process asks a resource with priorities again. After that `leave` returns `false` and makes no event, and `collect_for` gives nothing. SimPy never forgets a request that the program can still name, but the kernel cannot see whether a process has kept a ticket. A process would have to lose nine requests, keep the tickets of all, and give the first one up at the end.
+
+simpulse refuses two amounts that SimPy accepts for a container. A put or get of NaN waits for ever in SimPy. An infinite amount can wait for ever too, or, in a container without a limit, be served: after `put(inf)` and `get(inf)` the level is NaN, every comparison with it is false, and the container serves nobody again, without a word. Both are the model error `BadAmount`. An infinite *level*, from the start or by adding up, is allowed. It behaves as in SimPy: every draw is served, and no fill, because the room is `inf - inf`.
 
 Beyond SimPy: cancelling a hold, and waiting for several things without a condition.
