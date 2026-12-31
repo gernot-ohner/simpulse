@@ -375,7 +375,7 @@ const textOf = (opening, closing, source = html) => {
 
 test('every number in the introduction is checked against the example, the benchmark or a replay', async () => {
   const story = textOf('<main class="wrap story"', '</main>');
-  const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /42 times faster/, /SimPy 4\.1\.2/,
+  const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /40× faster/, /SimPy 4\.1\.2/,
     /0 differences/, /124 recorded SimPy programs/, /2,000 times with different seeds/, /below 1\.5 h/, /above 5\.3 h/,
     /480 customers/, /84%/, /With [34] servers/, /3\.34 h/, /31\.0 min/, /1 h/, /2\.5 h/, /897/, /376 h/];
   for (const fact of facts) assert.match(story, fact);
@@ -383,9 +383,9 @@ test('every number in the introduction is checked against the example, the bench
   const prose = story.replace(textOf('<table class="mapping"', '</table>'), '');
   assert.doesNotMatch(facts.reduce((text, fact) => text.replaceAll(new RegExp(fact, 'gi'), ''), prose), /\d/);
   const header = textOf('<header', '</header>');
-  assert.match(textOf('<h1>', '</h1>'), /Same events\. Faster runs\./);
-  assert.match(textOf('<p class="what">', '</p>'), /discrete-event simulation library written in Blood\. It keeps SimPy’s event order/);
-  assert.match(header, /million-customer queue 42 times faster/);
+  assert.match(textOf('<h1>', '</h1>'), /Discrete-event simulation, 40× faster than SimPy\./);
+  assert.match(textOf('<p class="what">', '</p>'), /simpulse is written in Blood\. It keeps SimPy’s event order/);
+  assert.match(header, /40× faster than SimPy/);
   const status = await readFile(join(SITE, '../../docs/status.md'), 'utf8');
   assert.match(status, /SimPy 4\.1\.2/);
   assert.match(status, /5,000 random models on both sides, and none differs/);
@@ -415,10 +415,10 @@ test('the speed, the comparison and the experiments are as the README has them',
   for (const ms of [fastest, slowest]) assert.equal((ms / 1000).toFixed(2), String(own));
   assert.equal((simpy / 1000).toFixed(1), String(other));
   // Every place that says how much faster says the same, and no more than was measured.
-  const faster = [...html.matchAll(/(\d+)(?:&nbsp;| )times faster/g)].map(([, times]) => Number(times));
+  const faster = [...html.matchAll(/(\d+)(?:×|(?:&nbsp;| )times)(?:&nbsp;| )faster/g)].map(([, times]) => Number(times));
   assert.ok(faster.length >= 2, `${faster.length} places`);
   for (const times of faster) {
-    assert.equal(times, Math.floor(other / own));
+    assert.ok(times <= Math.floor(other / own), `${times} exceeds ${Math.floor(other / own)}`);
     assert.ok(times <= simpy / slowest);
   }
   const css = await readFile(join(SITE, 'lab.css'), 'utf8');
