@@ -19,13 +19,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # Only the downloaded archive is cached. ci/install-blood.sh checks its hash on every
-      # run, so a cache entry written by another workflow cannot replace the compiler.
-      - name: Cache the Blood archive
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/blood-archives
-          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'ci/blood-toolchain.sha256') }}
+      # No cache is restored in this job. A cache is shared by every workflow of the repository,
+      # the daily "Newest Blood" workflow runs a compiler that no hash here pins, and a restored
+      # entry can write any file. The archive is downloaded and checked on every run instead.
       - name: Install Blood
         run: |
           ci/install-blood.sh
@@ -74,13 +70,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # Only the downloaded archive is cached. ci/install-blood.sh checks its hash on every
-      # run, so a cache entry written by another workflow cannot replace the compiler.
-      - name: Cache the Blood archive
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/blood-archives
-          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'ci/blood-toolchain.sha256') }}
+      # No cache is restored in this job. A cache is shared by every workflow of the repository,
+      # the daily "Newest Blood" workflow runs a compiler that no hash here pins, and a restored
+      # entry can write any file. The archive is downloaded and checked on every run instead.
       - name: Install Blood
         run: |
           ci/install-blood.sh

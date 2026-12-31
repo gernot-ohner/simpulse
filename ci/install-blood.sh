@@ -3,9 +3,10 @@
 #
 # The archive comes from the GitHub release of anomalyco/blood and must match a hash
 # recorded in ci/blood-toolchain.sha256, so a changed or substituted archive fails the build.
-# CI caches the archive, never the unpacked toolchain, and the hash is checked on every run
-# before unpacking: a cache is shared by every workflow of the repository, so what comes out
-# of it is trusted no more than a download.
+# The hash is checked on every run before unpacking, also when the archive is already in
+# the store below, and the toolchain is always unpacked afresh. CI restores no cache for
+# this: a cache is shared by every workflow of the repository and a restored entry can
+# write any file, this script included.
 # The layout is the one Blood's own installer creates:
 #   ~/.blood/toolchains/v<version>/   the unpacked archive
 #   ~/.blood/default                  -> toolchains/v<version>
