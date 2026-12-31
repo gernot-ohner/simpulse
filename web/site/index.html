@@ -95,8 +95,8 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     <section id="port" tabindex="-1" aria-labelledby="port-heading">
       <div>
         <h2 id="port-heading">From SimPy to simpulse</h2>
-        <p>Each <code>yield</code> in a SimPy generator becomes a variant of a Blood enum, and <code>step</code> advances it when the wait finishes.</p>
-        <p><strong>Compile-time resource safety comes built in.</strong> Every granted <code>Unit</code> is a linear value, so Blood catches forgotten releases before your simulation runs.</p>
+        <p>Each <code>yield</code> in a SimPy generator becomes a state in a Blood enum, and <code>step</code> advances it when the wait finishes.</p>
+        <p><strong>Compile-time resource safety comes built in.</strong> Blood requires every granted <code>Unit</code> to be handed back to <code>sim.release</code> exactly once, catching forgotten releases before your simulation runs.</p>
       </div>
       <table class="mapping">
         <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
