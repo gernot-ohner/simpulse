@@ -1,0 +1,6 @@
+Package {
+    name: "gas_station"
+    version: "0.1.0"
+    entry: "gas_station.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}

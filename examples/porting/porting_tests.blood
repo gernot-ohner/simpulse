@@ -1,0 +1,44 @@
+namespace porting
+
+// The expected texts are Python's.
+test "numbers look as Python prints them" {
+    assert fixed(3.859488768899587, 7, 4) == " 3.8595"
+    assert fixed(1.1738776652588323, 6, 3) == " 1.174"
+    assert fixed(12345.678, 7, 4) == "12345.6780"
+    // Exact ties go to the even digit, 0.15 lies below the tie and 0.35 too.
+    assert fixed(0.125, 0, 2) == "0.12"
+    assert fixed(0.375, 0, 2) == "0.38"
+    assert fixed(105.25, 6, 1) == " 105.2"
+    assert fixed(0.15, 0, 1) == "0.1"
+    assert fixed(0.35, 0, 1) == "0.3"
+    assert zeros(7, 2) == "07"
+    assert zeros(123, 2) == "123"
+}
+
+test "a tape gives its draws in order and knows what is left" {
+    let draws = parse_tape("0.5\n2.0\n")?
+    let m = simpulse.Model.new<Idle>()
+    let tape = Tape.add(mut m.sim, move draws)
+    let board = Board.add(mut m.sim, [7.0, 8.0])
+    assert tape.draw(mut m.sim) == 0.5
+    let early: Result<(), DrawsLeft> = try tape.expect_empty(m.sim)
+    assert early == .Err(DrawsLeft { count: 1 })
+    assert tape.draw(mut m.sim) == 2.0
+    let done: Result<(), DrawsLeft> = try tape.expect_empty(m.sim)
+    assert done.is_ok()
+    board.set(mut m.sim, 1, 9.0)
+    assert board.get(m.sim, 0) == 7.0
+    assert board.get(m.sim, 1) == 9.0
+    // One draw too many.
+    tape.draw(mut m.sim)
+    assert m.sim.failure() == .Some(simpulse.ModelError.OutOfSeries { series: 0, index: 2 })
+    let _: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+}
+
+@derive(Copy)
+priv enum Idle { Idle }
+
+impl simpulse.Process for Idle {
+    fn step(move p: Idle, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Idle>) -> Idle { p }
+    fn close(move p: Idle, pid: u64, mut sim: simpulse.Sim) {}
+}
