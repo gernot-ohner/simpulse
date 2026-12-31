@@ -31,18 +31,17 @@
 <section class="band" id="lab" aria-labelledby="lab-heading" tabindex="-1">
   <div class="wrap">
     <div class="intro">
-      <h1 id="lab-heading">Live queue lab</h1>
-      <p>Adjust servers, arrivals, or service times and compare runs live.</p>
-      <button type="button" class="copy needs-script" id="copy-link">Copy link</button>
+      <h1 id="lab-heading">Queue lab</h1>
+      <div class="band-actions needs-script">
+        <button type="button" id="pin" disabled>Pin this run</button>
+        <button type="button" id="clear-baseline" hidden>Clear comparison</button>
+        <button type="button" class="copy" id="copy-link">Copy link</button>
+      </div>
     </div>
     <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
     <div class="needs-script">
       <p class="link-fallback" id="link-fallback" hidden><label for="link-text">Your browser did not allow copying. Copy this link:</label> <input type="text" id="link-text" readonly></p>
       <p class="link-note" id="link-note" hidden></p>
-      <fieldset class="scenarios" id="presets">
-        <legend class="visually-hidden">Start from a scenario</legend>
-      </fieldset>
-      <p class="scenario-about" id="scenario-about"></p>
     </div>
   </div>
 </section>
@@ -97,7 +96,6 @@
     <div class="load">
       <p class="load-line"><span class="name">Load</span> <span id="load"></span></p>
       <div class="load-track" aria-hidden="true"><div id="load-bar"></div></div>
-      <p class="hint" id="load-about"></p>
       <div class="overload" id="overload" hidden>
         <p id="overload-text"></p>
         <button type="button" id="overload-fix">Use more servers</button>
@@ -138,21 +136,8 @@
     <p class="visually-hidden" id="announce" role="status"></p>
 
     <div class="results" id="results" aria-busy="true">
-      <section class="answer" aria-labelledby="sentence">
-        <h2 id="sentence">Running the first simulation…</h2>
-        <div class="comparison">
-          <p id="difference"></p>
-          <div class="comparison-actions">
-            <button type="button" id="pin" disabled>Pin this run</button>
-            <button type="button" id="clear-baseline" hidden>Clear comparison</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="proof" aria-labelledby="verdict">
-        <h2 class="verdict" id="verdict"></h2>
-        <p class="speed" id="speed"></p>
-      </section>
+      <p class="verdict fail" id="verdict" role="alert" hidden></p>
+      <p class="difference-note" id="difference" hidden></p>
 
       <section class="staffing" aria-labelledby="staffing-heading">
         <h2 id="staffing-heading">Wait by server count</h2>

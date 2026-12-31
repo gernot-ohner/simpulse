@@ -5,7 +5,8 @@ import { drawLane } from './lane.js';
 import { opensAtLab, REPLAY_MODEL } from './settings.js';
 import { formatDuration } from './words.js';
 
-const PLAY_FRAME_MS = 60;
+const BASE_STEPS_PER_SEC = 1; // 1×: 1 step/s (~2 h/s), 10×: 10 steps/s, 100×: 100 steps/s
+const MAX_FRAME_DT_MS = 250; // clamp jumps after backgrounding a tab
 const CONFIRM_MS = 2500;
 const REPLAY_WIDTH = 200; // each lane is drawn this wide and scaled to its column
 const IN_SIGHT = 0.2; // the share of the card that has to be on screen for it to animate
@@ -65,62 +66,82 @@ function runReplay(counts) {
 
 /**
  * The file has a still picture of the 2, 3 and 4 server runs at 376 h, recorded from the engine,
- * and it stays when the engine or motion is not to be had. Otherwise all three runs execute live
- * in WebAssembly and loop visually side by side whenever in view.
+ * and it stays when the engine is unavailable. Otherwise all three runs execute live in
+ * WebAssembly, play once while in view, and rest at the longest queue again.
  */
 function connectReplay() {
   const card = document.querySelector('.replay');
   const hosts = [...card.querySelectorAll('.lane')];
+  const actions = byId('replay-actions');
+  const speedButtons = [...card.querySelectorAll('[data-speed]')];
   const playButton = byId('play-replay');
   let results = null;
   let onScreen = false;
   let playing = false;
+  let speed = 1;
   let hour = 0; // simulated clock across all three lanes
-  let shownAt = 0; // when the last frame was drawn
+  let lastTick = 0; // timestamp of the previous animation frame
+  let lastPoints = '';
+  let lastLabel = '';
   let frame = null;
 
-  // Use the 3-server horizon (478 h, when the 480th customer finishes arriving) so all three
-  // lanes stay active throughout the loop.
   const horizon = () => results[1].endTime;
   const step = () => horizon() / (results[1].inSystem.length - 1);
   const show = (text) => {
-    hosts.forEach((host, i) => {
-      const { inSystem, endTime } = results[i];
+    const points = results.map(({ inSystem, endTime }) => {
       const last = inSystem.length - 1;
-      const point = Math.min(last, Math.round((hour / endTime) * last));
-      drawLane(host, { servers: Number(host.dataset.servers), inSystem: inSystem[point] }, REPLAY_WIDTH);
+      return Math.min(last, Math.round((hour / endTime) * last));
     });
-    setText('replay-moment', `${text} ${formatDuration(hour, REPLAY_MODEL.unit, REPLAY_MODEL.unit)}`);
+    const key = points.join(',');
+    if (key !== lastPoints) {
+      lastPoints = key;
+      hosts.forEach((host, i) => {
+        drawLane(host, { servers: Number(host.dataset.servers), inSystem: results[i].inSystem[points[i]] }, REPLAY_WIDTH);
+      });
+    }
+    const label = `${text} ${formatDuration(hour, REPLAY_MODEL.unit, REPLAY_MODEL.unit)}`;
+    if (label !== lastLabel) {
+      lastLabel = label;
+      setText('replay-moment', label);
+    }
   };
   const showLongest = () => {
     hour = indexOfMaximum(results[1].inSystem) * step();
     show('Longest queue at');
+  };
+  const setSpeed = (next) => {
+    speed = next;
+    speedButtons.forEach((button) => {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.speed) === speed));
+    });
   };
 
   // Asks for frames only while visible and playing.
   const advance = (now) => {
     frame = null;
     if (!playing || !onScreen) return;
-    if (now - shownAt >= PLAY_FRAME_MS) {
-      shownAt = now;
-      hour += step();
-      if (hour > horizon()) hour = 0;
+    if (lastTick === 0) {
+      lastTick = now;
+      show('After');
+    } else {
+      const elapsed = Math.min(now - lastTick, MAX_FRAME_DT_MS);
+      lastTick = now;
+      hour += (elapsed / 1000) * BASE_STEPS_PER_SEC * speed * step();
+      if (hour >= horizon()) {
+        setPlaying(false);
+        showLongest();
+        hour = 0;
+        return;
+      }
       show('After');
     }
     frame = requestAnimationFrame(advance);
   };
   const setPlaying = (on) => {
     playing = on;
+    lastTick = 0;
     playButton.textContent = on ? 'Pause' : 'Play';
-    if (on) frame ??= requestAnimationFrame(advance);
-  };
-  const offerPlaying = () => {
-    playButton.hidden = !results || stillness.matches;
-    if (results && stillness.matches) {
-      setPlaying(false);
-      showLongest();
-      hour = 0;
-    }
+    if (on && onScreen) frame ??= requestAnimationFrame(advance);
   };
   const start = async () => {
     try {
@@ -131,23 +152,30 @@ function connectReplay() {
     card.dataset.source = 'browser';
     const totalMs = results.reduce((sum, r) => sum + r.ms, 0);
     setText('replay-status', `Simulated in ${formatMilliseconds(totalMs)} ms`);
-    offerPlaying();
+    actions.hidden = false;
     if (!stillness.matches) {
       hour = 0;
       setPlaying(true);
     }
   };
 
+  speedButtons.forEach((button) => {
+    button.addEventListener('click', () => setSpeed(Number(button.dataset.speed)));
+  });
   playButton.addEventListener('click', () => setPlaying(!playing));
-  stillness.addEventListener('change', offerPlaying);
-  let asked = false;
+  stillness.addEventListener('change', () => {
+    if (results && stillness.matches) {
+      setPlaying(false);
+      showLongest();
+      hour = 0;
+    }
+  });
   new IntersectionObserver((entries) => {
     onScreen = entries.at(-1).intersectionRatio >= IN_SIGHT;
-    if (!onScreen) return;
-    if (!asked) start();
-    asked = true;
-    if (playing) setPlaying(true);
+    if (!onScreen) lastTick = 0;
+    if (onScreen && playing && results) frame ??= requestAnimationFrame(advance);
   }, { threshold: IN_SIGHT }).observe(card);
+  start();
 }
 
 // Legacy shared-run links on the root address continue to open in the lab.

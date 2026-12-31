@@ -20,8 +20,6 @@ import {
   parseState,
   RATE_STOPS,
   rateToEvery,
-  scenarioOf,
-  SCENARIOS,
   serviceStops,
   stateToQuery,
   unitPower,
@@ -68,7 +66,6 @@ let baseline = link.baseline;
 let pinned = link.pinned; // a pinned baseline stays; otherwise it is the run before this one
 let linkedMoment = link.moment; // for the first run only
 let changing = false; // a drag or an entry in progress counts as one change
-let anotherQueue = false; // a scenario was chosen and has not run yet
 
 const asModel = ({ servers, arrivalRate, serviceRate, customers, seed }) => ({ servers, arrivalRate, serviceRate, customers, seed });
 const asBaseline = ({ result, model, unit }) => ({ result, model, power: unitPower(unit) });
@@ -125,7 +122,7 @@ const writeAddressLater = afterQuiet(RETRY_MS, flushAddress);
  * with `ongoing`, further changes belong to the same one until `changeEnded`.
  */
 function change(patch, { ongoing = false, field = null } = {}) {
-  if (!changing && !pinned && !anotherQueue && current) baseline = asBaseline(current);
+  if (!changing && !pinned && current) baseline = asBaseline(current);
   changing = ongoing;
   Object.assign(settings, patch);
   showSettings(field);
@@ -142,15 +139,6 @@ function reject(field, message, input) {
   showSettings(input);
   schedule();
   announce();
-}
-
-function chooseScenario(scenario) {
-  errors.clear();
-  cancelRun();
-  // Another scenario is another queue, so the run before it says nothing about a change.
-  if (!pinned) baseline = null;
-  anotherQueue = true;
-  change(scenario.settings);
 }
 
 /** A new name for the same numbers: nothing has to run again. */
@@ -265,7 +253,6 @@ function showSettings(typing = null) {
       input.setAttribute('aria-invalid', String(error?.input === input.id));
     }
   }
-  showScenario();
   showLoad();
   showStaffing();
 }
@@ -280,21 +267,12 @@ function showSlider(id, stops, value, text) {
 
 const fillTrack = (slider) => slider.style.setProperty('--filled', `${(100 * slider.value) / slider.max}%`);
 
-function showScenario() {
-  const chosen = errors.size ? undefined : scenarioOf(settings);
-  byId('presets').querySelectorAll('button').forEach((button, i) => {
-    button.setAttribute('aria-pressed', String(SCENARIOS[i] === chosen));
-  });
-  setText('scenario-about', chosen ? `${chosen.about}.` : 'Your own settings.');
-}
-
 function showLoad() {
   const load = trafficIntensity(settings);
   const steady = hasSteadyState(settings);
   setText('load', load < 10 ? `${Math.round(load * 100)}%` : 'over 1,000%');
   byId('load-bar').style.width = `${Math.min(100, load * 100)}%`;
   byId('load-bar').classList.toggle('over', !steady);
-  setText('load-about', `ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}`);
 
   byId('overload').hidden = steady;
   if (steady) return;
@@ -359,17 +337,6 @@ function setServers(count) {
 }
 
 function connectControls() {
-  for (const scenario of SCENARIOS) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    const name = document.createElement('strong');
-    name.textContent = scenario.name;
-    const about = document.createElement('span');
-    about.textContent = scenario.about;
-    button.append(name, ' ', about);
-    button.addEventListener('click', () => chooseScenario(scenario));
-    byId('presets').append(button);
-  }
   for (const id of ['servers', 'seed']) Object.assign(byId(id), LIMITS[id]);
   for (const button of document.querySelectorAll('[data-step]')) {
     button.addEventListener('click', () => setServers(settings.servers + Number(button.dataset.step)));
@@ -469,7 +436,6 @@ function showResult(result, model) {
   if (linkedModel) return linkedRunEnded(result);
   stopBusy();
   if (baselineFailed) dropLinkedBaseline();
-  anotherQueue = false;
   current = {
     result,
     model,
@@ -502,8 +468,7 @@ function showRun() {
   const difference = before && differenceWords(before.model, model, unit);
   const compared = difference ? before : null;
   showBoard(result, compared, difference);
-  setText('sentence', resultSentence(result, unit, theory.steady));
-  showComparison(compared, difference);
+  showComparison(compared, difference, theory.steady);
   showVerdict(result);
   showStaffing();
   showNumbers(result, theory, compared);
@@ -547,7 +512,7 @@ const earlierName = () => (pinned ? 'the pinned run' : 'the run before');
 const earlierHeading = () => (pinned ? 'Pinned run' : 'Run before');
 const inBrackets = (difference) => (difference === OTHER_SETTINGS ? '' : ` (${difference})`);
 
-function showComparison(before, difference) {
+function showComparison(before, difference, steady) {
   let text = '';
   if (pinned && !before) {
     text = 'This run is pinned. Every change is now compared with it.';
@@ -557,6 +522,8 @@ function showComparison(before, difference) {
     text = word
       ? `The average wait is ${size} ${word === 'less' ? 'shorter' : 'longer'} than ${source}.`
       : `The average wait is the same as ${source}.`;
+  } else if (!steady) {
+    text = 'The queue never settles, so a longer run gives a longer average wait.';
   }
   byId('difference').hidden = !text;
   setText('difference', text);
@@ -582,25 +549,32 @@ function connectComparison() {
 }
 
 /** The board's short form says so when the results are not those of the settings on the page. */
-function showVerdict({ customers, wakes, ms, oracleMismatches }) {
+function showVerdict({ customers, ms, oracleMismatches }) {
   const passed = oracleMismatches === 0;
   const verdict = byId('verdict');
-  verdict.className = `verdict ${passed ? 'pass' : 'fail'}`;
-  const text = document.createElement('span');
-  text.textContent = passed
-    ? `All ${formatCount(customers)} simulated waiting times equal an exact calculation`
-    : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} simulated waiting times differ from the exact calculation`;
-  verdict.replaceChildren(verdictIcon(passed), text);
-  setText('speed', `Simulated and checked in ${formatMilliseconds(ms)} ms: ${formatCount(customers)} customers, ${formatCount(wakes)} steps.`);
+  verdict.hidden = passed;
+  if (!passed) {
+    const text = document.createElement('span');
+    text.textContent = `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} simulated waiting times differ from the exact calculation`;
+    verdict.replaceChildren(verdictIcon(false), text);
+  } else {
+    verdict.replaceChildren();
+  }
   if (errors.size > 0) {
     byId('checked').className = 'checked';
     setText('checked', 'Still showing the last run');
     return;
   }
   const short = document.createElement('span');
-  short.textContent = passed ? `${formatCount(customers)} waits checked` : 'Check failed';
+  short.id = 'checked-count';
+  short.textContent = passed ? `${formatCount(customers)} waits verified` : 'Check failed';
+  const speed = document.createElement('span');
+  speed.id = 'speed';
+  speed.textContent = passed ? ` in ${formatMilliseconds(ms)} ms` : '';
+  const line = document.createElement('span');
+  line.append(short, speed);
   byId('checked').className = `checked ${passed ? 'pass' : 'fail'}`;
-  byId('checked').replaceChildren(verdictIcon(passed), short);
+  byId('checked').replaceChildren(verdictIcon(passed), line);
 }
 
 function verdictIcon(passed) {
@@ -755,7 +729,8 @@ function fillTable(details) {
 const announce = afterQuiet(QUIET_MS, () => {
   if (errors.size) return setText('announce', [...errors.values()].map(({ message }) => message).join(' '));
   if (!current) return;
-  setText('announce', `${byId('sentence').textContent} ${baseline ? byId('difference').textContent : ''} ${byId('verdict').textContent}.`);
+  const summary = resultSentence(current.result, current.unit, hasSteadyState(current.model));
+  setText('announce', `${summary} ${baseline ? byId('difference').textContent : ''} ${byId('checked').textContent}.`);
 });
 
 // ---- The queue at one moment -----------------------------------------------

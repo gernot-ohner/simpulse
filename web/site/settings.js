@@ -31,19 +31,19 @@ export const SCENARIOS = [
   {
     id: 'three',
     name: 'Three servers',
-    about: '3\u00a0servers, a customer every hour, 2.5\u00a0h per customer',
+    about: 'A customer every hour, 2.5\u00a0h per customer',
     settings: { servers: 3, arrivalRate: 1, serviceRate: 0.4, unit: 'h' },
   },
   {
     id: 'two',
     name: 'Two servers',
-    about: '2\u00a0servers, a customer every 5\u00a0min, 8\u00a0min per customer',
+    about: 'A customer every 5\u00a0min, 8\u00a0min per customer',
     settings: { servers: 2, arrivalRate: 0.2, serviceRate: 0.125, unit: 'min' },
   },
   {
     id: 'ten',
     name: 'Ten servers',
-    about: '10\u00a0servers, a customer every 15\u00a0min, 2\u00a0h per customer',
+    about: 'A customer every 15\u00a0min, 2\u00a0h per customer',
     settings: { servers: 10, arrivalRate: 4, serviceRate: 0.5, unit: 'h' },
   },
   {
