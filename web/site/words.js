@@ -43,15 +43,15 @@ function roughDuration(value, unit) {
 const plural = (count, noun) => `${formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
 
 export function resultSentence({ meanWait, waitedFraction }, unit, steady) {
-  if (waitedFraction === 0) return 'Nobody has to wait: a server is always free.';
+  if (waitedFraction === 0) return 'Nobody had to wait: a server was always free.';
   const wait = roughDuration(meanWait, unit);
-  if (!steady) return `A customer waited ${wait} on average in this run. A longer run would make it longer still.`;
+  const average = `Customers waited ${wait} on average.`;
+  if (!steady) return `${average} The line never settles, so a longer run gives a longer average wait.`;
   const percent = Math.round(waitedFraction * 100);
-  let share = `${percent}% have to wait at all`;
-  if (waitedFraction === 1) share = 'everyone has to wait';
-  else if (percent === 100) share = 'almost everyone has to wait';
-  else if (waitedFraction < 0.01) share = 'fewer than 1% have to wait at all';
-  return `A customer waits ${wait} on average; ${share}.`;
+  if (waitedFraction === 1) return `${average} Everyone had to wait.`;
+  if (percent === 100) return `${average} Almost everyone had to wait.`;
+  const share = waitedFraction < 0.01 ? 'Fewer than 1%' : `${percent}%`;
+  return `${average} ${share} had to wait.`;
 }
 
 /** How `now` differs from `before`, as it is shown: `format` decides what counts as equal. */
@@ -61,11 +61,14 @@ export function changeIn(now, before, format) {
   return { arrow, size: format(Math.abs(now - before)), word };
 }
 
+/** What a run is called when more than one of its settings differs. */
+export const OTHER_SETTINGS = 'the earlier settings';
+
 /** What `before` had that `now` has not, or null when the two models are the same. */
 export function differenceWords(before, now, unit) {
   const fields = ['servers', 'arrivalRate', 'serviceRate', 'customers', 'seed'].filter((field) => before[field] !== now[field]);
   if (fields.length === 0) return null;
-  if (fields.length > 1) return 'the earlier settings';
+  if (fields.length > 1) return OTHER_SETTINGS;
   const every = (rate) => {
     const { value, unit: shown } = rateToEvery(rate, unit);
     return `${Number(value.toPrecision(3))} ${UNITS[shown].short}`;
