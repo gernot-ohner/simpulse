@@ -392,7 +392,7 @@ export function createInSystemChart(host) {
 
 export function runningMeanSummary({ runningMeanWait, customers }, steadyMeanWait, unit) {
   const last = runningMeanWait.at(-1);
-  const measured = `After ${formatCount(customers)} customers the average is ${formatDuration(last, unit)}`;
+  const measured = `Each point is the average wait of all customers up to that one. After ${formatCount(customers)} customers it is ${formatDuration(last, unit)}`;
   if (steadyMeanWait === null) return `${measured}. In an overloaded queue it never settles.`;
   return `${measured}; in theory it settles at ${formatDuration(steadyMeanWait, unit)}.`;
 }
@@ -416,7 +416,7 @@ export function createRunningMeanChart(host) {
       customers: baseline.customers,
     };
     plot.render({
-      name: 'Average wait as customers add up',
+      name: 'The average wait as customers add up',
       summary: runningMeanSummary(result, steadyMeanWait, unit),
       xMax: customers,
       yMax: earlier ? Math.max(own, ...earlier.means) : own,
