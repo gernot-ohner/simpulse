@@ -22,7 +22,7 @@ priv enum QFault {
     LateOpening,
     // Of the customers waiting, the one with the lowest pid is served first.
     ServesLowestId,
-    // The resource takes its number of units from the resource added last.
+    // The resource takes its number of units from the spare resource, when there is one.
     ConfusesResources,
     // A run up to a time includes what happens at exactly that time.
     StopInclusive,
@@ -121,6 +121,8 @@ impl Queue for QMutant {
                 if !departed { departs[c] = -1.0 }
             }
         }
-        Served { waits, departs }
+        // Like the simulator's, a full run that leaves a customer unserved is rejected, so
+        // that no check can pass on a queue that serves nobody.
+        settled(Served { waits, departs }, case, until)
     }
 }
