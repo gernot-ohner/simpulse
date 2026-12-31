@@ -375,14 +375,15 @@ const textOf = (opening, closing, source = html) => {
 
 test('every number in the introduction is checked against the example, the benchmark or a replay', async () => {
   const story = textOf('<main class="wrap story"', '</main>');
+  const header = textOf('<header', '</header>');
+  const combined = header + ' ' + story;
   const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /40× faster/, /SimPy 4\.1\.2/,
     /0 differences/, /124 recorded SimPy programs/, /2,000 times with different seeds/, /below 1\.5 h/, /above 5\.3 h/,
-    /480 customers/, /84%/, /With [34] servers/, /3\.34 h/, /31\.0 min/, /1 h/, /2\.5 h/, /897/, /376 h/];
-  for (const fact of facts) assert.match(story, fact);
+    /480 customers/, /3 servers vs 4 servers/, /84%/, /With [34] servers/, /3\.34 h/, /31\.0 min/, /1 h/, /2\.5 h/, /897/, /376 h/];
+  for (const fact of facts) assert.match(combined, fact);
   // Every row of the migration table is independently checked against compiled code below.
   const prose = story.replace(textOf('<table class="mapping"', '</table>'), '');
   assert.doesNotMatch(facts.reduce((text, fact) => text.replaceAll(new RegExp(fact, 'gi'), ''), prose), /\d/);
-  const header = textOf('<header', '</header>');
   assert.match(textOf('<h1>', '</h1>'), /Discrete-event simulation, 40× faster than SimPy\./);
   assert.match(textOf('<p class="what">', '</p>'), /simpulse is written in Blood\. It keeps SimPy’s event order/);
   assert.match(header, /40× faster than SimPy/);
@@ -509,16 +510,6 @@ test('the version to install is the same on the page, in the README and in the p
   // that `blood check` refuses.
   const onPage = /<code id="command">(.*?)<\/code>/.exec(install)[1].replace(/<[^>]+>/g, '');
   assert.equal(onPage, /^blood pkg add github:\S+@v\S+.*$/m.exec(readme)[0]);
-  // The hero example is the two-customer counter model from docs/porting-from-simpy.md and examples/porting/guide_tests.blood.
-  const program = /<pre tabindex="0"[^>]*><code>([^]*?)<\/code>/.exec(html)[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>');
-  const porting = await read('docs/porting-from-simpy.md');
-  const guideBlock = porting.split('```\n\n```\n')[1].split('\n```')[0];
-  assert.equal(program, guideBlock);
-  const guideTests = await read('examples/porting/guide_tests.blood');
-  const excerpt = /<pre class="excerpt"><code>([^]*?)<\/code>/.exec(html)[1].replace(/<[^>]+>/g, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
-  for (const part of excerpt.split('\n\n')) assert.ok(program.includes(part), part);
-  const output = /<samp[^>]*>([^]*?)<\/samp>/.exec(html)[1].trim();
-  assert.ok(guideTests.includes(`assert out == "${output.replaceAll('\n', '\\n')}\\n"`), output);
 });
 
 const { loadEngine: loadReal } = await import('./engine.js');
@@ -528,7 +519,7 @@ const replay = settingsModule.REPLAY_MODEL;
 test('the replay in the picture is a run of the engine, and close to the long run', () => {
   const { servers: _servers, ...queue } = SCENARIOS[0].settings;
   for (const [key, value] of Object.entries(queue)) assert.equal(replay[key], value, `the default queue: ${key}`);
-  const picture = textOf('<section class="demo"', '</section>');
+  const picture = textOf('<figure class="replay', '</figure>');
   const shown = [...picture.matchAll(/With (\d+) servers\s+average wait\s+([\d.]+ (?:min|h))/g)];
   assert.deepEqual(shown.map(([, count]) => Number(count)), [3, 4]);
   const waits = shown.map(([, count, wait]) => {
@@ -542,8 +533,8 @@ test('the replay in the picture is a run of the engine, and close to the long ru
     near(result.endTime, 480, 0.02 * 480);
     return result.meanWait;
   });
-  assert.equal(Number(/average wait drops by (\d+)%/.exec(picture)[1]), Math.floor(100 * (1 - waits[1] / waits[0])));
-  assert.match(picture, new RegExp(`same ${replay.customers} customers`));
+  assert.equal(Number(/average wait by (\d+)%/.exec(picture)[1]), Math.floor(100 * (1 - waits[1] / waits[0])));
+  assert.match(picture, new RegExp(`${replay.customers} customers`));
   assert.match(picture, new RegExp(`Mean arrival gap ${formatDuration(1 / replay.arrivalRate, 'h').replace('.00', '')} `));
   assert.match(picture, new RegExp(`Mean service time ${1 / replay.serviceRate} h`));
   assert.match(picture, new RegExp(`Seed ${replay.seed} `));
@@ -553,12 +544,12 @@ test('the replay in the picture is a run of the engine, and close to the long ru
 });
 
 test('how much the replays differ is what the engine gives', () => {
-  const story = textOf('<main class="wrap story"', '</main>');
-  const times = Number(/([\d,]+) times with different seeds/.exec(story)[1].replace(',', ''));
+  const picture = textOf('<figure class="replay', '</figure>');
+  const times = Number(/([\d,]+) times with different seeds/.exec(picture)[1].replace(',', ''));
   const waitsWith = (servers) => Array.from({ length: times }, (_, seed) => real.run({ ...replay, servers, seed: seed + 1 }).meanWait).sort((a, b) => a - b);
   const waits = waitsWith(3);
-  assert.equal(/below ([\d.]+) h\b/.exec(story)[1], waits[times / 10].toFixed(1));
-  assert.equal(/above ([\d.]+) h\b/.exec(story)[1], waits[(times * 9) / 10].toFixed(1));
+  assert.equal(/below ([\d.]+) h\b/.exec(picture)[1], waits[times / 10].toFixed(1));
+  assert.equal(/above ([\d.]+) h\b/.exec(picture)[1], waits[(times * 9) / 10].toFixed(1));
   // The replay in the picture is an ordinary one: in the middle half of them.
   for (const [servers, all] of [[3, waits], [4, waitsWith(4)]]) {
     const { meanWait } = real.run({ ...replay, servers });
@@ -1804,12 +1795,12 @@ const REPLAY_READY = `!document.getElementById('play-replay').hidden`;
 const stubClipboard = (page) =>
   page.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } })`);
 
-browserTest('the home page navigates to the lab and back, and its expandable code and notes work', async () => {
+browserTest('the home page navigates to the lab and back, and its expandable notes work', async () => {
   for (const state of STATES) await withPage(pathOf(state), { still: true }, async (page) => {
     await page.until(HOME_READY);
     const homeHref = await page.evaluate('location.href');
-    await click(page, '.example summary');
-    assert.ok(await page.evaluate(`document.querySelector('.example details pre').offsetHeight > 0`));
+    await click(page, '.seed-note summary');
+    assert.match(await page.evaluate(`document.querySelector('.seed-note').innerText`), /2,000 times/);
     await click(page, '.notes summary');
     assert.match(await page.evaluate(`document.querySelector('.notes').innerText`), /PreemptiveResource/);
     assert.equal(await page.evaluate('location.href'), homeHref, 'reading the home page leaves the address clean');
@@ -1941,7 +1932,7 @@ browserTest('the picture of the introduction plays a real run, then rests; it ad
     assert.equal(await page.text('play-replay'), 'Play both');
     await click(page, '#play-replay');
     // Out of sight, nothing moves; back in sight, it goes on.
-    await page.evaluate(`scrollTo(0, 0)`);
+    await page.evaluate(`scrollTo(0, document.documentElement.scrollHeight)`);
     await sleep(200);
     const away = await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`);
     await sleep(400);
@@ -2028,9 +2019,9 @@ browserTest('the headline comes first, there is one h1, and no heading level is 
       const links = state === 'public' ? ['GitHub'] : [];
       const install = state === 'public' ? ['copy-command'] : [];
       const guides = state === 'public' ? ['SimPy-to-simpulse table', 'Porting guide', 'Concepts', 'Experiments', 'Examples', 'Differential tests'] : [];
-      const expected = ['Queue lab', ...links, 'try', '#port', 'Show the full Blood model', ...install,
-        ...guides, 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
-        'How much does the seed matter?', 'Open the live queue lab', 'play-replay', 'Queue lab'];
+      const expected = ['Queue lab', ...links, 'try', '#port', 'play-replay', 'How much does the seed matter?', ...install,
+        ...guides, 'Open the live queue lab', 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
+        'Queue lab'];
       await page.evaluate('scrollTo(0,0)');
       const stops = [];
       for (const _ of expected) {

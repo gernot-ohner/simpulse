@@ -147,25 +147,13 @@ code, pre, samp { font-family: var(--mono); }
 .actions a:last-child { text-decoration: underline; }
 .release { color: var(--ink-2); font-size: 0.9375rem; }
 
-.example {
-  grid-area: example;
-  align-self: start;
-  border-radius: 1rem;
-  background: var(--terminal);
-  color: #f8f8ff;
-  padding: clamp(1rem, 2.3vw, 2rem);
-}
-.example figcaption { font-size: 1.125rem; font-weight: 600; line-height: 1.35; }
-.example pre { font-size: 0.875rem; line-height: 1.65; overflow: auto; margin: 0; }
-.example .excerpt { margin-block: 1.1rem 1.25rem; }
-.excerpt span { color: #c4b7ff; }
-.excerpt b { color: #66e2d0; font-weight: 600; }
-.output-block { border-top: 1px solid #42425d; padding-top: 0.9rem; }
-.output-label { color: #d0d1e8; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 0.35rem; }
-.output-block samp { display: block; white-space: pre-wrap; font: 600 0.9375rem/1.6 var(--mono); color: #66e2d0; }
-.example details { border-top: 1px solid #42425d; margin-top: 1rem; padding-top: 0.5rem; }
-.example summary { color: #f6f6ff; }
-.example details pre { padding-block: 0.7rem; }
+.hero-replay { grid-area: example; align-self: start; background: var(--field); }
+.replay-head { padding: 1.1rem 1.1rem 0.9rem; border-bottom: 1px solid var(--axis); }
+.replay-title { font: 700 1.125rem/1.3 var(--sign); color: var(--ink); }
+.replay-sub { margin-top: 0.35rem; color: var(--ink-2); font-size: 0.875rem; line-height: 1.45; text-wrap: pretty; }
+.seed-note { margin-top: 0.45rem; border-top: 1px solid var(--grid); padding-top: 0.35rem; }
+.seed-note summary { min-height: 2.75rem; display: flex; align-items: center; }
+.seed-note p { margin-top: 0.25rem; color: var(--ink-2); line-height: 1.45; }
 #install { grid-area: install; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.4rem 2rem; margin-top: 2rem; }
 #install p { grid-column: 2; color: var(--ink-2); font-size: 0.875rem; }
 .command { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.5rem 0.4rem 1rem; border-radius: var(--corner); background: var(--panel); }
@@ -225,7 +213,7 @@ footer a { float: right; }
   .first h1 { font-size: clamp(2rem, 7.2vw, 3.6rem); max-width: 18ch; }
   .overview { padding-top: 1.2rem; }
   .what { max-width: 52ch; }
-  .example { margin-top: 2rem; }
+  .hero-replay { margin-top: 1.75rem; }
   .story section { grid-template-columns: minmax(0, 1fr); }
   .mapping, .notes, .replay { max-width: 42rem; }
   #install { grid-template-columns: minmax(0, 1fr); margin-top: 1rem; }
@@ -245,11 +233,10 @@ footer a { float: right; }
   .actions { margin-block: 1.2rem 0.7rem; gap: 0 1rem; font-size: 0.9375rem; }
   .actions .try { padding-inline: 0.9rem; }
   .release { font-size: 0.875rem; }
-  .example figcaption { font-size: 1rem; }
-  .example .excerpt, .example details pre, .command code, .output-block samp { font-size: 0.75rem; }
+  .command code { font-size: 0.75rem; }
   .mapping { font-size: 0.85rem; }
   .mapping :is(th,td) { padding-inline: 0.35rem; }
-  .view, .replay figcaption { padding: 0.7rem; }
+  .replay-head, .view, .replay figcaption { padding: 0.75rem; }
   .given { font-size: 0.8125rem; }
 }
 @media (max-width: 23rem) {
