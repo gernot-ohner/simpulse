@@ -231,6 +231,11 @@ their types say `closes_quietly`. For 1,000,000 customers of the example, median
 | customers end, the kernel now | 127 ms | 92.8 MB |
 | customers never end, the kernel now | 109 ms | – |
 
+The README gives 126 to 128 ms, the fastest and the slowest of the nine runs in the third row: a release build on an
+Apple M1 Pro. SimPy 4.1.2 took 5,547 ms for the same model on the same inputs (`spike/simpy/gg1.py`, 30 December
+2026), with identical results. Most of the memory is for the inputs and the waiting times. This is one model on one
+machine; [section 3.3 of the spec](spec.md#33-kernel-in-two-layers) has the details.
+
 An end is one more event and one more record for each customer. The rest of the loss was in the kernel, and
 these changes took most of it away:
 

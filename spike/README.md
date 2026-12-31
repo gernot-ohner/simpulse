@@ -8,7 +8,7 @@ Run all of them from the repository root:
 spike/run.sh
 ```
 
-The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy environment described in the top-level README. It takes under a minute and ends with `all spike checks passed`.
+The script needs `blood` on the `PATH` (or `BLOOD=/path/to/blood`) and the SimPy environment described in docs/maintaining.md. It takes under a minute and ends with `all spike checks passed`.
 
 ## What is here
 

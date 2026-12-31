@@ -64,10 +64,12 @@ Both note a pause at 5, 11 and 17.
 
 - **One type for all processes.** A model has one process type, so a source and its customers are variants of the same enum.
 - **Every wake comes to the current state.** A generator hears only of the event it yields. A simpulse process is woken for everything it has asked for and not cancelled, also for a `sim.put` whose SimPy original had no `yield`. Combine waits with `sim.any_of`, or cancel the one that is no longer wanted.
-- **A unit cannot be forgotten.** `simpulse.Unit` is a linear value: code that drops one does not compile. An enum with a variant that holds a unit is a `linear enum`, is taken apart with `match move`, and its `close` has an arm for every variant (`_` is refused) and releases the unit. An enum without one is `@derive(Copy)`, as above.
+- **A unit cannot be forgotten.** `simpulse.Unit` is a linear value: code that drops one does not compile. An enum with a variant that holds a unit is a `linear enum`, is taken apart with `match move`, and its `close` has an arm for every variant (`_` is refused) and releases the unit.
+- **An enum without a unit has one of two forms.** If its variants hold only numbers, ids and tickets, it is `@derive(Copy)`, as above. If one owns an `RngStream` or a `Dist`, it is a plain `enum`, taken apart with `match move`, with an empty `close`; [shop.blood](../examples/job_shop/shop.blood) has one. The compiler refuses `@derive(Copy)` for it, and `linear enum` for both.
 - **Collect in the step that hears of it.** A process that is granted a unit and does not call `sim.collect` or `sim.collect_for` in that step ends the run with `ModelError.UncollectedGrant`.
+- **An interrupted `sim.get` still takes an item.** After an interrupt, a get stays in line but wakes nobody: the next item leaves the store and is lost, without an error. In the step that hears of the interrupt, call `sim.rejoin(job)` with the ticket of the get, or `sim.cancel(job)`. The same goes for `sim.draw`. Only a `sim.request` still wakes the process.
 - **A process ends with `sim.end`.** Returning a last state is not enough for those who wait for its end: they wait for ever, and nothing reports it.
-- **Mistakes come out at the end.** No call on `sim` fails. The first mistake stops the run, `m.sim.failure()` shows it, and `simpulse.Model.finish` fails with it. A `Model` is linear too and has to be finished, so make everything that can fail with `?`, such as a distribution, before the model.
+- **Mistakes come out at the end.** No call on `sim` fails. The first mistake stops the run, `m.sim.failure()` shows it, and `simpulse.Model.finish` fails with it. Catch that and print it, as [the README's first model](../README.md#a-first-model) does: a failure that leaves `main` prints only the name of its type. A `Model` is linear too and has to be finished, so make everything that can fail with `?`, such as a distribution, before the model.
 - **Numbers, not objects.** Times are `f64`. Causes of interrupts and values of signals and ends are `f64` too; an item is a key and a number.
 - **No output and no shared variables in `step`.** Note what happens with `sim.observe(key, value)` and print it after the run.
 
@@ -121,7 +123,7 @@ Both note a pause at 5, 11 and 17.
 | `proc.target`, `proc.name` | | No counterpart. The state says what the process waits for. |
 | An exception that leaves the generator | | No counterpart. End with a value that means failure. |
 | `proc.interrupt(cause)` | `sim.interrupt(target, 1.0)` | Takes the pid of the other process. The cause has to be given. Interrupting a process that has ended is `ModelError.EndedProcess`. |
-| `except simpy.Interrupt as i:` and `i.cause` | `if wake is .Interrupted { cause, .. }` | In the arm of the state that waited. A hold no longer wakes the process then; a request still does, so give it up with `sim.leave`. |
+| `except simpy.Interrupt as i:` and `i.cause` | `if wake is .Interrupted { cause, .. }` | In the arm of the state that waited. A hold no longer wakes the process then. A request still does, so give it up with `sim.leave`. A get takes an item without waking it, so go back to it with `sim.rejoin(job)` or give it up with `sim.cancel(job)`. |
 | `yield` the same event again after an interrupt | `sim.rejoin(t)` | `false` if it has happened in the meantime; then go on in this step. |
 
 ## Conditions
@@ -150,7 +152,7 @@ Both note a pause at 5, 11 and 17.
 | `r.count` | `sim.in_use(r)` | |
 | `len(r.queue)` | `sim.queue_len(r)` | |
 | `r.users`, `r.queue` as lists, `r.capacity` | | No counterpart. Keep the capacity in a constant or in the state. |
-| `simpy.PriorityResource(env, 1)` | `m.sim.add_priority_resource(1)` | |
+| `simpy.PriorityResource(env, 1)` | `m.sim.add_priority_resource(1)` | Requests of equal priority are served in the order in which they were made. |
 | `r.request(priority=2)` | `sim.request_with(r, pid, priority, preempt)` | Priorities are `i64`, smaller first, as in SimPy. `preempt` has to be given; SimPy's default is `true`. |
 | `simpy.PreemptiveResource(env, 1)` | `m.sim.add_preemptive_resource(1)` | |
 | `except simpy.Interrupt as i:` with `Preempted` as the cause; `i.cause.by`, `i.cause.usage_since` | `if wake is .Preempted { by, since, .. }` | A wake of its own, `Wake.Preempted`. `by` is a pid. The victim still has its `Unit` and releases it, which frees nothing. |
@@ -172,6 +174,7 @@ Both note a pause at 5, 11 and 17.
 | `simpy.FilterStore(env, 5)` | `m.sim.add_filter_store(5)` | |
 | `s.get(lambda item: ...)` | `sim.get_where(s, filter, pid)` | The filter is `simpulse.Filter.KeyIs { key: 4.0 }`, `simpulse.Filter.KeyBetween { low: 3.0, high: 5.0 }`, `simpulse.Filter.HandleIs { handle: 2 }` or `simpulse.Filter.Any`. There are no functions as filters. |
 | `simpy.PriorityStore(env, 5)` | `m.sim.add_priority_store(5)` | The smallest `key` leaves first. Equal keys leave in SimPy's order, which is not that of arrival. |
+| Rush items first, each class in the order of arrival | `if urgent { n.to_f64() - 1.0e12 } else { n.to_f64() }` | The key of item number `n`. With 0 and 1 as keys each class would be shuffled. |
 | `simpy.PriorityItem(4, item)` | `simpulse.Item { key: 4.0, handle: 2 }` | |
 
 ## What SimPy leaves to the user
@@ -185,13 +188,15 @@ Both note a pause at 5, 11 and 17.
 | `random.uniform(2, 5)`, `random.normalvariate(10, 2)` | `simpulse.Dist.uniform(2.0, 5.0)?`, `simpulse.Dist.normal(10.0, 2.0)?` | |
 | `random.triangular(1, 6, 2)` | `simpulse.Dist.triangular(1.0, 2.0, 6.0)?` | Low, mode, high. Python has the mode last. |
 | `random.lognormvariate(0, 0.5)`, `random.gammavariate(2, 3)` | `simpulse.Dist.lognormal(0.0, 0.5)?`, `simpulse.Dist.gamma(2.0, 3.0)?` | |
+| A lognormal time with the mean `mean` and the standard deviation `deviation` | `let variance = std.f64.ln(1.0 + (deviation / mean) * (deviation / mean))`, `simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))?` | The row above takes the mean and the deviation of the logarithm, as Python does. |
+| `float('inf')` as a time that never comes | `simpulse.Dist.constant(1.0e12)?` | Infinity is refused. Take a constant longer than any run. |
 | `random.weibullvariate(3, 1.5)` | `simpulse.Dist.weibull(1.5, 3.0)?` | Shape, scale. Python has the scale first. |
 | `random.choices(values, weights)` | `simpulse.Dist.discrete([1.0, 2.0], [0.7, 0.3])?` | |
-| A loop over seeds | `simpulse.replicate(20) { r => mean_wait(2, r)? }?` | One number for each replication. `r` counts from 0; move each stream with `reset_to_substream(r)`, as the README's model does. |
+| A loop over seeds | `simpulse.replicate(20) { r => mean_wait(2, gap, service, r)? }?` | One number for each replication. `r` counts from 0; move each stream with `reset_to_substream(r)`, as the README's model does. |
 | Mean and interval by `numpy` or `scipy` | `a.estimate(0.95)?` | An `Estimate` with `mean`, `half_width`, `e.low()` and `e.high()`, from Student's t. |
 | Two systems on the same seeds | `simpulse.compare_paired(a.values, b.values, 0.95)?` | The interval of the difference. |
 | Several measures, a warm-up | `simpulse.Experiment { replications: 30, warm_up: 200.0, stop_time: 5200.0, seed: simpulse.RngState.default() }` | See [experiments.md](experiments.md). |
-| `multiprocessing` over seeds | `experiment.run_parallel(4) { r => try one_day(r) }?` | Same results, bit for bit, as `experiment.run`. |
+| `multiprocessing` over seeds | `experiment.run_parallel(4) { r => try one_day(r, gap, service) }?` | Same results, bit for bit, as `experiment.run`. |
 | `waits.append(env.now - arrived)` | `sim.observe(pid, sim.now())` | A key of your choice and a value; the time is noted too. After the run, `report.observations` has them all. |
 | `statistics.mean(waits)` | `report.tally(0, 0.0).mean()` | The key, and the time before which nothing counts. |
 | A queue length averaged over time | `report.time_weighted(0, 0.0, 0.0)?.mean()` | The key, the level at time 0, and the end of the warm-up. Observe the level each time it changes. |
@@ -254,4 +259,4 @@ impl simpulse.Process for Customer {
 }
 ```
 
-`any_of` cancels nothing, as in SimPy, so the process gives up what it no longer wants. Without `sim.cancel(limit)` the time limit would still end and move the clock, as an abandoned timeout does in SimPy. Two waits that are not in a condition behave differently: each of them wakes the process. [renege_tests.blood](../renege_tests.blood) has customers who give up without a condition, and [machine_tests.blood](../machine_tests.blood) a machine that breaks down, with interrupts.
+`any_of` cancels nothing, as in SimPy, so the process gives up what it no longer wants. Without `sim.cancel(limit)` the time limit would still end and move the clock, as an abandoned timeout does in SimPy. Two waits that are not in a condition behave differently: each of them wakes the process. [renege_tests.blood](../renege_tests.blood) has customers who give up without a condition, and [machine_tests.blood](../machine_tests.blood) a machine that breaks down, with interrupts. [The porting guide](porting-from-simpy.md#a-machine-that-breaks-down) has a recipe for machines that break down, and [examples/job_shop](../examples/job_shop/) a whole shop of them.

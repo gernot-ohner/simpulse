@@ -50,6 +50,10 @@ impl std.Ord for Rank {
 
 /// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource(env, capacity)`.
 /// Processes ask for its units with `sim.request_with`. A resource without units is a model error.
+///
+/// Among requests of equal priority, the one that was made first is served first. For those made at
+/// the same moment, one with `preempt` comes before one without, and then the order of the calls
+/// counts.
 pub fn Sim.add_priority_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, false) }
 
 /// Adds a resource whose better requests take units away from worse users, SimPy's
@@ -59,7 +63,8 @@ pub fn Sim.add_priority_resource(mut sim: Sim, capacity: u64) -> ResourceId { ad
 pub fn Sim.add_preemptive_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, true) }
 
 /// Asks for a unit of a resource with priorities, SimPy's `r.request(priority=.., preempt=..)`. A
-/// smaller number is a better priority. Otherwise like `Sim.request`, which on such a resource is
+/// smaller number is a better priority, and equal ones are served in the order in which they asked
+/// (`Sim.add_priority_resource` says it exactly). Otherwise like `Sim.request`, which on such a resource is
 /// the same with priority 0 and `preempt`. For any other resource it is a model error.
 ///
 /// On a preemptive resource with no free unit, a request with `preempt` takes one from a user with

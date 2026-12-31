@@ -486,31 +486,42 @@ test "patterns: random numbers" {
     assert std.f64.abs(simpulse.Dist.weibull(1.5, 3.0)?.quantile(1.0 - std.f64.exp(-1.0)) - 3.0) < 1e-9
 }
 
-// What one replication measures.
-@derive(Copy, Eq, Show)
+// What one replication measures. This and `one_day` are the example in the doc comments of
+// `simpulse.Measures` and `simpulse.Experiment.run`; ci/check_docs.py compares them.
+@derive(Copy)
 struct Day { wait: f64 }
 
 impl simpulse.Measures for Day {
     fn list(d: Day) -> Vec<simpulse.Measure> { [simpulse.Measure { name: "mean wait", value: d.wait }] }
 }
 
-fn one_day(r: simpulse.Replication) -> Day fails { simpulse.DistError } {
-    let stream = r.stream(0)
-    Day { wait: stream.draw(simpulse.Dist.uniform(2.0, 5.0)?) }
+fn one_day(r: simpulse.Replication, gap: simpulse.Dist, service: simpulse.Dist) -> Day fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Actor>()
+    let clerks = m.sim.add_resource(2)
+    m.spawn(Actor.Source { left: 10000, gaps: r.stream(0), services: r.stream(1), gap: gap.clone(), service: service.clone(), clerks })
+    r.run(mut m)
+    let report = simpulse.Model.finish(move m)?
+    Day { wait: r.mean(report, WAIT) }
 }
 
 test "patterns: replications, intervals and two systems compared" {
-    let a = simpulse.replicate(20) { r => mean_wait(2, r)? }?
-    let b = simpulse.replicate(20) { r => mean_wait(3, r)? }?
+    let gap = simpulse.Dist.exponential(4.0)?
+    let service = simpulse.Dist.exponential(6.0)?
+    let a = simpulse.replicate(20) { r => mean_wait(2, gap, service, r)? }?
+    let b = simpulse.replicate(20) { r => mean_wait(3, gap, service, r)? }?
     let e = a.estimate(0.95)?
     assert e.low() < e.mean && e.mean < e.high()
     let gain = simpulse.compare_paired(a.values, b.values, 0.95)?
     assert gain.low() > 0.0
     let experiment = simpulse.Experiment { replications: 30, warm_up: 200.0, stop_time: 5200.0, seed: simpulse.RngState.default() }
-    let results = experiment.run() { r => try one_day(r) }?
-    assert results.estimate("mean wait")?.contains(3.5)
+    let results = experiment.run() { r => try one_day(r, gap, service) }?
+    let wait = results.estimate("mean wait")?
+    // Erlang C, at the high level of main_tests.blood and for the same reason.
+    let strict = simpulse.Tally.from_values([day.wait for day in results.records]).estimate(0.9999)?
+    assert strict.mean == wait.mean
+    assert strict.contains(54.0 / 7.0)
     provide { std.tasks.PoolTasks } {
-        let on_tasks = experiment.run_parallel(4) { r => try one_day(r) }?
+        let on_tasks = experiment.run_parallel(4) { r => try one_day(r, gap, service) }?
         assert on_tasks.table() == results.table()
     }
 }

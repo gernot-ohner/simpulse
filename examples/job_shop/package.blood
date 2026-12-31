@@ -1,0 +1,6 @@
+Package {
+    name: "job_shop"
+    version: "0.1.0"
+    entry: "job_shop.main"
+    deps: [Dep { name: "simpulse" }]
+}

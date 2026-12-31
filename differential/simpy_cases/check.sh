@@ -15,7 +15,7 @@ export TMP
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-command -v "$PYTHON" >/dev/null || fail "no interpreter at $PYTHON; see the README"
+command -v "$PYTHON" >/dev/null || fail "no interpreter at $PYTHON; see docs/maintaining.md"
 version=$("$PYTHON" -I -c 'from importlib.metadata import version; print(version("simpy"))') || fail "$PYTHON has no SimPy"
 [ "$version" = 4.1.2 ] || fail "the cases record SimPy 4.1.2, but $PYTHON has $version"
 

@@ -292,6 +292,42 @@ test "what a process leaves in a queue still happens after an interrupt" {
     assert trades(move w)? == "0.0: p0.put 1.0: p1.held p0.struck p1.got1/0.0 p1.got2/0.0 "
 }
 
+// What the documentation of `Sim.interrupt`, `Sim.get` and `Sim.rejoin` warns of: an idle machine is
+// interrupted at 5, and the next item comes at 8.
+priv fn struck_getter(move answer: Vec<Deed>) -> Model<Trader> {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    let deeds: Vec<Deed> = [.Take, .Rest]
+    deeds.append_move(move answer)
+    trade(mut m, s, move deeds)
+    trade(mut m, s, [.Pause { delay: 5.0 }, .Rest, .Strike { target: 0 }])
+    trade(mut m, s, supply(8.0, 1))
+    m
+}
+
+test "an interrupted get that nobody goes back to takes the next item, and nothing reports it" {
+    let m = struck_getter([])
+    m.run()
+    assert m.sim.stored(StoreId { index: 0 }) == 0
+    assert m.sim.failure() is .None
+    let r = Model.finish(move m)?
+    assert r.unfinished == 0
+    // The interrupt is the last that process 0 hears.
+    let heard = [o.time for o in r.observations if o.key < 100]
+    assert heard == [5.0]
+}
+
+test "an interrupted get brings its item to a process that goes back to it, and leaves it there after a cancel" {
+    assert trades(struck_getter([.Rejoin { n: 0 }]))? == "5.0: p1.held p0.struck p0.rejoin1 8.0: p2.held p2.put p0.got1/0.0 "
+    let m = struck_getter([.Cancel { n: 0 }])
+    m.run()
+    assert m.sim.stored(StoreId { index: 0 }) == 1
+    assert trades(move m)? == "5.0: p1.held p0.struck p0.cancel1 8.0: p2.held p2.put "
+    // Too late to go back: the item has come during the hold and waits at the ticket.
+    let late = struck_getter([.Pause { delay: 6.0 }, .Rest, .Rejoin { n: 0 }, .Collect { n: 0 }])
+    assert trades(move late)? == "5.0: p1.held p0.struck 8.0: p2.held p2.put 11.0: p0.held p0.rejoin0 p0.took1/0.0 "
+}
+
 // The table of section 9: the get that a put serves is scheduled before the producer goes on,
 // so the hold that the producer begins then ends after it.
 test "a put serves the waiting get before its producer goes on" {

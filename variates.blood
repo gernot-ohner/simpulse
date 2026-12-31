@@ -71,6 +71,10 @@ priv fn finite_dist(move law: Law) -> Dist fails { DistError } {
 
 /// Always `value`. A draw still takes one number from the stream, so that a model that
 /// replaces a random time by a constant one leaves everything else as it was.
+///
+/// There is no distribution for a time that never comes, and infinity is refused. A constant that is
+/// longer than any run does it: `simpulse.Dist.constant(1.0e12)?` as the time between breakdowns of
+/// a machine that has none.
 pub fn Dist.constant(value: f64) -> Dist fails { DistError } {
     if !std.f64.is_finite(value) { fail .BadMean }
     Dist { law: .Constant(value) }
@@ -121,7 +125,10 @@ pub fn Dist.normal(mean: f64, deviation: f64) -> Dist fails { DistError } {
 
 /// The distribution of exp(X), where X is normal with mean `log_mean` and standard deviation
 /// `log_deviation`, Python's `random.lognormvariate`. Those are not the mean and the deviation of
-/// the variates themselves.
+/// the variates themselves. If you know those, `mean` and `deviation`, convert them:
+///
+///     let variance = std.f64.ln(1.0 + (deviation / mean) * (deviation / mean))
+///     let work = simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))?
 pub fn Dist.lognormal(log_mean: f64, log_deviation: f64) -> Dist fails { DistError } {
     check_normal(log_mean, log_deviation)?
     finite_dist(.Lognormal { mean: log_mean, deviation: log_deviation })?
