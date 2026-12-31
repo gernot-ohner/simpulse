@@ -27,7 +27,8 @@ priv struct Group {
     // Who hears of it; see `link_to`.
     link: u64,
     state: GroupState,
-    // It can never be met, because a condition around it was over first.
+    // A condition around it was over first. It is never met unless it had been decided by then,
+    // and neither is any condition inside it.
     dead: bool,
     // A member was put into another condition after the process had been taken away.
     robbed: bool,
@@ -157,21 +158,21 @@ priv fn rob(mut sim: Sim, slot: u64) {
     }
 }
 
-// Whether the process waits for the condition, directly or through the conditions around it.
+// Whether the process waits for the condition, directly or through the conditions around it,
+// and that can end.
 priv fn is_live(sim: Sim, slot: u64) -> bool {
     let at = slot
     loop {
         let g = sim.groups[at]
-        if g.dead { return false }
         if g.link % 2 == 0 {
-            return (g.state == GroupState.Open || g.state == GroupState.Fired) && g.link == link_to(sim, g.owner)
+            return (g.state == GroupState.Fired || (g.state == GroupState.Open && !g.dead)) && g.link == link_to(sim, g.owner)
         }
         at = g.link / 2
     }
 }
 
-// Whether the condition can never be met any more. As in SimPy, that is so once a condition
-// around it is over.
+// Whether the condition can never be met any more, if it has not been decided. As in SimPy,
+// that is so once a condition around it is over.
 priv fn is_dead(sim: Sim, slot: u64) -> bool {
     let at = slot
     loop {
