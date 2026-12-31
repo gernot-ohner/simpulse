@@ -1,0 +1,8 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=1 eid=1 Request[a]
+0.0 env process prio=1 eid=1 Request[a]
+0.0 a second-cancel-raises ValueError
+0.0 env schedule at=0.0 prio=1 eid=2 Process[a]
+0.0 env process prio=1 eid=2 Process[a]
+0.0 main run-returned None

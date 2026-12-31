@@ -1,0 +1,17 @@
+0.0 env schedule at=1.0 prio=1 eid=0 Timeout[a]
+0.0 env schedule at=3.0 prio=1 eid=1 Timeout[b]
+0.0 env schedule at=2.0 prio=1 eid=2 Timeout[c]
+0.0 env schedule at=0.0 prio=0 eid=3 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=4 Initialize[watcher]
+0.0 env process prio=0 eid=3 Initialize[p]
+0.0 env process prio=0 eid=4 Initialize[watcher]
+1.0 env process prio=1 eid=0 Timeout[a]
+2.0 env process prio=1 eid=2 Timeout[c]
+2.0 env schedule at=2.0 prio=1 eid=5 Condition[(a&b)|c]
+2.0 env process prio=1 eid=5 Condition[(a&b)|c]
+2.0 p resumed
+2.0 env schedule at=2.0 prio=1 eid=6 Process[p]
+2.0 env process prio=1 eid=6 Process[p]
+3.0 env process prio=1 eid=1 Timeout[b]
+3.0 main run-returned None
+3.0 main at-the-end inner-triggered=False watcher-alive=True

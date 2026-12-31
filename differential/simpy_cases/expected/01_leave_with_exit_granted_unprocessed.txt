@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[b]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[c]
+0.0 env process prio=0 eid=0 Initialize[b]
+0.0 env schedule at=0.0 prio=1 eid=2 Request[b]
+0.0 env process prio=0 eid=1 Initialize[c]
+0.0 c requests count=1 queue=1
+0.0 env schedule at=0.0 prio=0 eid=3 Interruption[b]
+0.0 env process prio=0 eid=3 Interruption[b]
+0.0 env schedule at=0.0 prio=1 eid=4 Release[b]
+0.0 b left count=0
+0.0 env schedule at=0.0 prio=1 eid=5 Process[b]
+0.0 env process prio=1 eid=2 Request[b]
+0.0 env process prio=1 eid=4 Release[b]
+0.0 env schedule at=0.0 prio=1 eid=6 Request[c]
+0.0 env process prio=1 eid=5 Process[b]
+0.0 env process prio=1 eid=6 Request[c]
+0.0 c granted
+0.0 env schedule at=0.0 prio=1 eid=7 Process[c]
+0.0 env process prio=1 eid=7 Process[c]
+0.0 main run-returned None

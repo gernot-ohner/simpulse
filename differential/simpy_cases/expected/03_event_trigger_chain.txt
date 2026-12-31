@@ -1,0 +1,17 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[waiter]
+0.0 env schedule at=0.0 prio=1 eid=1 Event[ok-1]
+0.0 env process prio=0 eid=0 Initialize[waiter]
+0.0 env process prio=1 eid=1 Event[ok-1]
+0.0 env schedule at=0.0 prio=1 eid=2 Event[ok-2]
+0.0 env process prio=1 eid=2 Event[ok-2]
+0.0 waiter got v
+0.0 main run-returned None
+0.0 env schedule at=0.0 prio=1 eid=3 Event[bad-1]
+0.0 env process prio=1 eid=3 Event[bad-1]
+0.0 env schedule at=0.0 prio=1 eid=4 Event[bad-2]
+0.0 main run-raised ValueError(e)
+0.0 env process prio=1 eid=4 Event[bad-2]
+0.0 waiter caught ValueError(e)
+0.0 env schedule at=0.0 prio=1 eid=5 Process[waiter]
+0.0 env process prio=1 eid=5 Process[waiter]
+0.0 main run-returned None

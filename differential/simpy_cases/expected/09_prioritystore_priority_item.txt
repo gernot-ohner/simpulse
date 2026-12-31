@@ -1,0 +1,15 @@
+0.0 env schedule at=0.0 prio=1 eid=0 StorePut[-]
+0.0 env schedule at=0.0 prio=1 eid=1 StorePut[-]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[consumer]
+0.0 env process prio=0 eid=2 Initialize[consumer]
+0.0 env schedule at=0.0 prio=1 eid=3 StoreGet[consumer]
+0.0 env process prio=1 eid=0 StorePut[-]
+0.0 env process prio=1 eid=1 StorePut[-]
+0.0 env process prio=1 eid=3 StoreGet[consumer]
+0.0 consumer got priority=1 first
+0.0 env schedule at=0.0 prio=1 eid=4 StoreGet[consumer]
+0.0 env process prio=1 eid=4 StoreGet[consumer]
+0.0 consumer got priority=2 second
+0.0 env schedule at=0.0 prio=1 eid=5 Process[consumer]
+0.0 env process prio=1 eid=5 Process[consumer]
+0.0 main run-returned None

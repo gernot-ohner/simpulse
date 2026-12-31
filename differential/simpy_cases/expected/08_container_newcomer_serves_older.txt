@@ -1,0 +1,15 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[older]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[newcomer]
+0.0 env process prio=0 eid=0 Initialize[older]
+0.0 env process prio=0 eid=1 Initialize[newcomer]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[newcomer]
+1.0 env process prio=1 eid=2 Timeout[newcomer]
+1.0 env schedule at=1.0 prio=1 eid=3 ContainerPut[newcomer]
+1.0 env schedule at=1.0 prio=1 eid=4 ContainerGet[older]
+1.0 newcomer asks triggered=False level=0
+1.0 env process prio=1 eid=3 ContainerPut[newcomer]
+1.0 env process prio=1 eid=4 ContainerGet[older]
+1.0 older got
+1.0 env schedule at=1.0 prio=1 eid=5 Process[older]
+1.0 env process prio=1 eid=5 Process[older]
+1.0 main run-returned None

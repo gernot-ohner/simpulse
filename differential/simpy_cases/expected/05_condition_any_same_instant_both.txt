@@ -1,0 +1,12 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env schedule at=1.0 prio=1 eid=1 Timeout[a]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[b]
+1.0 env process prio=1 eid=1 Timeout[a]
+1.0 env schedule at=1.0 prio=1 eid=3 Condition[a|b]
+1.0 env process prio=1 eid=2 Timeout[b]
+1.0 env process prio=1 eid=3 Condition[a|b]
+1.0 p resumed {a=None, b=None}
+1.0 env schedule at=1.0 prio=1 eid=4 Process[p]
+1.0 env process prio=1 eid=4 Process[p]
+1.0 main run-returned None
