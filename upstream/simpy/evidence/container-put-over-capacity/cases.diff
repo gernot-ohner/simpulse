@@ -1,0 +1,14 @@
+--- 4.1.2/08_container_put_larger_than_capacity
++++ patched/08_container_put_larger_than_capacity
+@@ -1,6 +1,9 @@
+ 0.0 env schedule at=0.0 prio=0 eid=0 Initialize[impossible]
+ 0.0 env schedule at=0.0 prio=0 eid=1 Initialize[small]
+ 0.0 env process prio=0 eid=0 Initialize[impossible]
++0.0 env schedule at=0.0 prio=1 eid=2 Process[impossible]
+ 0.0 env process prio=0 eid=1 Initialize[small]
+-0.0 main run-returned None
+-0.0 main at-the-end level=0 waiting-puts=2
++0.0 env schedule at=0.0 prio=1 eid=3 ContainerPut[small]
++0.0 env process prio=1 eid=2 Process[impossible]
++0.0 main run-raised ValueError(amount(=6) must be <= capacity(=5).)
++0.0 main at-the-end level=1 waiting-puts=0

@@ -1,0 +1,25 @@
+--- 4.1.2/03_event_trigger_overwrites
++++ patched/03_event_trigger_overwrites
+@@ -1,11 +1,11 @@
+-0.0 env schedule at=0.0 prio=0 eid=0 Initialize[waiter]
+-0.0 env schedule at=0.0 prio=1 eid=1 Event[source]
+-0.0 env schedule at=0.0 prio=1 eid=2 Event[ev]
+-0.0 env schedule at=0.0 prio=1 eid=3 Event[ev]
+-0.0 env process prio=0 eid=0 Initialize[waiter]
+-0.0 env process prio=1 eid=1 Event[source]
+-0.0 env process prio=1 eid=2 Event[ev]
+-0.0 waiter got new
+-0.0 env schedule at=0.0 prio=1 eid=4 Process[waiter]
+-0.0 env process prio=1 eid=3 Event[ev]
+-0.0 main run-raised TypeError('NoneType' object is not iterable)
++Traceback (most recent call last):
++  File "<string>", line 1, in <module>
++  File "<frozen runpy>", line 291, in run_path
++  File "<frozen runpy>", line 98, in _run_module_code
++  File "<frozen runpy>", line 88, in _run_code
++  File "differential/simpy_cases/03_event_trigger_overwrites.py", line 26, in <module>
++    ev.trigger(source)
++  File "<work>/trigger-twice/src/simpy/events.py", line 170, in trigger
++    raise RuntimeError(f'{self} has already been triggered')
++RuntimeError: <Event() object at 0x1048ea8d0> has already been triggered
++exit status 1

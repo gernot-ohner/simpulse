@@ -1,0 +1,13 @@
+   items          type      heap   counter    insort
+       0         float      2.80      2.92      2.86
+       0  PriorityItem      2.76      3.01      2.87
+      10         float      2.81      3.20      2.82
+      10  PriorityItem      3.25      3.79      3.06
+     100         float      2.86      3.42      2.93
+     100  PriorityItem      3.60      4.45      3.28
+    1000         float      2.90      3.75      3.62
+    1000  PriorityItem      3.90      5.11      3.95
+   10000         float      2.98      3.88      8.53
+   10000  PriorityItem      4.29      5.68      9.40
+  100000         float      3.04      3.84     47.44
+  100000  PriorityItem      4.37      6.59     50.59

@@ -1,0 +1,2 @@
+put(6) raised ValueError: amount(=6) must be <= capacity(=5).
+put(1) succeeded: True | level: 1

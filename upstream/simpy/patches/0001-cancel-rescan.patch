@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: simpulse contributors <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 01:18:30 +0000
+Subject: [PATCH] fix: serve blocked requests when the first one is cancelled
+
+If the request at the head of a put or get queue is cancelled, requests
+behind it that can be served now had to wait until another request was
+made or processed, possibly forever. For example, a `Container.get(1)`
+stayed blocked behind a cancelled `Container.get(5)`, also with the
+documented `with container.get(5) as req: yield req | env.timeout(1)`.
+
+`cancel()` now checks the queue again if it removed the head of the queue
+and if the head can block others at all. The latter is not the case for
+`Resource`, `PriorityResource` and the stores, where all requests in a
+queue wait for the same thing. The order of events does not change for
+them, nor for simulations that do not cancel a blocking request.
+
+A generator cleanup (`GeneratorExit`) only removes the request. It can be
+caused by a garbage collection at any time and must not affect a running
+simulation.
+---
+ CHANGES.rst                     |  7 +++
+ src/simpy/resources/base.py     | 36 ++++++++++--
+ src/simpy/resources/resource.py |  6 ++
+ src/simpy/resources/store.py    |  4 ++
+ tests/test_resources.py         | 99 +++++++++++++++++++++++++++++++++
+ 5 files changed, 148 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index ecb1271..3ace782 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -1,6 +1,13 @@
+ Changelog for SimPy
+ ===================
+ 
++4.1.3 - unreleased
++------------------
++
++- [FIX] Cancelling a request that blocks the queue of a ``Container`` or a
++  ``PreemptiveResource`` now serves the requests behind it
++
++
+ 4.1.2 - 2026-05-23
+ ------------------
+ 
+diff --git a/src/simpy/resources/base.py b/src/simpy/resources/base.py
+index 94f4c9c..49938f0 100644
+--- a/src/simpy/resources/base.py
++++ b/src/simpy/resources/base.py
+@@ -63,7 +63,12 @@ class Put(Event, ContextManager['Put'], Generic[ResourceType]):
+         exc_value: Optional[BaseException],
+         traceback: Optional[TracebackType],
+     ) -> Optional[bool]:
+-        self.cancel()
++        if exc_type is not GeneratorExit:
++            self.cancel()
++        elif not self.triggered:
++            # Generator cleanups may happen at any time (e.g., during a garbage
++            # collection) and must not serve other requests.
++            self.resource.put_queue.remove(self)  # pyright: ignore
+         return None
+ 
+     def cancel(self) -> None:
+@@ -76,9 +81,16 @@ class Put(Event, ContextManager['Put'], Generic[ResourceType]):
+         If the put request was created in a :keyword:`with` statement, this
+         method is called automatically.
+ 
++        If the request blocked the requests behind it in the queue, these are
++        checked again.
++
+         """
+         if not self.triggered:
+-            self.resource.put_queue.remove(self)  # pyright: ignore
++            queue = self.resource.put_queue
++            is_head = len(queue) > 0 and queue[0] is self
++            queue.remove(self)  # pyright: ignore
++            if is_head and self.resource._head_blocks:
++                self.resource._trigger_put(None)
+ 
+ 
+ class Get(Event, ContextManager['Get'], Generic[ResourceType]):
+@@ -114,7 +126,12 @@ class Get(Event, ContextManager['Get'], Generic[ResourceType]):
+         exc_value: Optional[BaseException],
+         traceback: Optional[TracebackType],
+     ) -> Optional[bool]:
+-        self.cancel()
++        if exc_type is not GeneratorExit:
++            self.cancel()
++        elif not self.triggered:
++            # Generator cleanups may happen at any time (e.g., during a garbage
++            # collection) and must not serve other requests.
++            self.resource.get_queue.remove(self)  # pyright: ignore
+         return None
+ 
+     def cancel(self) -> None:
+@@ -127,9 +144,16 @@ class Get(Event, ContextManager['Get'], Generic[ResourceType]):
+         If the get request was created in a :keyword:`with` statement, this
+         method is called automatically.
+ 
++        If the request blocked the requests behind it in the queue, these are
++        checked again.
++
+         """
+         if not self.triggered:
+-            self.resource.get_queue.remove(self)  # pyright: ignore
++            queue = self.resource.get_queue
++            is_head = len(queue) > 0 and queue[0] is self
++            queue.remove(self)  # pyright: ignore
++            if is_head and self.resource._head_blocks:
++                self.resource._trigger_get(None)
+ 
+ 
+ PutType = TypeVar('PutType', bound=Put)
+@@ -167,6 +191,10 @@ class BaseResource(Generic[PutType, GetType]):
+     ``__getitem__()`` and ``__len__()``) as well as provide ``append()`` and
+     ``pop()`` operations."""
+ 
++    _head_blocks: ClassVar[bool] = True
++    """Whether the first request in a queue can block requests behind it that
++    could be served. If so, cancelling the first request checks the others."""
++
+     def __init__(self, env: Environment, capacity: Union[float, int]):
+         self._env = env
+         self._capacity = capacity
+diff --git a/src/simpy/resources/resource.py b/src/simpy/resources/resource.py
+index 3e9dcdc..c76c48d 100644
+--- a/src/simpy/resources/resource.py
++++ b/src/simpy/resources/resource.py
+@@ -177,6 +177,9 @@ class Resource(base.BaseResource):
+ 
+     """
+ 
++    # All requests wait for the same thing, a free slot.
++    _head_blocks = False
++
+     def __init__(self, env: Environment, capacity: int = 1):
+         if capacity <= 0:
+             raise ValueError('"capacity" must be > 0.')
+@@ -272,6 +275,9 @@ class PreemptiveResource(PriorityResource):
+ 
+     users: List[PriorityRequest]  # type: ignore
+ 
++    # A request that must not preempt can block one that may.
++    _head_blocks = True
++
+     def _do_put(  # type: ignore[override]
+         self, event: PriorityRequest
+     ) -> None:
+diff --git a/src/simpy/resources/store.py b/src/simpy/resources/store.py
+index af172ca..228175a 100644
+--- a/src/simpy/resources/store.py
++++ b/src/simpy/resources/store.py
+@@ -76,6 +76,10 @@ class Store(base.BaseResource):
+ 
+     """
+ 
++    # All put requests wait for a free slot, all get requests for an item. (The
++    # filtered get requests of a FilterStore never block each other.)
++    _head_blocks = False
++
+     def __init__(self, env: Environment, capacity: Union[float, int] = float('inf')):
+         if capacity <= 0:
+             raise ValueError('"capacity" must be > 0.')
+diff --git a/tests/test_resources.py b/tests/test_resources.py
+index 10af63a..4194803 100644
+--- a/tests/test_resources.py
++++ b/tests/test_resources.py
+@@ -415,6 +415,38 @@ def test_nested_preemption(env, log):
+     ]
+ 
+ 
++def test_preemptive_resource_cancel_blocking_request(env, log):
++    """If the request at the head of the queue is cancelled, a request behind
++    it may preempt a user."""
++
++    def user(env, res):
++        with res.request(priority=2) as req:
++            try:
++                yield req
++                yield env.timeout(10)
++            except simpy.Interrupt:
++                log.append((env.now, 'preempted'))
++
++    def impatient(env, res):
++        req = res.request(priority=0, preempt=False)
++        yield req | env.timeout(3)
++        req.cancel()
++
++    def preemptor(env, res):
++        yield env.timeout(1)
++        with res.request(priority=1) as req:
++            yield req
++            log.append((env.now, 'granted'))
++
++    res = simpy.PreemptiveResource(env, capacity=1)
++    env.process(user(env, res))
++    env.process(impatient(env, res))
++    env.process(preemptor(env, res))
++    env.run()
++
++    assert log == [(3, 'preempted'), (3, 'granted')]
++
++
+ #
+ # Tests for Container
+ #
+@@ -474,6 +506,73 @@ def test_container_get_queued(env):
+     assert [ev.proc for ev in container.get_queue] == []
+ 
+ 
++def test_container_cancel_blocking_get(env, log):
++    """If the get request that blocks the queue is cancelled, the requests
++    behind it are served."""
++
++    def getter(env, name, container, amount, patience):
++        with container.get(amount) as req:
++            result = yield req | env.timeout(patience)
++            log.append((env.now, name, req in result))
++
++    container = simpy.Container(env, capacity=10, init=3)
++    env.process(getter(env, 'big', container, amount=5, patience=1))
++    env.process(getter(env, 'small 1', container, amount=1, patience=9))
++    env.process(getter(env, 'small 2', container, amount=2, patience=9))
++    env.run()
++
++    assert log == [(1, 'big', False), (1, 'small 1', True), (1, 'small 2', True)]
++    assert container.level == 0
++
++
++def test_container_cancel_blocking_put(env, log):
++    """If the put request that blocks the queue is cancelled, the requests
++    behind it are served."""
++
++    def putter(env, name, container, amount, patience):
++        with container.put(amount) as req:
++            result = yield req | env.timeout(patience)
++            log.append((env.now, name, req in result))
++
++    container = simpy.Container(env, capacity=10, init=8)
++    env.process(putter(env, 'big', container, amount=5, patience=1))
++    env.process(putter(env, 'small', container, amount=1, patience=9))
++    env.run()
++
++    assert log == [(1, 'big', False), (1, 'small', True)]
++    assert container.level == 9
++
++
++def test_container_cancel_non_blocking_get(env):
++    """Cancelling a request that is not at the head of the queue leaves the
++    other requests alone."""
++    container = simpy.Container(env, capacity=10, init=3)
++    big, small, smaller = container.get(5), container.get(2), container.get(1)
++    small.cancel()
++    assert container.get_queue == [big, smaller]
++    assert not big.triggered
++    assert not smaller.triggered
++
++
++def test_container_generator_cleanup(env):
++    """The cleanup of a generator removes its request, but does not serve
++    others. It may be caused by a garbage collection at any time."""
++
++    def getter(container):
++        with container.get(5) as req:
++            yield req
++
++    container = simpy.Container(env, capacity=10, init=3)
++    generator = getter(container)
++    env.process(generator)
++    env.run()
++    small = container.get(1)
++
++    generator.close()
++    assert container.get_queue == [small]
++    assert not small.triggered
++
++
+ def test_initial_container_capacity(env):
+     container = simpy.Container(env)
+     assert container.capacity == float('inf')

@@ -1,0 +1,11 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+.................................F...................................... [ 50%]
+........................................................................ [100%]
+=================================== FAILURES ===================================
+____________________ test_trigger_triggered_event[trigger] _____________________
+tests/test_event.py:66: in test_trigger_triggered_event
+    with pytest.raises(RuntimeError, match='has already been triggered'):
+E   Failed: DID NOT RAISE <class 'RuntimeError'>
+=========================== short test summary info ============================
+FAILED tests/test_event.py::test_trigger_triggered_event[trigger] - Failed: D...
+1 failed, 143 passed, 11 deselected in 2.00s

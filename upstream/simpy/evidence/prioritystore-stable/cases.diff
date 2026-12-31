@@ -1,0 +1,27 @@
+--- 4.1.2/09_prioritystore_ties_not_stable
++++ patched/09_prioritystore_ties_not_stable
+@@ -17,19 +17,19 @@
+ 0.0 main has-put e heap=abcde
+ 0.0 env schedule at=0.0 prio=1 eid=6 StoreGet[main]
+ 0.0 env process prio=1 eid=6 StoreGet[main]
+-0.0 main got a heap=cbed
++0.0 main got a heap=bcde
+ 0.0 env schedule at=0.0 prio=1 eid=7 StoreGet[main]
+ 0.0 env process prio=1 eid=7 StoreGet[main]
+-0.0 main got c heap=ebd
++0.0 main got b heap=cde
+ 0.0 env schedule at=0.0 prio=1 eid=8 StoreGet[main]
+ 0.0 env process prio=1 eid=8 StoreGet[main]
+-0.0 main got e heap=bd
++0.0 main got c heap=de
+ 0.0 env schedule at=0.0 prio=1 eid=9 StoreGet[main]
+ 0.0 env process prio=1 eid=9 StoreGet[main]
+-0.0 main got b heap=d
++0.0 main got d heap=e
+ 0.0 env schedule at=0.0 prio=1 eid=10 StoreGet[main]
+ 0.0 env process prio=1 eid=10 StoreGet[main]
+-0.0 main got d heap=
++0.0 main got e heap=
+ 0.0 env schedule at=0.0 prio=1 eid=11 Process[main]
+ 0.0 env process prio=1 eid=11 Process[main]
+ 0.0 main run-returned None

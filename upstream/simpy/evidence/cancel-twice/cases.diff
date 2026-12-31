@@ -1,0 +1,10 @@
+--- 4.1.2/01_leave_cancel_twice
++++ patched/01_leave_cancel_twice
+@@ -2,7 +2,6 @@
+ 0.0 env process prio=0 eid=0 Initialize[a]
+ 0.0 env schedule at=0.0 prio=1 eid=1 Request[a]
+ 0.0 env process prio=1 eid=1 Request[a]
+-0.0 a second-cancel-raises ValueError
+ 0.0 env schedule at=0.0 prio=1 eid=2 Process[a]
+ 0.0 env process prio=1 eid=2 Process[a]
+ 0.0 main run-returned None

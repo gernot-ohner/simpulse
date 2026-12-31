@@ -1,0 +1,10 @@
+1. a waiter that attached after the call of run()
+run() raised ValueError('spam')
+run() returned None
+2. the same call twice, nobody handles the failure
+run() raised ValueError('spam')
+run() returned ValueError('spam')
+3. a waiter that attached before the call handles the failure
+run() returned None
+waiter: resumed at 1
+run() raised ValueError('spam')

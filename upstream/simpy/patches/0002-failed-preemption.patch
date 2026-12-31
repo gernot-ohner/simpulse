@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: simpulse contributors <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 01:18:30 +0000
+Subject: [PATCH] fix: keep PreemptiveResource consistent if interrupt is
+ refused
+
+A preemption removed the victim from the users and interrupted its process
+then. `Process.interrupt()` raises a `RuntimeError` if the process has
+terminated (without releasing its request) or if it is the active process.
+The slot was free by then, the preempting request was still in the queue,
+and the exception was raised by whatever made the resource check its queue:
+an unrelated request, or `Environment.step()` while it processed a release.
+
+A process that has terminated does not need to be interrupted. `Interruption`
+already ignores processes that terminate after they were interrupted. The
+same holds for a request that was not made by a process (`proc` is `None`).
+
+The active process can lose its slot because the resource checks its queue
+when that process makes another request. It does not interrupt itself then,
+another process preempts it. The interrupt is delivered when the active
+process waits for its next event. The check that a process does not
+interrupt itself moves from `Interruption` to `Process.interrupt()`.
+---
+ CHANGES.rst                     |  8 +++
+ src/simpy/events.py             |  6 +--
+ src/simpy/resources/resource.py | 21 +++++---
+ tests/test_resources.py         | 95 +++++++++++++++++++++++++++++++++
+ 4 files changed, 120 insertions(+), 10 deletions(-)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index ecb1271..ef912e9 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -1,6 +1,14 @@
+ Changelog for SimPy
+ ===================
+ 
++4.1.3 - unreleased
++------------------
++
++- [FIX] Preempting a request whose process has terminated, or whose process is
++  the active one, no longer raises an exception and leaves the
++  ``PreemptiveResource`` in an inconsistent state
++
++
+ 4.1.2 - 2026-05-23
+ ------------------
+ 
+diff --git a/src/simpy/events.py b/src/simpy/events.py
+index 4ce1cff..7a25d38 100644
+--- a/src/simpy/events.py
++++ b/src/simpy/events.py
+@@ -291,9 +291,6 @@ class Interruption(Event):
+         if process._value is not PENDING:
+             raise RuntimeError(f'{process} has terminated and cannot be interrupted.')
+ 
+-        if process is self.env.active_process:
+-            raise RuntimeError('A process is not allowed to interrupt itself.')
+-
+         self.process = process
+         self.env.schedule(self, URGENT)
+ 
+@@ -383,6 +380,9 @@ class Process(Event):
+         cases.
+ 
+         """
++        if self is self.env.active_process:
++            raise RuntimeError('A process is not allowed to interrupt itself.')
++
+         Interruption(self, cause)
+ 
+     def _resume(self, event: Event) -> None:
+diff --git a/src/simpy/resources/resource.py b/src/simpy/resources/resource.py
+index 3e9dcdc..a2ab502 100644
+--- a/src/simpy/resources/resource.py
++++ b/src/simpy/resources/resource.py
+@@ -34,6 +34,7 @@ from __future__ import annotations
+ from typing import TYPE_CHECKING, Any, List, Optional, Type
+ 
+ from simpy.core import BoundClass, Environment, SimTime
++from simpy.events import Interruption
+ from simpy.resources import base
+ 
+ if TYPE_CHECKING:
+@@ -266,7 +267,8 @@ class PreemptiveResource(PriorityResource):
+ 
+     If a request is preempted, the process of that request will receive an
+     :class:`~simpy.exceptions.Interrupt` with a :class:`Preempted` instance as
+-    cause.
++    cause. A request of a process that has already terminated is preempted
++    without an interrupt.
+ 
+     """
+ 
+@@ -280,12 +282,17 @@ class PreemptiveResource(PriorityResource):
+             preempt = max(self.users, key=lambda e: e.key)
+             if preempt.key > event.key:
+                 self.users.remove(preempt)
+-                preempt.proc.interrupt(  # type: ignore
+-                    Preempted(
+-                        by=event.proc,
+-                        usage_since=preempt.usage_since,
+-                        resource=self,
++                # If the process has ended without a release, there is nobody
++                # to interrupt. The victim may also be the active process, which
++                # "Process.interrupt()" would refuse.
++                if preempt.proc is not None and preempt.proc.is_alive:
++                    Interruption(
++                        preempt.proc,
++                        Preempted(
++                            by=event.proc,
++                            usage_since=preempt.usage_since,
++                            resource=self,
++                        ),
+                     )
+-                )
+ 
+         return super()._do_put(event)
+diff --git a/tests/test_resources.py b/tests/test_resources.py
+index 10af63a..07ef1ed 100644
+--- a/tests/test_resources.py
++++ b/tests/test_resources.py
+@@ -415,6 +415,101 @@ def test_nested_preemption(env, log):
+     ]
+ 
+ 
++def test_preempt_terminated_process(env):
++    """A process that ended without releasing its request can be preempted.
++    There is nobody left to be interrupted."""
++
++    def careless(res):
++        yield res.request(priority=1)
++
++    def preemptor(env, res):
++        yield env.timeout(1)
++        with res.request(priority=0) as req:
++            assert req.triggered
++            assert res.users == [req]
++            assert res.queue == []
++            yield req
++
++    res = simpy.PreemptiveResource(env, capacity=1)
++    env.process(careless(res))
++    env.process(preemptor(env, res))
++    env.run()
++    assert env.now == 1
++    assert res.count == 0
++
++
++def test_preempt_request_without_process(env):
++    """A request that was not made by a process can be preempted."""
++    res = simpy.PreemptiveResource(env, capacity=1)
++    res.request(priority=1)
++    req = res.request(priority=0)
++    assert res.users == [req]
++    assert res.queue == []
++
++
++def test_preempt_active_process(env, log):
++    """The active process can lose a resource because of its own actions, here
++    an unrelated request. It is interrupted as soon as it waits for an event.
++    """
++
++    def victim(env, res):
++        first, second = res.request(priority=5), res.request(priority=5)
++        yield first & second
++        yield env.timeout(3)
++        # "blocker" gets this slot. "preemptor" is next in the queue then.
++        res.release(first)
++        yield env.timeout(1)
++        # This request makes the resource check its queue.
++        third = res.request(priority=9)
++        assert second not in res.users
++        assert third in res.queue
++        try:
++            yield env.timeout(10)
++        except simpy.Interrupt as interrupt:
++            log.append((env.now, 'victim', interrupt.cause.by is preemptor_proc))
++        third.cancel()
++
++    def user(env, name, res, delay, priority, preempt):
++        yield env.timeout(delay)
++        with res.request(priority=priority, preempt=preempt) as req:
++            yield req
++            log.append((env.now, name))
++            yield env.timeout(10)
++
++    res = simpy.PreemptiveResource(env, capacity=2)
++    env.process(victim(env, res))
++    env.process(user(env, 'blocker', res, 1, priority=0, preempt=False))
++    preemptor_proc = env.process(
++        user(env, 'preemptor', res, 2, priority=1, preempt=True)
++    )
++    env.run()
++
++    assert log == [(3, 'blocker'), (4, 'victim', True), (4, 'preemptor')]
++    assert res.count == 0
++
++
++def test_preempt_own_request(env, log):
++    """A process that preempts itself is interrupted like any other user."""
++
++    def proc(env, res):
++        with res.request(priority=1) as low:
++            yield low
++            with res.request(priority=0) as high:
++                assert res.users == [high]
++                try:
++                    yield env.timeout(1)
++                except simpy.Interrupt as interrupt:
++                    log.append((env.now, interrupt.cause.by is env.active_process))
++                assert res.users == [high]
++
++    res = simpy.PreemptiveResource(env, capacity=1)
++    env.process(proc(env, res))
++    env.run()
++
++    assert log == [(0, True)]
++    assert res.count == 0
++
++
+ #
+ # Tests for Container
+ #

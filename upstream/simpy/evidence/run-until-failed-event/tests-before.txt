@@ -1,0 +1,31 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+............................FFF......................................... [ 50%]
+.......................................................................  [100%]
+=================================== FAILURES ===================================
+____________________ test_run_until_failing_event_callbacks ____________________
+tests/test_environment.py:164: in test_run_until_failing_event_callbacks
+    assert log == [(2, 'spam')]
+E   AssertionError: assert [] == [(2, 'spam')]
+E     Right contains one more item: (2, 'spam')
+E     Use -v to get more diff
+_____________________ test_run_until_failing_event_defused _____________________
+tests/test_environment.py:186: in test_run_until_failing_event_defused
+    assert env.run(until=child_proc) is child_proc.value
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:198: in step
+    callback(event)
+../../base/src/simpy/core.py:87: in callback
+    raise event._value
+tests/test_environment.py:173: in child
+    raise ValueError('spam')
+E   ValueError: spam
+__________________________ test_run_with_failed_event __________________________
+tests/test_environment.py:202: in test_run_with_failed_event
+    with pytest.raises(ValueError, match='spam'):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+=========================== short test summary info ============================
+FAILED tests/test_environment.py::test_run_until_failing_event_callbacks - As...
+FAILED tests/test_environment.py::test_run_until_failing_event_defused - Valu...
+FAILED tests/test_environment.py::test_run_with_failed_event - Failed: DID NO...
+3 failed, 140 passed, 11 deselected in 1.77s

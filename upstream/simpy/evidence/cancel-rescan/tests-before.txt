@@ -1,0 +1,29 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+........................................................................ [ 49%]
+..........F..FF......................................................... [ 99%]
+.                                                                        [100%]
+=================================== FAILURES ===================================
+_______________ test_preemptive_resource_cancel_blocking_request _______________
+tests/test_resources.py:447: in test_preemptive_resource_cancel_blocking_request
+    assert log == [(3, 'preempted'), (3, 'granted')]
+E   AssertionError: assert [(10, 'granted')] == [(3, 'preempt...3, 'granted')]
+E     At index 0 diff: (10, 'granted') != (3, 'preempted')
+E     Right contains one more item: (3, 'granted')
+E     Use -v to get more diff
+______________________ test_container_cancel_blocking_get ______________________
+tests/test_resources.py:524: in test_container_cancel_blocking_get
+    assert log == [(1, 'big', False), (1, 'small 1', True), (1, 'small 2', True)]
+E   AssertionError: assert [(1, 'big', F...ll 2', False)] == [(1, 'big', F...all 2', True)]
+E     At index 1 diff: (9, 'small 1', False) != (1, 'small 1', True)
+E     Use -v to get more diff
+______________________ test_container_cancel_blocking_put ______________________
+tests/test_resources.py:542: in test_container_cancel_blocking_put
+    assert log == [(1, 'big', False), (1, 'small', True)]
+E   AssertionError: assert [(1, 'big', F...mall', False)] == [(1, 'big', F...small', True)]
+E     At index 1 diff: (9, 'small', False) != (1, 'small', True)
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_resources.py::test_preemptive_resource_cancel_blocking_request
+FAILED tests/test_resources.py::test_container_cancel_blocking_get - Assertio...
+FAILED tests/test_resources.py::test_container_cancel_blocking_put - Assertio...
+3 failed, 142 passed, 11 deselected in 1.77s

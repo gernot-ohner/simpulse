@@ -1,0 +1,24 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+........................................................................ [ 51%]
+..........................F..........................................    [100%]
+=================================== FAILURES ===================================
+______________________________ test_cancel_twice _______________________________
+tests/test_resources.py:585: in proc
+    with store.get() as get_req:
+../../base/src/simpy/resources/base.py:117: in __exit__
+    self.cancel()
+../../base/src/simpy/resources/base.py:132: in cancel
+    self.resource.get_queue.remove(self)  # pyright: ignore
+E   ValueError: list.remove(x): x not in list
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:595: in test_cancel_twice
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   ValueError: list.remove(x): x not in list
+=========================== short test summary info ============================
+FAILED tests/test_resources.py::test_cancel_twice - ValueError: list.remove(x...
+1 failed, 140 passed, 11 deselected in 1.72s

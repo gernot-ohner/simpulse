@@ -1,0 +1,11 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+........................................................................ [ 51%]
+..............F......................................................    [100%]
+=================================== FAILURES ===================================
+___________________ test_container_put_larger_than_capacity ____________________
+tests/test_resources.py:494: in test_container_put_larger_than_capacity
+    with pytest.raises(ValueError, match=r'amount.*must be <= capacity'):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+=========================== short test summary info ============================
+FAILED tests/test_resources.py::test_container_put_larger_than_capacity - Fai...
+1 failed, 140 passed, 11 deselected in 1.72s

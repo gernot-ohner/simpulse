@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: simpulse contributors <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 01:18:31 +0000
+Subject: [PATCH] fix: raise if Event.trigger() is called on a triggered event
+
+`Event.succeed()` and `Event.fail()` raise a `RuntimeError` if the event has
+already been triggered. `Event.trigger()` overwrote the value and scheduled
+the event again. When the event was processed for the second time, `step()`
+failed with "TypeError: 'NoneType' object is not iterable", far from the
+wrong call.
+---
+ CHANGES.rst         |  7 +++++++
+ src/simpy/events.py |  5 +++++
+ tests/test_event.py | 24 ++++++++++++++++++++++++
+ 3 files changed, 36 insertions(+)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index ecb1271..1fc9c6c 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -1,6 +1,13 @@
+ Changelog for SimPy
+ ===================
+ 
++4.1.3 - unreleased
++------------------
++
++- [FIX] ``Event.trigger()`` raises a ``RuntimeError`` if the event has already
++  been triggered, like ``Event.succeed()`` and ``Event.fail()``
++
++
+ 4.1.2 - 2026-05-23
+ ------------------
+ 
+diff --git a/src/simpy/events.py b/src/simpy/events.py
+index 4ce1cff..39a885c 100644
+--- a/src/simpy/events.py
++++ b/src/simpy/events.py
+@@ -163,7 +163,12 @@ class Event:
+         This method can be used directly as a callback function to trigger
+         chain reactions.
+ 
++        Raises :exc:`RuntimeError` if this event has already been triggered.
++
+         """
++        if self._value is not PENDING:
++            raise RuntimeError(f'{self} has already been triggered')
++
+         self._ok = event._ok
+         self._value = event._value
+         self.env.schedule(self)
+diff --git a/tests/test_event.py b/tests/test_event.py
+index f7eea5b..8cce3ab 100644
+--- a/tests/test_event.py
++++ b/tests/test_event.py
+@@ -45,6 +45,30 @@ def test_fail(env):
+     env.run()
+ 
+ 
++def test_trigger(env):
++    """An event can be triggered with the state and value of another one."""
++    source, event = env.event(), env.event()
++    source.callbacks.append(event.trigger)
++    source.succeed('ohai')
++    env.run()
++    assert event.ok
++    assert event.value == 'ohai'
++
++
++@pytest.mark.parametrize('method', ['succeed', 'fail', 'trigger'])
++def test_trigger_triggered_event(env, method):
++    """An event can only be triggered once."""
++    source, event = env.event(), env.event()
++    source.succeed('new')
++    event.succeed('old')
++
++    args = {'succeed': 'new', 'fail': ValueError('new'), 'trigger': source}
++    with pytest.raises(RuntimeError, match='has already been triggered'):
++        getattr(event, method)(args[method])
++    env.run()
++    assert event.value == 'old'
++
++
+ def test_names(env):
+     def pem():
+         return

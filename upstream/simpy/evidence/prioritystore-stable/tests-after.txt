@@ -1,0 +1,23 @@
+Whole suite, tests and source of the patch
+attempt 1
+........................................................................ [ 50%]
+....................................F...F.............................   [100%]
+=================================== FAILURES ===================================
+<work>/prioritystore-stable/src/simpy/rt.py:80: RuntimeError: Simulation too slow for real time (0.061s).
+<work>/prioritystore-stable/tests/test_rt.py:83: assert False
+=========================== short test summary info ============================
+FAILED tests/test_rt.py::test_rt[0.05] - RuntimeError: Simulation too slow fo...
+FAILED tests/test_rt.py::test_rt_slow_sim_no_error - assert False
+2 failed, 140 passed, 10 deselected in 1.93s
+attempt 2
+........................................................................ [ 50%]
+........................................F.............................   [100%]
+=================================== FAILURES ===================================
+<work>/prioritystore-stable/tests/test_rt.py:83: assert False
+=========================== short test summary info ============================
+FAILED tests/test_rt.py::test_rt_slow_sim_no_error - assert False
+1 failed, 141 passed, 10 deselected in 1.91s
+attempt 3
+........................................................................ [ 50%]
+......................................................................   [100%]
+142 passed, 10 deselected in 1.93s

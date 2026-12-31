@@ -1,0 +1,180 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+............................FFF.....F................................... [ 45%]
+.................FFFFF..FF....F............F..F......................... [ 90%]
+...............                                                          [100%]
+=================================== FAILURES ===================================
+____________________ test_run_until_failing_event_callbacks ____________________
+tests/test_environment.py:164: in test_run_until_failing_event_callbacks
+    assert log == [(2, 'spam')]
+E   AssertionError: assert [] == [(2, 'spam')]
+E     Right contains one more item: (2, 'spam')
+E     Use -v to get more diff
+_____________________ test_run_until_failing_event_defused _____________________
+tests/test_environment.py:186: in test_run_until_failing_event_defused
+    assert env.run(until=child_proc) is child_proc.value
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:198: in step
+    callback(event)
+../../base/src/simpy/core.py:87: in callback
+    raise event._value
+tests/test_environment.py:173: in child
+    raise ValueError('spam')
+E   ValueError: spam
+__________________________ test_run_with_failed_event __________________________
+tests/test_environment.py:202: in test_run_with_failed_event
+    with pytest.raises(ValueError, match='spam'):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+____________________ test_trigger_triggered_event[trigger] _____________________
+tests/test_event.py:66: in test_trigger_triggered_event
+    with pytest.raises(RuntimeError, match='has already been triggered'):
+E   Failed: DID NOT RAISE <class 'RuntimeError'>
+_______________ test_preemptive_resource_cancel_blocking_request _______________
+tests/test_resources.py:447: in test_preemptive_resource_cancel_blocking_request
+    assert log == [(3, 'preempted'), (3, 'granted')]
+E   AssertionError: assert [(10, 'granted')] == [(3, 'preempt...3, 'granted')]
+E     At index 0 diff: (10, 'granted') != (3, 'preempted')
+E     Right contains one more item: (3, 'granted')
+E     Use -v to get more diff
+_______________________ test_preempt_terminated_process ________________________
+tests/test_resources.py:457: in preemptor
+    with res.request(priority=0) as req:
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:292: in __init__
+    raise RuntimeError(f'{process} has terminated and cannot be interrupted.')
+E   RuntimeError: <Process(careless) object at 0x...> has terminated and cannot be interrupted.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:466: in test_preempt_terminated_process
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: <Process(careless) object at 0x...> has terminated and cannot be interrupted.
+_____________________ test_preempt_request_without_process _____________________
+tests/test_resources.py:475: in test_preempt_request_without_process
+    req = res.request(priority=0)
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+E   AttributeError: 'NoneType' object has no attribute 'interrupt'
+_________________________ test_preempt_active_process __________________________
+tests/test_resources.py:493: in victim
+    third = res.request(priority=9)
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:295: in __init__
+    raise RuntimeError('A process is not allowed to interrupt itself.')
+E   RuntimeError: A process is not allowed to interrupt itself.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:515: in test_preempt_active_process
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: A process is not allowed to interrupt itself.
+___________________________ test_preempt_own_request ___________________________
+tests/test_resources.py:527: in proc
+    with res.request(priority=0) as high:
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:295: in __init__
+    raise RuntimeError('A process is not allowed to interrupt itself.')
+E   RuntimeError: A process is not allowed to interrupt itself.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:537: in test_preempt_own_request
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: A process is not allowed to interrupt itself.
+______________________ test_container_cancel_blocking_get ______________________
+tests/test_resources.py:617: in test_container_cancel_blocking_get
+    assert log == [(1, 'big', False), (1, 'small 1', True), (1, 'small 2', True)]
+E   AssertionError: assert [(1, 'big', F...ll 2', False)] == [(1, 'big', F...all 2', True)]
+E     At index 1 diff: (9, 'small 1', False) != (1, 'small 1', True)
+E     Use -v to get more diff
+______________________ test_container_cancel_blocking_put ______________________
+tests/test_resources.py:635: in test_container_cancel_blocking_put
+    assert log == [(1, 'big', False), (1, 'small', True)]
+E   AssertionError: assert [(1, 'big', F...mall', False)] == [(1, 'big', F...small', True)]
+E     At index 1 diff: (9, 'small', False) != (1, 'small', True)
+E     Use -v to get more diff
+___________________ test_container_put_larger_than_capacity ____________________
+tests/test_resources.py:686: in test_container_put_larger_than_capacity
+    with pytest.raises(ValueError, match=r'amount.*must be <= capacity'):
+E   Failed: DID NOT RAISE <class 'ValueError'>
+______________________________ test_cancel_twice _______________________________
+tests/test_resources.py:788: in proc
+    with store.get() as get_req:
+../../base/src/simpy/resources/base.py:117: in __exit__
+    self.cancel()
+../../base/src/simpy/resources/base.py:132: in cancel
+    self.resource.get_queue.remove(self)  # pyright: ignore
+E   ValueError: list.remove(x): x not in list
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:798: in test_cancel_twice
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   ValueError: list.remove(x): x not in list
+_________________ test_priority_store_stable_order_many_items __________________
+tests/test_resources.py:854: in test_priority_store_stable_order_many_items
+    assert items == [*range(0, 20, 2), *range(1, 20, 2)]
+E   assert [0, 2, 6, 14, 12, 4, ...] == [0, 2, 4, 6, 8, 10, ...]
+E     At index 2 diff: 6 != 4
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_environment.py::test_run_until_failing_event_callbacks - As...
+FAILED tests/test_environment.py::test_run_until_failing_event_defused - Valu...
+FAILED tests/test_environment.py::test_run_with_failed_event - Failed: DID NO...
+FAILED tests/test_event.py::test_trigger_triggered_event[trigger] - Failed: D...
+FAILED tests/test_resources.py::test_preemptive_resource_cancel_blocking_request
+FAILED tests/test_resources.py::test_preempt_terminated_process - RuntimeErro...
+FAILED tests/test_resources.py::test_preempt_request_without_process - Attrib...
+FAILED tests/test_resources.py::test_preempt_active_process - RuntimeError: A...
+FAILED tests/test_resources.py::test_preempt_own_request - RuntimeError: A pr...
+FAILED tests/test_resources.py::test_container_cancel_blocking_get - Assertio...
+FAILED tests/test_resources.py::test_container_cancel_blocking_put - Assertio...
+FAILED tests/test_resources.py::test_container_put_larger_than_capacity - Fai...
+FAILED tests/test_resources.py::test_cancel_twice - ValueError: list.remove(x...
+FAILED tests/test_resources.py::test_priority_store_stable_order_many_items
+14 failed, 145 passed, 11 deselected in 1.87s

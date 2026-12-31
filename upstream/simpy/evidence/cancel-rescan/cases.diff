@@ -1,0 +1,31 @@
+--- 4.1.2/08_container_cancel_does_not_retry
++++ patched/08_container_cancel_does_not_retry
+@@ -7,18 +7,18 @@
+ 0.0 env process prio=0 eid=2 Initialize[later]
+ 0.0 env schedule at=4.0 prio=1 eid=4 Timeout[later]
+ 1.0 env process prio=1 eid=3 Timeout[big]
+-1.0 big cancelled level=3 waiting=1
+-1.0 env schedule at=1.0 prio=1 eid=5 Process[big]
+-1.0 env process prio=1 eid=5 Process[big]
++1.0 env schedule at=1.0 prio=1 eid=5 ContainerGet[small]
++1.0 big cancelled level=2 waiting=0
++1.0 env schedule at=1.0 prio=1 eid=6 Process[big]
++1.0 env process prio=1 eid=5 ContainerGet[small]
++1.0 small got
++1.0 env schedule at=1.0 prio=1 eid=7 Process[small]
++1.0 env process prio=1 eid=6 Process[big]
++1.0 env process prio=1 eid=7 Process[small]
+ 4.0 env process prio=1 eid=4 Timeout[later]
+-4.0 env schedule at=4.0 prio=1 eid=6 ContainerGet[small]
+-4.0 env schedule at=4.0 prio=1 eid=7 ContainerGet[later]
+-4.0 env process prio=1 eid=6 ContainerGet[small]
+-4.0 small got
+-4.0 env schedule at=4.0 prio=1 eid=8 Process[small]
+-4.0 env process prio=1 eid=7 ContainerGet[later]
++4.0 env schedule at=4.0 prio=1 eid=8 ContainerGet[later]
++4.0 env process prio=1 eid=8 ContainerGet[later]
+ 4.0 later got
+ 4.0 env schedule at=4.0 prio=1 eid=9 Process[later]
+-4.0 env process prio=1 eid=8 Process[small]
+ 4.0 env process prio=1 eid=9 Process[later]
+ 4.0 main run-returned None

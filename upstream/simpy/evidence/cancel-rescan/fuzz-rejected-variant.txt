@@ -1,0 +1,36 @@
+Rejected variant: the patch with _head_blocks = True for every resource
+resource            mark                                                models          differ  stalled before   stalled after
+Container           cancel-twice                                           132               0               0               0
+Container           cancel-twice+head-cancel                               448             123              44               0
+Container           cancel-twice+head-cancel+large-put                     209              66              33               0
+Container           cancel-twice+large-put                                  42               0               0               0
+Container           head-cancel                                           2899            1295             790               0
+Container           head-cancel+large-put                                 1073             753             561               0
+Container           unmarked                                               197               0               0               0
+FilterStore         cancel-twice                                           148               0               0               0
+FilterStore         cancel-twice+head-cancel                               531              24               0               0
+FilterStore         head-cancel                                           4142             418               0               0
+FilterStore         unmarked                                               179               0               0               0
+PreemptiveResource  cancel-twice                                           238               0               0               0
+PreemptiveResource  cancel-twice+head-cancel                               448              46               6               4
+PreemptiveResource  cancel-twice+head-cancel+refused                         3               1               0               0
+PreemptiveResource  head-cancel                                           2881             603              30              18
+PreemptiveResource  head-cancel+refused                                    347              87               9               5
+PreemptiveResource  refused                                                140               0               8               8
+PreemptiveResource  unmarked                                               943               0               6               6
+PriorityResource    cancel-twice                                           253               0               0               0
+PriorityResource    cancel-twice+head-cancel                               535              25               0               0
+PriorityResource    head-cancel                                           3523             687               0               0
+PriorityResource    unmarked                                               689               0               0               0
+PriorityStore       cancel-twice                                           123               0               0               0
+PriorityStore       cancel-twice+head-cancel                               341              26               0               0
+PriorityStore       head-cancel                                           3927             434               0               0
+PriorityStore       unmarked                                               609               0               0               0
+Resource            cancel-twice                                           251               0               0               0
+Resource            cancel-twice+head-cancel                               556              60               0               0
+Resource            head-cancel                                           3488            1101               0               0
+Resource            unmarked                                               705               0               0               0
+Store               cancel-twice                                           102               0               0               0
+Store               cancel-twice+head-cancel                               341              29               0               0
+Store               head-cancel                                           3904             418               0               0
+Store               unmarked                                               653               0               0               0

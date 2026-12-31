@@ -1,0 +1,196 @@
+--- 4.1.2/01_leave_cancel_twice
++++ patched/01_leave_cancel_twice
+@@ -2,7 +2,6 @@
+ 0.0 env process prio=0 eid=0 Initialize[a]
+ 0.0 env schedule at=0.0 prio=1 eid=1 Request[a]
+ 0.0 env process prio=1 eid=1 Request[a]
+-0.0 a second-cancel-raises ValueError
+ 0.0 env schedule at=0.0 prio=1 eid=2 Process[a]
+ 0.0 env process prio=1 eid=2 Process[a]
+ 0.0 main run-returned None
+--- 4.1.2/03_event_trigger_overwrites
++++ patched/03_event_trigger_overwrites
+@@ -1,11 +1,11 @@
+-0.0 env schedule at=0.0 prio=0 eid=0 Initialize[waiter]
+-0.0 env schedule at=0.0 prio=1 eid=1 Event[source]
+-0.0 env schedule at=0.0 prio=1 eid=2 Event[ev]
+-0.0 env schedule at=0.0 prio=1 eid=3 Event[ev]
+-0.0 env process prio=0 eid=0 Initialize[waiter]
+-0.0 env process prio=1 eid=1 Event[source]
+-0.0 env process prio=1 eid=2 Event[ev]
+-0.0 waiter got new
+-0.0 env schedule at=0.0 prio=1 eid=4 Process[waiter]
+-0.0 env process prio=1 eid=3 Event[ev]
+-0.0 main run-raised TypeError('NoneType' object is not iterable)
++Traceback (most recent call last):
++  File "<string>", line 1, in <module>
++  File "<frozen runpy>", line 291, in run_path
++  File "<frozen runpy>", line 98, in _run_module_code
++  File "<frozen runpy>", line 88, in _run_code
++  File "differential/simpy_cases/03_event_trigger_overwrites.py", line 26, in <module>
++    ev.trigger(source)
++  File "<work>/all-fixes/src/simpy/events.py", line 170, in trigger
++    raise RuntimeError(f'{self} has already been triggered')
++RuntimeError: <Event() object at 0x1030d6a50> has already been triggered
++exit status 1
+--- 4.1.2/07_preempt_refused_interrupt
++++ patched/07_preempt_refused_interrupt
+@@ -10,14 +10,14 @@
+ 0.0 env schedule at=1.0 prio=1 eid=5 Timeout[greedy]
+ 0.0 env process prio=1 eid=4 Process[careless]
+ 1.0 env process prio=1 eid=5 Timeout[greedy]
+-1.0 greedy own RuntimeError(A process is not allowed to interrupt itself.) count=0 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=6 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=0 eid=6 Interruption[greedy]
++1.0 env schedule at=1.0 prio=1 eid=7 PriorityRequest[greedy]
+ 1.0 greedy own third-triggered=False count=1 queue=1
+-1.0 greedy left RuntimeError(<Process(careless)> has terminated and cannot be interrupted.) count=0 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=7 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=1 eid=8 PriorityRequest[greedy]
+ 1.0 greedy left third-triggered=False count=1 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=8 Process[greedy]
+-1.0 env process prio=1 eid=6 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=1 eid=9 Process[greedy]
++1.0 env process prio=0 eid=6 Interruption[greedy]
+ 1.0 env process prio=1 eid=7 PriorityRequest[greedy]
+-1.0 env process prio=1 eid=8 Process[greedy]
++1.0 env process prio=1 eid=8 PriorityRequest[greedy]
++1.0 env process prio=1 eid=9 Process[greedy]
+ 1.0 main run-returned None
+--- 4.1.2/07_preempt_refused_when_victim_runs
++++ patched/07_preempt_refused_when_victim_runs
+@@ -24,24 +24,25 @@
+ 3.0 polite granted
+ 3.0 env schedule at=23.0 prio=1 eid=12 Timeout[polite]
+ 4.0 env process prio=1 eid=10 Timeout[low]
+-4.0 low own-request-raises RuntimeError(A process is not allowed to interrupt itself.) count=1 queue=2
+-4.0 env schedule at=4.0 prio=1 eid=13 Process[low]
+-4.0 env process prio=1 eid=13 Process[low]
++4.0 env schedule at=4.0 prio=0 eid=13 Interruption[low]
++4.0 env schedule at=4.0 prio=1 eid=14 PriorityRequest[pushy]
++4.0 env schedule at=4.0 prio=1 eid=15 Process[low]
++4.0 env process prio=0 eid=13 Interruption[low]
++4.0 env process prio=1 eid=14 PriorityRequest[pushy]
++4.0 pushy granted
++4.0 env schedule at=24.0 prio=1 eid=16 Timeout[pushy]
++4.0 env process prio=1 eid=15 Process[low]
+ 23.0 env process prio=1 eid=12 Timeout[polite]
+-23.0 env schedule at=23.0 prio=1 eid=14 Release[polite]
+-23.0 env schedule at=23.0 prio=1 eid=15 Process[polite]
+-23.0 env process prio=1 eid=14 Release[polite]
+-23.0 env schedule at=23.0 prio=1 eid=16 PriorityRequest[pushy]
+-23.0 env process prio=1 eid=15 Process[polite]
+-23.0 env process prio=1 eid=16 PriorityRequest[pushy]
+-23.0 pushy granted
+-23.0 env schedule at=43.0 prio=1 eid=17 Timeout[pushy]
+-43.0 env process prio=1 eid=17 Timeout[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=18 Release[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=19 Process[pushy]
+-43.0 env process prio=1 eid=18 Release[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=20 PriorityRequest[low]
+-43.0 env process prio=1 eid=19 Process[pushy]
+-43.0 env process prio=1 eid=20 PriorityRequest[low]
+-43.0 main run-returned None
+-43.0 main at-the-end count=1 queue=0
++23.0 env schedule at=23.0 prio=1 eid=17 Release[polite]
++23.0 env schedule at=23.0 prio=1 eid=18 Process[polite]
++23.0 env process prio=1 eid=17 Release[polite]
++23.0 env schedule at=23.0 prio=1 eid=19 PriorityRequest[low]
++23.0 env process prio=1 eid=18 Process[polite]
++23.0 env process prio=1 eid=19 PriorityRequest[low]
++24.0 env process prio=1 eid=16 Timeout[pushy]
++24.0 env schedule at=24.0 prio=1 eid=20 Release[pushy]
++24.0 env schedule at=24.0 prio=1 eid=21 Process[pushy]
++24.0 env process prio=1 eid=20 Release[pushy]
++24.0 env process prio=1 eid=21 Process[pushy]
++24.0 main run-returned None
++24.0 main at-the-end count=1 queue=0
+--- 4.1.2/08_container_cancel_does_not_retry
++++ patched/08_container_cancel_does_not_retry
+@@ -7,18 +7,18 @@
+ 0.0 env process prio=0 eid=2 Initialize[later]
+ 0.0 env schedule at=4.0 prio=1 eid=4 Timeout[later]
+ 1.0 env process prio=1 eid=3 Timeout[big]
+-1.0 big cancelled level=3 waiting=1
+-1.0 env schedule at=1.0 prio=1 eid=5 Process[big]
+-1.0 env process prio=1 eid=5 Process[big]
++1.0 env schedule at=1.0 prio=1 eid=5 ContainerGet[small]
++1.0 big cancelled level=2 waiting=0
++1.0 env schedule at=1.0 prio=1 eid=6 Process[big]
++1.0 env process prio=1 eid=5 ContainerGet[small]
++1.0 small got
++1.0 env schedule at=1.0 prio=1 eid=7 Process[small]
++1.0 env process prio=1 eid=6 Process[big]
++1.0 env process prio=1 eid=7 Process[small]
+ 4.0 env process prio=1 eid=4 Timeout[later]
+-4.0 env schedule at=4.0 prio=1 eid=6 ContainerGet[small]
+-4.0 env schedule at=4.0 prio=1 eid=7 ContainerGet[later]
+-4.0 env process prio=1 eid=6 ContainerGet[small]
+-4.0 small got
+-4.0 env schedule at=4.0 prio=1 eid=8 Process[small]
+-4.0 env process prio=1 eid=7 ContainerGet[later]
++4.0 env schedule at=4.0 prio=1 eid=8 ContainerGet[later]
++4.0 env process prio=1 eid=8 ContainerGet[later]
+ 4.0 later got
+ 4.0 env schedule at=4.0 prio=1 eid=9 Process[later]
+-4.0 env process prio=1 eid=8 Process[small]
+ 4.0 env process prio=1 eid=9 Process[later]
+ 4.0 main run-returned None
+--- 4.1.2/08_container_put_larger_than_capacity
++++ patched/08_container_put_larger_than_capacity
+@@ -1,6 +1,9 @@
+ 0.0 env schedule at=0.0 prio=0 eid=0 Initialize[impossible]
+ 0.0 env schedule at=0.0 prio=0 eid=1 Initialize[small]
+ 0.0 env process prio=0 eid=0 Initialize[impossible]
++0.0 env schedule at=0.0 prio=1 eid=2 Process[impossible]
+ 0.0 env process prio=0 eid=1 Initialize[small]
+-0.0 main run-returned None
+-0.0 main at-the-end level=0 waiting-puts=2
++0.0 env schedule at=0.0 prio=1 eid=3 ContainerPut[small]
++0.0 env process prio=1 eid=2 Process[impossible]
++0.0 main run-raised ValueError(amount(=6) must be <= capacity(=5).)
++0.0 main at-the-end level=1 waiting-puts=0
+--- 4.1.2/09_prioritystore_ties_not_stable
++++ patched/09_prioritystore_ties_not_stable
+@@ -17,19 +17,19 @@
+ 0.0 main has-put e heap=abcde
+ 0.0 env schedule at=0.0 prio=1 eid=6 StoreGet[main]
+ 0.0 env process prio=1 eid=6 StoreGet[main]
+-0.0 main got a heap=cbed
++0.0 main got a heap=bcde
+ 0.0 env schedule at=0.0 prio=1 eid=7 StoreGet[main]
+ 0.0 env process prio=1 eid=7 StoreGet[main]
+-0.0 main got c heap=ebd
++0.0 main got b heap=cde
+ 0.0 env schedule at=0.0 prio=1 eid=8 StoreGet[main]
+ 0.0 env process prio=1 eid=8 StoreGet[main]
+-0.0 main got e heap=bd
++0.0 main got c heap=de
+ 0.0 env schedule at=0.0 prio=1 eid=9 StoreGet[main]
+ 0.0 env process prio=1 eid=9 StoreGet[main]
+-0.0 main got b heap=d
++0.0 main got d heap=e
+ 0.0 env schedule at=0.0 prio=1 eid=10 StoreGet[main]
+ 0.0 env process prio=1 eid=10 StoreGet[main]
+-0.0 main got d heap=
++0.0 main got e heap=
+ 0.0 env schedule at=0.0 prio=1 eid=11 Process[main]
+ 0.0 env process prio=1 eid=11 Process[main]
+ 0.0 main run-returned None
+--- 4.1.2/10_env_until_failed_event
++++ patched/10_env_until_failed_event
+@@ -20,8 +20,12 @@
+ 3.0 env process prio=1 eid=8 Event[ev]
+ 3.0 early caught ValueError(e)
+ 3.0 env schedule at=3.0 prio=1 eid=10 Process[early]
+-3.0 main run-raised same-object=True
++3.0 env schedule at=3.0 prio=-1 eid=11 Event[ev]
++3.0 env process prio=-1 eid=11 Event[ev]
++3.0 late caught ValueError(e)
++3.0 env schedule at=3.0 prio=1 eid=12 Process[late]
+ 3.0 env process prio=1 eid=9 Process[trigger]
+ 3.0 env process prio=1 eid=10 Process[early]
++3.0 env process prio=1 eid=12 Process[late]
+ 3.0 main run-returned None
+-3.0 main at-the-end late-alive=True
++3.0 main at-the-end late-alive=False

@@ -1,0 +1,17 @@
+--- 4.1.2/10_env_until_failed_event
++++ patched/10_env_until_failed_event
+@@ -20,8 +20,12 @@
+ 3.0 env process prio=1 eid=8 Event[ev]
+ 3.0 early caught ValueError(e)
+ 3.0 env schedule at=3.0 prio=1 eid=10 Process[early]
+-3.0 main run-raised same-object=True
++3.0 env schedule at=3.0 prio=-1 eid=11 Event[ev]
++3.0 env process prio=-1 eid=11 Event[ev]
++3.0 late caught ValueError(e)
++3.0 env schedule at=3.0 prio=1 eid=12 Process[late]
+ 3.0 env process prio=1 eid=9 Process[trigger]
+ 3.0 env process prio=1 eid=10 Process[early]
++3.0 env process prio=1 eid=12 Process[late]
+ 3.0 main run-returned None
+-3.0 main at-the-end late-alive=True
++3.0 main at-the-end late-alive=False

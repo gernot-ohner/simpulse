@@ -1,0 +1,72 @@
+--- 4.1.2/07_preempt_refused_interrupt
++++ patched/07_preempt_refused_interrupt
+@@ -10,14 +10,14 @@
+ 0.0 env schedule at=1.0 prio=1 eid=5 Timeout[greedy]
+ 0.0 env process prio=1 eid=4 Process[careless]
+ 1.0 env process prio=1 eid=5 Timeout[greedy]
+-1.0 greedy own RuntimeError(A process is not allowed to interrupt itself.) count=0 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=6 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=0 eid=6 Interruption[greedy]
++1.0 env schedule at=1.0 prio=1 eid=7 PriorityRequest[greedy]
+ 1.0 greedy own third-triggered=False count=1 queue=1
+-1.0 greedy left RuntimeError(<Process(careless)> has terminated and cannot be interrupted.) count=0 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=7 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=1 eid=8 PriorityRequest[greedy]
+ 1.0 greedy left third-triggered=False count=1 queue=1
+-1.0 env schedule at=1.0 prio=1 eid=8 Process[greedy]
+-1.0 env process prio=1 eid=6 PriorityRequest[greedy]
++1.0 env schedule at=1.0 prio=1 eid=9 Process[greedy]
++1.0 env process prio=0 eid=6 Interruption[greedy]
+ 1.0 env process prio=1 eid=7 PriorityRequest[greedy]
+-1.0 env process prio=1 eid=8 Process[greedy]
++1.0 env process prio=1 eid=8 PriorityRequest[greedy]
++1.0 env process prio=1 eid=9 Process[greedy]
+ 1.0 main run-returned None
+--- 4.1.2/07_preempt_refused_when_victim_runs
++++ patched/07_preempt_refused_when_victim_runs
+@@ -24,24 +24,25 @@
+ 3.0 polite granted
+ 3.0 env schedule at=23.0 prio=1 eid=12 Timeout[polite]
+ 4.0 env process prio=1 eid=10 Timeout[low]
+-4.0 low own-request-raises RuntimeError(A process is not allowed to interrupt itself.) count=1 queue=2
+-4.0 env schedule at=4.0 prio=1 eid=13 Process[low]
+-4.0 env process prio=1 eid=13 Process[low]
++4.0 env schedule at=4.0 prio=0 eid=13 Interruption[low]
++4.0 env schedule at=4.0 prio=1 eid=14 PriorityRequest[pushy]
++4.0 env schedule at=4.0 prio=1 eid=15 Process[low]
++4.0 env process prio=0 eid=13 Interruption[low]
++4.0 env process prio=1 eid=14 PriorityRequest[pushy]
++4.0 pushy granted
++4.0 env schedule at=24.0 prio=1 eid=16 Timeout[pushy]
++4.0 env process prio=1 eid=15 Process[low]
+ 23.0 env process prio=1 eid=12 Timeout[polite]
+-23.0 env schedule at=23.0 prio=1 eid=14 Release[polite]
+-23.0 env schedule at=23.0 prio=1 eid=15 Process[polite]
+-23.0 env process prio=1 eid=14 Release[polite]
+-23.0 env schedule at=23.0 prio=1 eid=16 PriorityRequest[pushy]
+-23.0 env process prio=1 eid=15 Process[polite]
+-23.0 env process prio=1 eid=16 PriorityRequest[pushy]
+-23.0 pushy granted
+-23.0 env schedule at=43.0 prio=1 eid=17 Timeout[pushy]
+-43.0 env process prio=1 eid=17 Timeout[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=18 Release[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=19 Process[pushy]
+-43.0 env process prio=1 eid=18 Release[pushy]
+-43.0 env schedule at=43.0 prio=1 eid=20 PriorityRequest[low]
+-43.0 env process prio=1 eid=19 Process[pushy]
+-43.0 env process prio=1 eid=20 PriorityRequest[low]
+-43.0 main run-returned None
+-43.0 main at-the-end count=1 queue=0
++23.0 env schedule at=23.0 prio=1 eid=17 Release[polite]
++23.0 env schedule at=23.0 prio=1 eid=18 Process[polite]
++23.0 env process prio=1 eid=17 Release[polite]
++23.0 env schedule at=23.0 prio=1 eid=19 PriorityRequest[low]
++23.0 env process prio=1 eid=18 Process[polite]
++23.0 env process prio=1 eid=19 PriorityRequest[low]
++24.0 env process prio=1 eid=16 Timeout[pushy]
++24.0 env schedule at=24.0 prio=1 eid=20 Release[pushy]
++24.0 env schedule at=24.0 prio=1 eid=21 Process[pushy]
++24.0 env process prio=1 eid=20 Release[pushy]
++24.0 env process prio=1 eid=21 Process[pushy]
++24.0 main run-returned None
++24.0 main at-the-end count=1 queue=0

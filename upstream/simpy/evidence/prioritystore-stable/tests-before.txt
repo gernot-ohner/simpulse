@@ -1,0 +1,13 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+........................................................................ [ 51%]
+............................F........................................    [100%]
+=================================== FAILURES ===================================
+_________________ test_priority_store_stable_order_many_items __________________
+tests/test_resources.py:628: in test_priority_store_stable_order_many_items
+    assert items == [*range(0, 20, 2), *range(1, 20, 2)]
+E   assert [0, 2, 6, 14, 12, 4, ...] == [0, 2, 4, 6, 8, 10, ...]
+E     At index 2 diff: 6 != 4
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_resources.py::test_priority_store_stable_order_many_items
+1 failed, 140 passed, 11 deselected in 1.71s

@@ -1,0 +1,97 @@
+Tests of the patch, run on the source of SimPy 4.1.2
+........................................................................ [ 50%]
+..........FFFF.......................................................... [100%]
+=================================== FAILURES ===================================
+_______________________ test_preempt_terminated_process ________________________
+tests/test_resources.py:427: in preemptor
+    with res.request(priority=0) as req:
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:292: in __init__
+    raise RuntimeError(f'{process} has terminated and cannot be interrupted.')
+E   RuntimeError: <Process(careless) object at 0x...> has terminated and cannot be interrupted.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:436: in test_preempt_terminated_process
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: <Process(careless) object at 0x...> has terminated and cannot be interrupted.
+_____________________ test_preempt_request_without_process _____________________
+tests/test_resources.py:445: in test_preempt_request_without_process
+    req = res.request(priority=0)
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+E   AttributeError: 'NoneType' object has no attribute 'interrupt'
+_________________________ test_preempt_active_process __________________________
+tests/test_resources.py:463: in victim
+    third = res.request(priority=9)
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:295: in __init__
+    raise RuntimeError('A process is not allowed to interrupt itself.')
+E   RuntimeError: A process is not allowed to interrupt itself.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:485: in test_preempt_active_process
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: A process is not allowed to interrupt itself.
+___________________________ test_preempt_own_request ___________________________
+tests/test_resources.py:497: in proc
+    with res.request(priority=0) as high:
+../../base/src/simpy/resources/resource.py:141: in __init__
+    super().__init__(resource)
+../../base/src/simpy/resources/base.py:55: in __init__
+    resource._trigger_put(None)
+../../base/src/simpy/resources/base.py:233: in _trigger_put
+    proceed = self._do_put(put_event)
+../../base/src/simpy/resources/resource.py:283: in _do_put
+    preempt.proc.interrupt(  # type: ignore
+../../base/src/simpy/events.py:386: in interrupt
+    Interruption(self, cause)
+../../base/src/simpy/events.py:295: in __init__
+    raise RuntimeError('A process is not allowed to interrupt itself.')
+E   RuntimeError: A process is not allowed to interrupt itself.
+
+The above exception was the direct cause of the following exception:
+tests/test_resources.py:507: in test_preempt_own_request
+    env.run()
+../../base/src/simpy/core.py:254: in run
+    self.step()
+../../base/src/simpy/core.py:212: in step
+    raise exc
+E   RuntimeError: A process is not allowed to interrupt itself.
+=========================== short test summary info ============================
+FAILED tests/test_resources.py::test_preempt_terminated_process - RuntimeErro...
+FAILED tests/test_resources.py::test_preempt_request_without_process - Attrib...
+FAILED tests/test_resources.py::test_preempt_active_process - RuntimeError: A...
+FAILED tests/test_resources.py::test_preempt_own_request - RuntimeError: A pr...
+4 failed, 140 passed, 11 deselected in 1.82s

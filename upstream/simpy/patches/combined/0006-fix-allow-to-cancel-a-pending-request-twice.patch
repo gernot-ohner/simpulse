@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: simpulse contributors <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 01:18:31 +0000
+Subject: [PATCH 6/7] fix: allow to cancel a pending request twice
+
+The second `cancel()` of a request that was not triggered raised
+"ValueError: list.remove(x): x not in list". Because leaving the with-block
+of a request cancels it, this includes a single explicit `cancel()` within
+the block. Cancelling a request that was triggered is a no-op already.
+---
+ CHANGES.rst                 |  2 ++
+ src/simpy/resources/base.py | 22 ++++++++++++++++++----
+ tests/test_resources.py     | 23 +++++++++++++++++++++++
+ 3 files changed, 43 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index c4a3fa4..17756e0 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -16,6 +16,8 @@ Changelog for SimPy
+   been triggered, like ``Event.succeed()`` and ``Event.fail()``
+ - [CHANGE] ``Container.put()`` raises a ``ValueError`` if the amount is larger
+   than the capacity of the container
++- [FIX] Cancelling a pending request of a resource twice no longer raises a
++  ``ValueError``
+ 
+ 
+ 4.1.2 - 2026-05-23
+diff --git a/src/simpy/resources/base.py b/src/simpy/resources/base.py
+index 49938f0..8c4da44 100644
+--- a/src/simpy/resources/base.py
++++ b/src/simpy/resources/base.py
+@@ -68,7 +68,8 @@ class Put(Event, ContextManager['Put'], Generic[ResourceType]):
+         elif not self.triggered:
+             # Generator cleanups may happen at any time (e.g., during a garbage
+             # collection) and must not serve other requests.
+-            self.resource.put_queue.remove(self)  # pyright: ignore
++            if self in self.resource.put_queue:
++                self.resource.put_queue.remove(self)  # pyright: ignore
+         return None
+ 
+     def cancel(self) -> None:
+@@ -84,11 +85,17 @@ class Put(Event, ContextManager['Put'], Generic[ResourceType]):
+         If the request blocked the requests behind it in the queue, these are
+         checked again.
+ 
++        Cancelling a request that was triggered or cancelled before has no
++        effect.
++
+         """
+         if not self.triggered:
+             queue = self.resource.put_queue
+             is_head = len(queue) > 0 and queue[0] is self
+-            queue.remove(self)  # pyright: ignore
++            try:
++                queue.remove(self)  # pyright: ignore
++            except ValueError:
++                return
+             if is_head and self.resource._head_blocks:
+                 self.resource._trigger_put(None)
+ 
+@@ -131,7 +138,8 @@ class Get(Event, ContextManager['Get'], Generic[ResourceType]):
+         elif not self.triggered:
+             # Generator cleanups may happen at any time (e.g., during a garbage
+             # collection) and must not serve other requests.
+-            self.resource.get_queue.remove(self)  # pyright: ignore
++            if self in self.resource.get_queue:
++                self.resource.get_queue.remove(self)  # pyright: ignore
+         return None
+ 
+     def cancel(self) -> None:
+@@ -147,11 +155,17 @@ class Get(Event, ContextManager['Get'], Generic[ResourceType]):
+         If the request blocked the requests behind it in the queue, these are
+         checked again.
+ 
++        Cancelling a request that was triggered or cancelled before has no
++        effect.
++
+         """
+         if not self.triggered:
+             queue = self.resource.get_queue
+             is_head = len(queue) > 0 and queue[0] is self
+-            queue.remove(self)  # pyright: ignore
++            try:
++                queue.remove(self)  # pyright: ignore
++            except ValueError:
++                return
+             if is_head and self.resource._head_blocks:
+                 self.resource._trigger_get(None)
+ 
+diff --git a/tests/test_resources.py b/tests/test_resources.py
+index 17e346c..a5b5cce 100644
+--- a/tests/test_resources.py
++++ b/tests/test_resources.py
+@@ -779,6 +779,29 @@ def test_store_cancel(env):
+     env.run()
+ 
+ 
++def test_cancel_twice(env):
++    """Cancelling a request again has no effect, e.g. if a request is cancelled
++    within its with-block."""
++    store = simpy.Store(env, capacity=1)
++
++    def proc():
++        with store.get() as get_req:
++            yield env.timeout(1)
++            get_req.cancel()
++
++        yield store.put('spam')
++        with store.put('eggs') as put_req:
++            yield env.timeout(1)
++            put_req.cancel()
++
++    env.process(proc())
++    env.run()
++    assert env.now == 2
++    assert store.items == ['spam']
++    assert store.get_queue == []
++    assert store.put_queue == []
++
++
+ def test_priority_store_item_priority(env):
+     pstore = simpy.PriorityStore(env, 3)
+     log = []

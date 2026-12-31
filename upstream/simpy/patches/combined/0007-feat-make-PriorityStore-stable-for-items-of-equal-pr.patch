@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: simpulse contributors <noreply@example.invalid>
+Date: Thu, 31 Dec 2026 01:18:31 +0000
+Subject: [PATCH 7/7] feat: make PriorityStore stable for items of equal
+ priority
+
+A heap does not keep the insertion order of equal items. From four items on,
+they left the store in another order than they were put into it.
+
+The store now keeps a sorted list. `insort()` inserts an item behind those
+that are equal to it, and uses `__lt__()` only, as `heappush()` does.
+`PriorityStore.items` still contains the plain items. For stores with up to
+about 1,000 items this is as fast as the heap; with more items inserting and
+removing becomes slower, because the list has to be moved in memory.
+---
+ CHANGES.rst                  |  2 ++
+ src/simpy/resources/store.py | 12 ++++--------
+ tests/test_resources.py      | 10 ++++++++++
+ 3 files changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 17756e0..f54585f 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -18,6 +18,8 @@ Changelog for SimPy
+   than the capacity of the container
+ - [FIX] Cancelling a pending request of a resource twice no longer raises a
+   ``ValueError``
++- [CHANGE] ``PriorityStore`` returns items of equal priority in first-in
++  first-out order
+ 
+ 
+ 4.1.2 - 2026-05-23
+diff --git a/src/simpy/resources/store.py b/src/simpy/resources/store.py
+index 228175a..f5e7a60 100644
+--- a/src/simpy/resources/store.py
++++ b/src/simpy/resources/store.py
+@@ -11,7 +11,7 @@ matching a given criterion.
+ 
+ from __future__ import annotations
+ 
+-from heapq import heappop, heappush
++from bisect import insort
+ from typing import (
+     TYPE_CHECKING,
+     Any,
+@@ -143,7 +143,8 @@ class PriorityStore(Store):
+ 
+     Unlike :class:`Store` which provides first-in first-out discipline,
+     :class:`PriorityStore` maintains items in sorted order such that
+-    the smallest items value are retrieved first from the store.
++    the smallest items value are retrieved first from the store. Items that
++    compare equal are retrieved in first-in first-out order.
+ 
+     All items in a *PriorityStore* instance must be order-able; which is to say
+     that items must implement :meth:`~object.__lt__()`. To use unorderable
+@@ -153,15 +154,10 @@ class PriorityStore(Store):
+ 
+     def _do_put(self, event: StorePut) -> Optional[bool]:
+         if len(self.items) < self._capacity:
+-            heappush(self.items, event.item)
++            insort(self.items, event.item)
+             event.succeed()
+         return None
+ 
+-    def _do_get(self, event: StoreGet) -> Optional[bool]:
+-        if self.items:
+-            event.succeed(heappop(self.items))
+-        return None
+-
+ 
+ class FilterStore(Store):
+     """Resource with *capacity* slots for storing arbitrary objects supporting
+diff --git a/tests/test_resources.py b/tests/test_resources.py
+index a5b5cce..cfe6216 100644
+--- a/tests/test_resources.py
++++ b/tests/test_resources.py
+@@ -844,6 +844,16 @@ def test_priority_store_stable_order(env):
+     assert log == items
+ 
+ 
++def test_priority_store_stable_order_many_items(env):
++    """Items of equal priority are retrieved in the order of their insertion."""
++    pstore = simpy.PriorityStore(env)
++    for i in range(20):
++        pstore.put(simpy.PriorityItem(priority=i % 2, item=i))
++
++    items = [pstore.get().value.item for _ in range(20)]
++    assert items == [*range(0, 20, 2), *range(1, 20, 2)]
++
++
+ def test_filter_store(env):
+     def pem(env):
+         store = simpy.FilterStore(env, capacity=2)

@@ -1,0 +1,2 @@
+run() raised TypeError: 'NoneType' object is not iterable
+value: new
