@@ -1,7 +1,7 @@
 namespace simpulse
 
-// Running a model several times with independent random numbers. The replications run in
-// turn; running them in parallel is milestone M5.
+// Running a function several times, for one number each time and in turn. `Experiment`, in
+// experiment.blood, has several measures, the random streams, the warm-up and worker tasks.
 
 /// One number for each replication, in the order of the index, with their tally.
 @derive(Eq, Show)
