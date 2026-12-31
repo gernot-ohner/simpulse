@@ -1,0 +1,285 @@
+namespace simpulse
+
+// MRG32k3a as in RngStreams. The recurrences and their constants are from P. L'Ecuyer, "Good
+// parameters and implementations for combined multiple recursive random number generators",
+// Operations Research 47(1), 1999. The spacing of streams and substreams and the matrices are
+// from P. L'Ecuyer, R. Simard, E. J. Chen and W. D. Kelton, "An object-oriented random-number
+// package with many long streams and substreams", Operations Research 50(6), 2002, and its
+// implementation RngStream.cpp (github.com/umontreal-simul/RngStreams, commit b47f576).
+//
+//     x[n] = (1403580 x[n-2] - 810728 x[n-3])  mod M1
+//     y[n] = (527612 y[n-1] - 1370589 y[n-3])  mod M2
+//
+// RngStreams computes in doubles that never round. Here the numbers are u64. No sum or product
+// reaches 2^64, and every subtraction is written as the addition of the multiple M - v.
+
+priv const M1: u64 = 4294967087
+priv const M2: u64 = 4294944443
+// The double by which RngStreams multiplies: not the same as a division by M1 + 1.
+priv const NORM: f64 = 1.0 / 4294967088.0
+
+// The matrices that take three terms in a row, the oldest first, one step on, 2^76 steps
+// (A1p76 and A2p76 in RngStreams) and 2^127 steps (A1p127 and A2p127). Row after row.
+priv const X_STEP: [u64; 9] = [0, 1, 0, 0, 0, 1, 4294156359, 1403580, 0]
+priv const Y_STEP: [u64; 9] = [0, 1, 0, 0, 0, 1, 4293573854, 0, 527612]
+priv const X_SUBSTREAM: [u64; 9] = [
+    82758667, 1871391091, 4127413238,
+    3672831523, 69195019, 1871391091,
+    3672091415, 3528743235, 69195019,
+]
+priv const Y_SUBSTREAM: [u64; 9] = [
+    1511326704, 3759209742, 1610795712,
+    4292754251, 1511326704, 3889917532,
+    3859662829, 4292754251, 3708466080,
+]
+priv const X_STREAM: [u64; 9] = [
+    2427906178, 3580155704, 949770784,
+    226153695, 1230515664, 3580155704,
+    1988835001, 986791581, 1230515664,
+]
+priv const Y_STREAM: [u64; 9] = [
+    1464411153, 277697599, 1610723613,
+    32183930, 1464411153, 1022607788,
+    2824425944, 32183930, 2093834863,
+]
+priv const IDENTITY: [u64; 9] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+// The product of two matrices, their elements less than m.
+priv fn times_mod(a: [u64; 9], b: [u64; 9], m: u64) -> [u64; 9] {
+    let out = IDENTITY
+    for r in 0..3 {
+        for c in 0..3 {
+            out[3 * r + c] = (a[3 * r] * b[c] % m + a[3 * r + 1] * b[3 + c] % m + a[3 * r + 2] * b[6 + c] % m) % m
+        }
+    }
+    out
+}
+
+// The vector `v` after `count` applications of the matrix `a`.
+priv fn jumped(a: [u64; 9], count: u64, v: [u64; 3], m: u64) -> [u64; 3] {
+    let power = a
+    let left = count
+    let out = v
+    while left > 0 {
+        if left % 2 == 1 { out = applied(power, out, m) }
+        left /= 2
+        if left > 0 { power = times_mod(power, power, m) }
+    }
+    out
+}
+
+priv fn applied(a: [u64; 9], v: [u64; 3], m: u64) -> [u64; 3] {
+    let out: [u64; 3] = [0, 0, 0]
+    for r in 0..3 {
+        out[r] = (a[3 * r] * v[0] % m + a[3 * r + 1] * v[1] % m + a[3 * r + 2] * v[2] % m) % m
+    }
+    out
+}
+
+/// A state of the generator MRG32k3a, or a seed, which is the same thing: the last three terms
+/// of its two recurrences.
+@derive(Copy, Eq, Show)
+pub struct RngState {
+    // The oldest first. Less than M1, and not all zero.
+    priv x: [u64; 3],
+    // The same with M2.
+    priv y: [u64; 3],
+}
+
+/// The six numbers passed to `RngState.new` are not a state of the generator.
+@derive(Copy, Eq, Show)
+pub struct BadSeed {}
+
+/// The state with these six numbers, in the order of RngStreams. The first three have to be
+/// less than 4294967087 and the last three less than 4294944443, and neither three may be all
+/// zero.
+pub fn RngState.new(x0: u64, x1: u64, x2: u64, y0: u64, y1: u64, y2: u64) -> RngState fails { BadSeed } {
+    if x0 >= M1 || x1 >= M1 || x2 >= M1 || y0 >= M2 || y1 >= M2 || y2 >= M2 { fail BadSeed {} }
+    if x0 + x1 + x2 == 0 || y0 + y1 + y2 == 0 { fail BadSeed {} }
+    RngState { x: [x0, x1, x2], y: [y0, y1, y2] }
+}
+
+/// The default seed of RngStreams: 12345 six times.
+pub fn RngState.default() -> RngState { RngState { x: [12345, 12345, 12345], y: [12345, 12345, 12345] } }
+
+/// The six numbers of the state, in the order of `RngState.new`.
+pub fn RngState.words(s: RngState) -> [u64; 6] { [s.x[0], s.x[1], s.x[2], s.y[0], s.y[1], s.y[2]] }
+
+/// The state `steps` numbers later.
+pub fn RngState.after(s: RngState, steps: u64) -> RngState { s.jump(X_STEP, Y_STEP, steps) }
+
+/// The state 2^76 `count` numbers later: the start of a later substream.
+pub fn RngState.substream(s: RngState, count: u64) -> RngState { s.jump(X_SUBSTREAM, Y_SUBSTREAM, count) }
+
+/// The state 2^127 `count` numbers later: the start of a later stream.
+pub fn RngState.stream(s: RngState, count: u64) -> RngState { s.jump(X_STREAM, Y_STREAM, count) }
+
+priv fn RngState.jump(s: RngState, a: [u64; 9], b: [u64; 9], count: u64) -> RngState {
+    RngState { x: jumped(a, count, s.x, M1), y: jumped(b, count, s.y, M2) }
+}
+
+@derive(Copy, Eq)
+priv enum RngSource {
+    Generator,
+    // A tape of numbers that stand for the generator's.
+    Uniforms,
+    // A tape of numbers that stand for the finished variates.
+    Variates,
+}
+
+/// A stream of random numbers, one for each source of randomness in a model: one for the times
+/// between arrivals, one for the service times, and so on. Every stream of a seed has 2^127
+/// numbers of its own, in substreams of 2^76. Before each replication the model moves all of
+/// its streams to the next substream, so that a replication starts at the same numbers however
+/// many the one before has used.
+///
+/// Instead of the generator a stream can read a tape, numbers made beforehand; see
+/// `RngStream.from_variates`. A model does not see the difference.
+///
+/// A stream is moved and not copied, because two copies would give the same numbers to two
+/// parts of a model. If that is what you want, write `.clone()`.
+pub struct RngStream {
+    // The states now, at the start of the substream and at the start of the stream.
+    priv now: RngState,
+    priv substream: RngState,
+    priv start: RngState,
+    priv source: RngSource,
+    priv antithetic: bool,
+    // The tape, one list for each substream; which list is being read, and how many numbers
+    // have been asked for since its start.
+    priv tape: Vec<Vec<f64>>,
+    priv list: u64,
+    priv asked: u64,
+}
+
+/// The stream that starts at `seed`: the first stream of that seed.
+pub fn RngStream.new(seed: RngState) -> RngStream {
+    RngStream { now: seed, substream: seed, start: seed, source: .Generator, antithetic: false, tape: [], list: 0, asked: 0 }
+}
+
+/// Stream `n` of a seed, counted from 0: the one that `RngStreams.seeded(seed)` opens after `n`
+/// others.
+pub fn RngStream.nth(seed: RngState, n: u64) -> RngStream { RngStream.new(seed.stream(n)) }
+
+/// A number passed to `RngStream.from_uniforms` does not lie between 0 and 1.
+@derive(Copy, Eq, Show)
+pub struct BadUniform {
+    pub substream: u64,
+    pub index: u64,
+}
+
+/// A stream that reads its numbers from a tape, one list for each substream, where a generator
+/// would make them. Variates are computed from them as usual.
+///
+/// Past the end of a list every number is NaN: no other list is read, and nothing is repeated.
+/// A process that holds for such a time ends the run with `ModelError.BadDelay`.
+pub fn RngStream.from_uniforms(move substreams: Vec<Vec<f64>>) -> RngStream fails { BadUniform } {
+    for i in 0..substreams.len() {
+        for j in 0..substreams[i].len() {
+            let u = substreams[i][j]
+            // A NaN fails both comparisons.
+            if !(u > 0.0 && u < 1.0) { fail BadUniform { substream: i, index: j } }
+        }
+    }
+    on_tape(.Uniforms, move substreams)
+}
+
+/// Like `RngStream.from_uniforms`, but the tape holds the variates themselves, and `draw` hands
+/// them out whatever the distribution. With such tapes two programs run on identical inputs
+/// even if they compute variates differently.
+///
+/// These numbers have no antithetic ones: with the switch on, every number is NaN.
+pub fn RngStream.from_variates(move substreams: Vec<Vec<f64>>) -> RngStream { on_tape(.Variates, move substreams) }
+
+priv fn on_tape(source: RngSource, move tape: Vec<Vec<f64>>) -> RngStream {
+    RngStream { source, tape, ..RngStream.new(RngState.default()) }
+}
+
+/// The next number, strictly between 0 and 1. The generator's numbers are the multiples of
+/// 1/4294967088, so none is less than 2.3e-10.
+pub fn RngStream.next(mut s: RngStream) -> f64 {
+    if s.source != .Generator { return s.next_on_tape() }
+    let now = s.now
+    let x = (1403580 * now.x[1] + 810728 * (M1 - now.x[0])) % M1
+    let y = (527612 * now.y[2] + 1370589 * (M2 - now.y[0])) % M2
+    s.now = RngState { x: [now.x[1], now.x[2], x], y: [now.y[1], now.y[2], y] }
+    let z = if x > y { x - y } else { x + M1 - y }
+    let u = z.to_f64() * NORM
+    if s.antithetic { 1.0 - u } else { u }
+}
+
+priv fn RngStream.next_on_tape(mut s: RngStream) -> f64 {
+    let at = s.asked
+    s.asked += 1
+    if s.list >= s.tape.len() || at >= s.tape[s.list].len() { return std.f64.NAN }
+    let u = s.tape[s.list][at]
+    if !s.antithetic { return u }
+    if s.source == .Uniforms { 1.0 - u } else { std.f64.NAN }
+}
+
+/// Back to the start of the stream.
+pub fn RngStream.reset_start_stream(mut s: RngStream) {
+    let start = s.start
+    s.list = 0
+    s.go_to(start)
+}
+
+/// Back to the start of the current substream.
+pub fn RngStream.reset_start_substream(mut s: RngStream) {
+    let substream = s.substream
+    s.go_to(substream)
+}
+
+/// On to the start of the next substream, however many numbers of this one have been used.
+pub fn RngStream.reset_next_substream(mut s: RngStream) {
+    s.list += 1
+    let next = RngState { x: applied(X_SUBSTREAM, s.substream.x, M1), y: applied(Y_SUBSTREAM, s.substream.y, M2) }
+    s.go_to(next)
+}
+
+/// To the start of substream `n` of the stream, counted from 0. Replication `n` can start there
+/// without the ones before it.
+pub fn RngStream.reset_to_substream(mut s: RngStream, n: u64) {
+    let substream = s.start.substream(n)
+    s.list = n
+    s.go_to(substream)
+}
+
+priv fn RngStream.go_to(mut s: RngStream, substream: RngState) {
+    s.now = substream
+    s.substream = substream
+    s.asked = 0
+}
+
+/// Switches antithetic numbers on or off. While they are on, `next` gives 1 - u where it would
+/// give u. The stream does not move, and no reset changes the switch.
+pub fn RngStream.set_antithetic(mut s: RngStream, on: bool) { s.antithetic = on }
+
+/// The current state of the generator. For a tape it means nothing.
+pub fn RngStream.state(s: RngStream) -> RngState { s.now }
+
+/// How many numbers have been asked of a tape past the end of the current list; 0 for a
+/// generator.
+pub fn RngStream.overrun(s: RngStream) -> u64 {
+    let len = if s.list < s.tape.len() { s.tape[s.list].len() } else { 0 }
+    if s.asked > len { s.asked - len } else { 0 }
+}
+
+/// Opens the streams of a seed one after another, so that no two of them share a number.
+/// Changing the seed of one source of randomness means opening that stream with
+/// `RngStream.new` or `RngStream.nth` and another seed; the others stay as they are.
+@derive(Copy, Eq, Show)
+pub struct RngStreams { priv next: RngState }
+
+/// The streams of the default seed.
+pub fn RngStreams.new() -> RngStreams { RngStreams.seeded(RngState.default()) }
+
+/// The streams of a seed; the first one starts at the seed.
+pub fn RngStreams.seeded(seed: RngState) -> RngStreams { RngStreams { next: seed } }
+
+/// The next stream.
+pub fn RngStreams.open(mut streams: RngStreams) -> RngStream {
+    let s = RngStream.new(streams.next)
+    streams.next = streams.next.stream(1)
+    s
+}
