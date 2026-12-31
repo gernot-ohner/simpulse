@@ -13,7 +13,7 @@ priv linear enum Actor {
     Outer,
     InOuter { inner: simpulse.Ticket },
     // 04: is interrupted in (request a & request b), pauses for 1 and goes back.
-    Pair { a: simpulse.ResourceId, b: simpulse.ResourceId },
+    Pair { left: simpulse.ResourceId, right: simpulse.ResourceId },
     InPair { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
     Pausing { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
     // 05: waits for (get & signal 1) | signal 0 and goes back to the inner condition.
@@ -102,9 +102,9 @@ impl simpulse.Process for Actor {
                 sim.observe(INNER, 1.0)
                 Actor.Done
             }
-            .Pair { a, b } => {
-                let first = sim.request(a, pid)
-                let second = sim.request(b, pid)
+            .Pair { left, right } => {
+                let first = sim.request(left, pid)
+                let second = sim.request(right, pid)
                 Actor.InPair { first, second, on: sim.all_of(pid, [first, second]) }
             }
             .InPair { first, second, on } => {
@@ -246,7 +246,7 @@ test "04 an interrupted process can pause before it goes back to a condition tha
     let a = m.sim.add_resource(1)
     let b = m.sim.add_resource(1)
     m.spawn(Actor.Blocker { r: b, till: 5.0 })
-    let pid = m.spawn(Actor.Pair { a, b })
+    let pid = m.spawn(Actor.Pair { left: a, right: b })
     m.spawn(Actor.Striker { at: 1.0, target: pid })
     assert log_of(move m) == " 4:1.0@5.0"
 }
