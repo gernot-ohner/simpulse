@@ -1,0 +1,118 @@
+namespace simpulse
+
+// A model with two sources of randomness: a queue with one server. It shows how a model uses
+// its streams, and that they do what they are for.
+
+priv linear enum RandomActor {
+    // Creates the customers. It alone draws random numbers, a gap and a service for each
+    // customer, so it can own both streams.
+    Source { left: u64, arrivals: RngStream, services: RngStream, gap: Dist, service: Dist, server: ResourceId },
+    Arriving { id: u64, service: f64, server: ResourceId },
+    Queued { id: u64, arrived: f64, service: f64 },
+    Serving { unit: Unit },
+    Done,
+}
+
+impl Process for RandomActor {
+    fn step(move a: RandomActor, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<RandomActor>) -> RandomActor {
+        match move a {
+            .Source { left, arrivals, services, gap, service, server } => {
+                if wake != Wake.Start { sim.spawn(mut born, RandomActor.Arriving { id: left, service: services.draw(service), server }) }
+                if left == 0 { return RandomActor.Done }
+                sim.hold(pid, arrivals.draw(gap))
+                RandomActor.Source { left: left - 1, arrivals, services, gap, service, server }
+            }
+            .Arriving { id, service, server } => {
+                sim.request(server, pid)
+                RandomActor.Queued { id, arrived: sim.now(), service }
+            }
+            .Queued { id, arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(id, sim.now() - arrived)
+                    sim.hold(pid, service)
+                    RandomActor.Serving { unit }
+                }
+                .None => RandomActor.Queued { id, arrived, service }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                RandomActor.Done
+            }
+            .Done => RandomActor.Done
+        }
+    }
+
+    fn close(move a: RandomActor, pid: u64, mut sim: Sim) {
+        match move a {
+            .Serving { unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// The waiting times of `customers` customers, in the order in which they are served.
+priv fn queue_waits(customers: u64, move arrivals: RngStream, move services: RngStream, gap: Dist, service: Dist) -> Vec<f64> fails { ModelError } {
+    let m = Model.new<RandomActor>()
+    let server = m.sim.add_resource(1)
+    m.spawn(RandomActor.Source { left: customers, arrivals, services, gap: gap.clone(), service: service.clone(), server })
+    m.run()
+    let report = Model.finish(move m)?
+    [o.value for o in report.observations]
+}
+
+// The same waiting times by the Lindley recursion, from the same streams.
+priv fn lindley_waits(customers: u64, mut arrivals: RngStream, mut services: RngStream, gap: Dist, service: Dist) -> Vec<f64> {
+    arrivals.draw(gap)
+    let waits: Vec<f64> = []
+    let wait: f64 = 0.0
+    for _ in 0..customers {
+        waits.push(wait)
+        wait = std.f64.max(0.0, wait + services.draw(service) - arrivals.draw(gap))
+    }
+    waits
+}
+
+test "random queue: two streams over three replications" {
+    let gap = Dist.exponential(1.0)?
+    let service = Dist.erlang(3, 0.25)?
+    let seed = RngState.default()
+    let arrivals = RngStream.nth(seed, 0)
+    let services = RngStream.nth(seed, 1)
+    let totals: Vec<f64> = []
+    for replication in 0..3 {
+        // The model gets streams of its own that start where the replication does.
+        let own_arrivals = RngStream.nth(seed, 0)
+        let own_services = RngStream.nth(seed, 1)
+        own_arrivals.reset_to_substream(replication)
+        own_services.reset_to_substream(replication)
+        let waits = queue_waits(500, move own_arrivals, move own_services, gap, service)?
+
+        let want = lindley_waits(500, mut arrivals, mut services, gap, service)
+        assert waits.len() == 500
+        let total: f64 = 0.0
+        for i in 0..500 {
+            // The model adds up clock times, so the two round differently.
+            assert std.f64.abs(waits[i] - want[i]) <= 1e-9
+            total += waits[i]
+        }
+        totals.push(total)
+        arrivals.reset_next_substream()
+        services.reset_next_substream()
+    }
+    assert totals[0] != totals[1] && totals[1] != totals[2] && totals[0] != totals[2]
+}
+
+test "random queue: tapes take the place of the streams" {
+    let gap = Dist.exponential(1.0)?
+    let waits = queue_waits(3, RngStream.from_variates([[1.0, 1.0, 1.0]]), RngStream.from_variates([[2.5, 0.25, 4.0]]), gap, gap)?
+    assert waits == [0.0, 1.5, 0.75]
+}
+
+test "random queue: a tape that is too short ends the run with an error" {
+    let gap = Dist.exponential(1.0)?
+    let short = try queue_waits(3, RngStream.from_variates([[1.0, 1.0]]), RngStream.from_variates([[1.0, 1.0, 1.0]]), gap, gap)
+    assert short is .Err(e) && e == ModelError.BadDelay { pid: 0 }
+}
