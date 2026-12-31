@@ -28,25 +28,25 @@ export const SCENARIOS = [
   {
     id: 'clinic',
     name: 'Walk-in clinic',
-    about: '3\u00a0doctors, a patient every 6\u00a0min, 15\u00a0min each',
+    about: '3\u00a0doctors, a patient every 6\u00a0min, 15\u00a0min per patient',
     settings: { servers: 3, arrivalRate: 10, serviceRate: 4, unit: 'h' },
   },
   {
     id: 'checkout',
     name: 'Shop checkout',
-    about: '4\u00a0tills, a shopper every 40\u00a0s, 2\u00a0min each',
+    about: '4\u00a0tills, a shopper every 40\u00a0s, 2\u00a0min per shopper',
     settings: { servers: 4, arrivalRate: 1.5, serviceRate: 0.5, unit: 'min' },
   },
   {
     id: 'callcentre',
     name: 'Call centre',
-    about: '10\u00a0agents, a call every 30\u00a0s, 4\u00a0min each',
+    about: '10\u00a0agents, a call every 30\u00a0s, 4\u00a0min per call',
     settings: { servers: 10, arrivalRate: 2, serviceRate: 0.25, unit: 'min' },
   },
   {
     id: 'overloaded',
     name: 'Overloaded desk',
-    about: '2\u00a0clerks, a visitor every 2\u00a0min, 5\u00a0min each',
+    about: '2\u00a0clerks, a visitor every 2\u00a0min, 5\u00a0min per visitor',
     settings: { servers: 2, arrivalRate: 0.5, serviceRate: 0.2, unit: 'min' },
   },
 ];
