@@ -227,10 +227,11 @@ Items and amounts are different. An amount that was taken for a process which do
 
 A request that a process lost to a preemption before it heard of the grant can still be given up with `leave`, however late, and that makes a release event, as leaving the `with` block does in SimPy. The kernel used to remember only the latest 8 such requests of a process. It now remembers all of them, at one bit or less for each (section 7), so this difference from SimPy is gone (`differential/review_cases/types/late_leave.py`).
 
-Two rules exist so that records can be used again, and neither has a counterpart in SimPy:
+Three rules exist so that records can be used again, and none has a counterpart in SimPy:
 
 - A condition that can no longer be met, because it is over, was given up or has died, does not listen for the process. `rejoin` used to accept such a ticket although nothing could come of it.
 - A wait for a signal that nobody hears of any more cannot be given up while that signal is told: `cancel` returns `false`. It used to return `true`, although nothing was left to give up.
+- `rejoin` of a condition inside one that is over makes the process wait for it, even if the process already waits for a condition around both. It used to return `true` and leave it at that, and `Report.unfinished` did not count the process if that was all it waited for in the end. In SimPy a process never waits for two things at once.
 
 simpulse refuses two amounts that SimPy accepts for a container. A put or get of NaN waits for ever in SimPy. An infinite amount can wait for ever too, or, in a container without a limit, be served: after `put(inf)` and `get(inf)` the level is NaN, every comparison with it is false, and the container serves nobody again, without a word. Both are the model error `BadAmount`. An infinite *level*, from the start or by adding up, is allowed. It behaves as in SimPy: every draw is served, and no fill, because the room is `inf - inf`.
 

@@ -256,7 +256,7 @@ test "a signal reaches all who wait for it while the first of them uses records 
     assert log.contains("0:signal1 ") && log.contains("1:signal1 ") && log.contains("3:signal7 ") && log.contains("2:met6 ")
 }
 
-// Two answers that depended on records that are now used again. Nothing in SimPy corresponds.
+// Three answers that depended on records that are now used again. Nothing in SimPy corresponds.
 test "a condition that is over or given up does not listen for the process" {
     // Ticket 2 is given up, and 3 is met because 2 is over. Its member 1 tells neither.
     let log = play(play_model([
@@ -264,6 +264,27 @@ test "a condition that is over or given up does not listen for the process" {
         [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }],
     ]))
     assert log == "0:cancel2=1.0 0:rejoin1=1.0 0:met3 1:hold1@1.0 0:signal1@1.0 "
+}
+
+// Process 0 waits for `outer`, which has `middle` in it, which had `inner` in it and is over. So nothing of
+// `inner` comes by way of `outer`, and the process waits for it by itself when it goes back to it.
+test "a process can wait for a condition inside one that is over while it waits for one around that" {
+    for churns in 0..2 {
+        let m = bystanders(3)
+        let limit = m.sim.hold(0, 1.0)
+        let inner = m.sim.all_of(0, [m.sim.wait(SignalId { index: 0 }, 0)])
+        let middle = m.sim.any_of(0, [inner, limit])
+        let outer = m.sim.all_of(0, [middle, m.sim.hold(0, 2.0)])
+        m.run_until(1.5)
+        if churns == 1 { churn(mut m.sim, 2) }
+        // It waits for what `churn` has left.
+        m.sim.end(2, 0.0)
+        assert m.sim.happened(middle) && !m.sim.happened(inner) && !m.sim.happened(outer)
+        assert m.sim.rejoin(inner)
+        m.run()
+        assert m.sim.happened(outer)
+        assert Model.finish(move m)?.unfinished == 1
+    }
 }
 
 test "a wait that nobody hears of cannot be given up once its signal is told" {

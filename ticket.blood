@@ -111,7 +111,10 @@ pub fn Sim.rejoin(mut sim: Sim, ticket: Ticket) -> bool {
         if !hears_signal(sim, t) { listen_again(mut sim, t, link) }
         return true
     }
-    if ear_of(sim, link_of(sim, t)) == link || leads_to(sim, link_of(sim, t), .Awaited) { return true }
+    // Nothing comes to the process by way of a condition that is over, so it waits for one inside that
+    // by itself. A condition whose record has gone is always like that; see lapse.blood.
+    let aim = if kind_of(t) == ON_GROUP { Aim.Heard } else { Aim.Awaited }
+    if ear_of(sim, link_of(sim, t)) == link || leads_to(sim, link_of(sim, t), aim) { return true }
     tidy(mut sim, t)
     let all = joined(mut sim, link_of(sim, t), link)
     set_link(mut sim, t, all)
