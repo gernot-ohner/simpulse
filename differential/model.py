@@ -9,6 +9,7 @@ import simpy
 
 MASK = (1 << 64) - 1
 HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
+FIRE, WAIT, AWAIT, EITHER, BOTH, PAIR = 500, 600, 700, 800, 900, 1000
 
 
 class Gen:
@@ -23,14 +24,25 @@ class Gen:
         if self.pick(4) == 0:
             target = self.pick(self.count)
             program.append(INTERRUPT + 10 * target + self.pick(4))
+        other = self.pick(10)
+        if other < 2:
+            program.append(FIRE + 10 * self.pick(3) + other)
+        if other == 2:
+            program.append(WAIT + 10 * self.pick(3))
+        if other == 3:
+            program.append(AWAIT + 10 * self.pick(self.count))
+        if other == 4:
+            signal = self.pick(3)
+            program.append(BOTH + 10 * signal + self.pick(8))
         d = self.pick(6)
         if d < 4:
             program.append(HOLD + d)
 
     def take(self, program, resource):
-        if self.pick(3) == 0:
+        way = self.pick(4)
+        if way < 2:
             patience = self.pick(8)
-            program.append(RACE + 10 * resource + patience)
+            program.append((RACE if way == 0 else EITHER) + 10 * resource + patience)
         else:
             program.append(REQUEST + 10 * resource)
 
@@ -39,6 +51,11 @@ class Gen:
         for _ in range(1 + self.pick(3)):
             self.pause(program)
             outer = self.pick(3)
+            if self.pick(6) == 0:
+                program.append(PAIR + 10 * outer)
+                self.pause(program)
+                program += [RELEASE + 10 * outer, RELEASE + 10 * ((outer + 1) % 3)]
+                continue
             self.take(program, outer)
             self.pause(program)
             if self.pick(2) == 0:
@@ -58,7 +75,8 @@ def generate(seed):
     g = Gen(seed)
     capacities = [1 + g.pick(2) for _ in range(3)]
     g.count = 2 + g.pick(4)
-    return capacities, [g.program() for _ in range(g.count)]
+    programs = [g.program() for _ in range(g.count)]
+    return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]]
 
 
 class First(simpy.Event):
@@ -89,6 +107,7 @@ def leave(resource, request):
 def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
+    signals = [env.event() for _ in range(3)]
     processes = []
     log = []
 
@@ -122,6 +141,9 @@ def run(capacities, programs):
                     leave(resources[r], request)
                     return
                 request.cancel()
+                if request.processed:
+                    # Granted in a condition, without the process knowing.
+                    resources[r].release(request)
                 while request.triggered and not request.processed:
                     try:
                         yield request
@@ -153,12 +175,57 @@ def run(capacities, programs):
                 else:
                     note(f"~r{r}")
                     yield from give_up(request, duration >= 4)
+            elif kind == FIRE:
+                if not signals[r].triggered:
+                    signals[r].succeed(duration)
+            elif kind == WAIT:
+                yield from wait(signals[r])
+                if signals[r].processed:
+                    note(f"*s{r}={signals[r].value}")
+            elif kind == AWAIT:
+                if r != pid:
+                    yield from wait(processes[r])
+                    if processes[r].processed:
+                        note(f"%p{r}={processes[r].value}")
+            elif kind == EITHER:
+                request, limit = resources[r].request(), env.timeout(duration % 4)
+                result = yield from wait(request | limit)
+                if result is None:
+                    yield from give_up(request, struck == 2)
+                else:
+                    note(f"?{(request in result) + 2 * (limit in result)}")
+                    if request in result:
+                        held[r] = request
+                    else:
+                        yield from give_up(request, duration >= 4)
+            elif kind == BOTH:
+                members = [signals[r], env.timeout(duration % 4)]
+                inner = condition = members[0] & members[1]
+                if duration >= 4:
+                    members.append(env.timeout(3))
+                    condition = inner | members[2]
+                result = yield from wait(condition)
+                if result is not None:
+                    note(f"?{sum(1 << i for i, event in enumerate(members) if event in result)}")
+                    if duration == 7 and not inner.processed:
+                        if (yield from wait(inner)) is not None:
+                            note("?9")
+            elif kind == PAIR:
+                pair = [resources[i].request() for i in (r, (r + 1) % 3)]
+                result = yield from wait(pair[0] & pair[1])
+                if result is None:
+                    leave(resources[r], pair[0])
+                    leave(resources[(r + 1) % 3], pair[1])
+                else:
+                    note(f"?{(pair[0] in result) + 2 * (pair[1] in result)}")
+                    held[r], held[(r + 1) % 3] = pair
             elif kind == INTERRUPT:
                 if r != pid and processes[r].is_alive:
                     processes[r].interrupt(duration)
             elif r in held:
                 note(f"-r{r}")
                 resources[r].release(held.pop(r))
+        return len(program) % 10
 
     for pid, program in enumerate(programs):
         processes.append(env.process(runner(pid, program)))
@@ -167,7 +234,8 @@ def run(capacities, programs):
 
 
 NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}",
-         INTERRUPT: "interrupt p{r} with {d}"}
+         INTERRUPT: "interrupt p{r} with {d}", FIRE: "fire s{r} with {d}", WAIT: "wait s{r}", AWAIT: "await p{r}",
+         EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next"}
 
 
 def show(seed):

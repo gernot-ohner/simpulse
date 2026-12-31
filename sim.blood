@@ -14,6 +14,15 @@ pub enum Wake {
     /// if the interrupt came from outside a step. The process no longer waits for its holds;
     /// its requests stay in their queues.
     Interrupted { cause: f64, by: Option<u64> },
+    /// A signal it waits for was fired with `value`. The ticket is the one that `sim.wait`
+    /// returned.
+    Signalled { signal: SignalId, value: f64, ticket: Ticket },
+    /// Process `process`, for whose end it waits, has ended with `value`. The ticket is the
+    /// one that `sim.await_end` returned.
+    Ended { process: u64, value: f64, ticket: Ticket },
+    /// A condition it waits for is met. The ticket is the one that `sim.any_of` or
+    /// `sim.all_of` returned.
+    Met { ticket: Ticket },
 }
 
 /// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
@@ -42,6 +51,13 @@ pub enum ModelError {
     EndedProcess { pid: u64 },
     /// Process `pid` tried to interrupt itself.
     SelfInterrupt { pid: u64 },
+    /// Signal `signal` was fired for the second time.
+    FiredTwice { signal: u64 },
+    /// `signal` is the index of a signal that the model does not have.
+    UnknownSignal { signal: u64 },
+    /// Process `pid` put a wait into a condition while it was waiting for another condition
+    /// with it, or went back to a condition whose members it had used for another one.
+    TicketInUse { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
     BadSpawn { pid: u64 },
@@ -60,7 +76,8 @@ pub struct Observation {
 }
 
 // What an event of the process layer means. Its tag is the kind plus KINDS times an index:
-// of the resource for KIND_FREED, of the ask for KIND_GRANTED.
+// of the resource for KIND_FREED, of the ask for KIND_GRANTED, of the signal for
+// KIND_SIGNALLED, of the condition for KIND_MET.
 priv const KINDS: u64 = 16
 // A unit of a resource came back. Not a wake of a process.
 priv const KIND_FREED: u64 = 0
@@ -68,10 +85,13 @@ priv const KIND_START: u64 = 1
 priv const KIND_HELD: u64 = 2
 priv const KIND_GRANTED: u64 = 3
 priv const KIND_INTERRUPTED: u64 = 4
+priv const KIND_SIGNALLED: u64 = 5
+priv const KIND_ENDED: u64 = 6
+priv const KIND_MET: u64 = 7
 
 // `Sim.running` when no step is being executed.
 priv const NOBODY: u64 = std.u64.MAX
-// `Sim.delivered` when the current wake brings no unit, or it has been collected.
+// Stands for no slot, for example in `Sim.delivered` when the current wake brings no unit.
 priv const NOTHING: u64 = std.u64.MAX
 
 /// The simulation state a process works with: the clock, the event list, the resources and
@@ -85,9 +105,9 @@ pub linear struct Sim {
     priv spawned: u64,
     // By pid.
     priv lives: Vec<Life>,
-    // By the calendar slot of a hold: the epoch of its process when it began to wait, or
-    // when it went back to waiting. The entry of any other slot means nothing.
-    priv hold_epochs: Vec<u64>,
+    // By the calendar slot of a hold: who hears of it; see `link_to`. The entry of any other
+    // slot means nothing.
+    priv hold_links: Vec<u64>,
     priv blows: std.VecDeque<Blow>,
     // The process whose step is being executed, or NOBODY.
     priv running: u64,
@@ -98,17 +118,29 @@ pub linear struct Sim {
     // The requests that have not been collected or cancelled. free_asks are unused slots.
     priv asks: Vec<Ask>,
     priv free_asks: Vec<u64>,
-    priv next_ask: u64,
+    // The serial number of the next ask, listener or condition.
+    priv serials: u64,
     // The slot of the ask that the current wake granted, until the process collects it, or
     // NOTHING.
     priv delivered: u64,
+    priv signals: Vec<Signal>,
+    // The ends of the processes that have ended or are waited for; see `Life.end`.
+    priv ends: Vec<Signal>,
+    // The running process has ended, and the event for that is made after its step.
+    priv ending: bool,
+    priv listeners: Vec<Listener>,
+    priv free_listeners: Vec<u64>,
+    // The listeners to be woken before the next event.
+    priv ready: std.VecDeque<u64>,
+    priv groups: Vec<Group>,
+    priv free_groups: Vec<u64>,
     // Set by `Model.finish`: units released from then on wake nobody and are counted.
     priv closing: bool,
     priv reclaimed: u64,
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_epochs: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], asks: [], free_asks: [], next_ask: 0, delivered: NOTHING, closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.
@@ -128,8 +160,8 @@ pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) -> Ticket {
             return void_ticket(pid)
         }
     }
-    for _ in sim.hold_epochs.len()..id.slot + 1 { sim.hold_epochs.push(0) }
-    sim.hold_epochs[id.slot] = sim.lives[pid].epoch
+    for _ in sim.hold_links.len()..id.slot + 1 { sim.hold_links.push(0) }
+    sim.hold_links[id.slot] = link_to(sim, pid)
     Ticket { kind: ON_HOLD, owner: pid, serial: id.seq, slot: id.slot }
 }
 
@@ -168,9 +200,14 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.lives.push(Life { epoch: 0, ended: false })
+    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
+}
+
+priv fn next_serial(mut sim: Sim) -> u64 {
+    sim.serials += 1
+    sim.serials
 }
 
 // Records a model error. The first one is kept.

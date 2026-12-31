@@ -1,0 +1,330 @@
+namespace simpulse
+
+// Signals and waiting for the end of a process: rules 3.1 to 3.6 and 4.1 to 4.3 of
+// docs/simpy-semantics.md. A test that repeats a case of differential/simpy_cases names it.
+
+// Observation keys, added to the pid.
+priv const HEARD: u64 = 100
+priv const BORN: u64 = 200
+priv const ASKED: u64 = 300
+priv const STRUCK: u64 = 400
+priv const OUTLIVED: u64 = 500
+priv const PASSED_BY: u64 = 600
+
+@derive(Copy)
+priv enum Ear {
+    // Waits for `signal` from time `at` on. With `spawns` it creates a `Child` before it
+    // starts to wait and another one when it hears the signal.
+    Late { at: f64, signal: SignalId, spawns: bool },
+    Listening { on: Ticket, spawns: bool },
+    // Waits for the signal twice, and cancels one of the two if `drop_one`.
+    Double { signal: SignalId, drop_one: bool },
+    // Notes its start.
+    Child,
+    // Fires `signal` at `at`, `times` times, with the values 7, 8, ..
+    Ringer { at: f64, signal: SignalId, times: u64 },
+    // At `at` notes the moment.
+    Bystander { at: f64 },
+    // Ends at `at` with the value 42.
+    Mortal { at: f64 },
+    // Ends at `at` and fires `signal` after that, in the same step.
+    LastWords { at: f64, signal: SignalId },
+    // Waits for `signal`, and does nothing more if it is interrupted.
+    Deaf { signal: SignalId },
+    // From `at` on waits for process `target` to end.
+    Mourner { at: f64, target: u64 },
+    Striker { at: f64, target: u64 },
+    Gone,
+}
+
+// How long a process waits before it does anything.
+priv fn delay_of(e: Ear) -> f64 {
+    match e {
+        .Late { at, .. } => at,
+        .Ringer { at, .. } => at,
+        .Bystander { at } => at,
+        .Mortal { at } => at,
+        .LastWords { at, .. } => at,
+        .Mourner { at, .. } => at,
+        .Striker { at, .. } => at,
+        _ => 0.0
+    }
+}
+
+impl Process for Ear {
+    fn step(move e: Ear, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Ear>) -> Ear {
+        if wake is .Start && delay_of(e) > 0.0 {
+            sim.hold(pid, delay_of(e))
+            return e
+        }
+        match e {
+            .Late { signal, spawns, .. } => {
+                if spawns { sim.spawn(mut born, Ear.Child) }
+                sim.observe(ASKED + pid, 0.0)
+                Ear.Listening { on: sim.wait(signal, pid), spawns }
+            }
+            .Listening { on, spawns } => {
+                if wake is .Signalled { value, ticket, .. } {
+                    assert ticket == on
+                    sim.observe(HEARD + pid, value)
+                    if spawns { sim.spawn(mut born, Ear.Child) }
+                    return Ear.Gone
+                }
+                if wake is .Ended { process, value, ticket } {
+                    assert ticket == on
+                    sim.observe(OUTLIVED + pid, value + process.to_f64() / 10.0)
+                    return Ear.Gone
+                }
+                sim.observe(STRUCK + pid, if sim.rejoin(on) { 1.0 } else { 0.0 })
+                Ear.Listening { on, spawns }
+            }
+            .Double { signal, drop_one } => {
+                if wake is .Signalled { value, .. } {
+                    sim.observe(HEARD + pid, value)
+                    return Ear.Double { signal, drop_one }
+                }
+                let one = sim.wait(signal, pid)
+                sim.wait(signal, pid)
+                if drop_one {
+                    assert sim.cancel(one)
+                    assert !sim.cancel(one)
+                }
+                Ear.Double { signal, drop_one }
+            }
+            .Child => {
+                sim.observe(BORN + pid, 0.0)
+                Ear.Gone
+            }
+            .Ringer { signal, times, .. } => {
+                for i in 0..times { sim.fire(signal, (7 + i).to_f64()) }
+                Ear.Gone
+            }
+            .Bystander { .. } => {
+                sim.observe(PASSED_BY + pid, 0.0)
+                Ear.Gone
+            }
+            .Mortal { .. } => {
+                sim.end(pid, 42.0)
+                Ear.Gone
+            }
+            .LastWords { signal, .. } => {
+                sim.end(pid, 42.0)
+                sim.fire(signal, 7.0)
+                Ear.Gone
+            }
+            .Deaf { signal } => {
+                if wake is .Start { sim.wait(signal, pid) } else { sim.observe(STRUCK + pid, 0.0) }
+                Ear.Deaf { signal }
+            }
+            .Mourner { target, .. } => {
+                sim.observe(ASKED + pid, if target < 9 && sim.has_ended(target) { 1.0 } else { 0.0 })
+                Ear.Listening { on: sim.await_end(target, pid), spawns: false }
+            }
+            .Striker { target, .. } => {
+                sim.interrupt(target, 1.0)
+                Ear.Gone
+            }
+            .Gone => Ear.Gone
+        }
+    }
+
+    fn close(move e: Ear, pid: u64, mut sim: Sim) {}
+}
+
+// Case 03_event_waiters_in_order: the child of the first waiter starts after the second.
+test "a signal wakes all its waiters in order with nothing in between" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Late { at: 2.0, signal: bell, spawns: false })
+    m.spawn(Ear.Late { at: 1.0, signal: bell, spawns: true })
+    m.spawn(Ear.Ringer { at: 3.0, signal: bell, times: 1 })
+    m.run()
+    let r = Model.finish(move m)?
+    // Process 1 asks first. It has one child when it asks and one when it is woken.
+    assert moments(r) == "301@1.0 203@1.0 300@2.0 101@3.0 100@3.0 204@3.0 "
+    assert same(noted(r, HEARD), [7.0])
+}
+
+// Case 03_event_yield_processed.
+test "a process that waits for a signal that is over goes on before anything else" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.sim.fire(bell, 7.0)
+    assert m.sim.signal_value(bell) == .Some(7.0)
+    m.spawn(Ear.Late { at: 1.0, signal: bell, spawns: true })
+    // Its start, its hold, the signal, and the start of two children.
+    assert m.run() == 5
+    assert moments(Model.finish(move m)?) == "300@1.0 100@1.0 201@1.0 202@1.0 "
+}
+
+// Case 03_event_yield_triggered.
+test "a signal that has been fired in this instant wakes by its event" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    assert m.sim.signal_value(bell) == .None
+    m.spawn(Ear.Ringer { at: 1.0, signal: bell, times: 1 })
+    m.spawn(Ear.Late { at: 1.0, signal: bell, spawns: false })
+    m.spawn(Ear.Bystander { at: 1.0 })
+    m.run()
+    assert moments(Model.finish(move m)?) == "301@1.0 602@1.0 101@1.0 "
+}
+
+// Case 03_event_rewait_goes_last.
+test "a process that goes back to a signal after an interrupt is last in line" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.spawn(Ear.Striker { at: 1.0, target: 0 })
+    m.spawn(Ear.Ringer { at: 2.0, signal: bell, times: 1 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "300@0.0 301@0.0 400@1.0 101@2.0 100@2.0 "
+    assert same(noted(r, STRUCK), [1.0])
+}
+
+test "a process that waits twice is woken twice, unless it cancels one of the waits" {
+    for drop_one in [false, true] {
+        let m = Model.new<Ear>()
+        let bell = m.sim.add_signal()
+        m.spawn(Ear.Double { signal: bell, drop_one })
+        m.spawn(Ear.Ringer { at: 1.0, signal: bell, times: 1 })
+        m.run()
+        let r = Model.finish(move m)?
+        assert moments(r) == if drop_one { "100@1.0 " } else { "100@1.0 100@1.0 " }
+        assert r.unfinished == 0
+    }
+}
+
+test "firing a signal twice is a model error" {
+    let m = Model.new<Ear>()
+    m.sim.add_signal()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Ringer { at: 1.0, signal: bell, times: 2 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.FiredTwice { signal: 1 })
+}
+
+test "a signal that does not exist is a model error" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Late { at: 0.0, signal: SignalId { index: 3 }, spawns: false })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.UnknownSignal { signal: 3 })
+    let w = Model.new<Ear>()
+    w.sim.fire(SignalId { index: 0 }, 1.0)
+    assert fault_of(move w) == .Some(ModelError.UnknownSignal { signal: 0 })
+}
+
+test "a process that waits for a signal nobody fires is unfinished" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.run()
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+// Case 04_process_end_is_event. The end of process 0 comes after the bystander's wake, which
+// was scheduled before it.
+test "the end of a process wakes who waits for it, with its value" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Mortal { at: 2.0 })
+    m.spawn(Ear.Mourner { at: 0.0, target: 0 })
+    m.spawn(Ear.Bystander { at: 2.0 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "301@0.0 602@2.0 501@2.0 "
+    assert same(noted(r, OUTLIVED + 1), [42.0])
+}
+
+// SimPy: the event of a process is made when its generator returns, after all that it does.
+test "the end of a process comes after everything it does in its last step" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.LastWords { at: 1.0, signal: bell })
+    m.spawn(Ear.Mourner { at: 0.0, target: 0 })
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.run()
+    assert moments(Model.finish(move m)?) == "301@0.0 302@0.0 102@1.0 501@1.0 "
+}
+
+test "a signal does not wake a process that was interrupted" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Deaf { signal: bell })
+    m.spawn(Ear.Striker { at: 1.0, target: 0 })
+    m.spawn(Ear.Ringer { at: 2.0, signal: bell, times: 1 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "400@1.0 "
+    assert r.unfinished == 0
+}
+
+// Case 04_process_wait_ended_unprocessed: process 1 asks after the end and before its event.
+test "waiting for a process that has just ended takes the event of its end" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Mortal { at: 3.0 })
+    m.spawn(Ear.Mourner { at: 3.0, target: 0 })
+    m.spawn(Ear.Bystander { at: 3.0 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "301@3.0 602@3.0 501@3.0 "
+    assert same(noted(r, ASKED + 1), [1.0])
+}
+
+// Case 04_process_wait_ended.
+test "waiting for a process that ended long ago takes no event" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Bystander { at: 9.0 })
+    m.spawn(Ear.Mortal { at: 2.0 })
+    m.spawn(Ear.Mourner { at: 3.0, target: 1 })
+    m.spawn(Ear.Mourner { at: 4.0, target: 1 })
+    m.spawn(Ear.Bystander { at: 3.0 })
+    m.run_until(3.5)
+    assert m.sim.end_value(1) == .Some(42.0)
+    assert m.sim.end_value(0) == .None
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "302@3.0 502@3.0 604@3.0 303@4.0 503@4.0 600@9.0 "
+    assert same(noted(r, OUTLIVED + 3), [42.1])
+}
+
+test "waiting for the end of a process that does not exist is a model error" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Mourner { at: 0.0, target: 9 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 9 })
+}
+
+test "the trace names the signal and the process that ended" {
+    let m = Model.new<Ear>()
+    m.sim.add_signal()
+    let bell = m.sim.add_signal()
+    m.sim.trace.start()
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.spawn(Ear.Mortal { at: 1.0 })
+    m.spawn(Ear.Mourner { at: 0.0, target: 1 })
+    m.spawn(Ear.Ringer { at: 2.0, signal: bell, times: 1 })
+    m.run()
+    let lines = Model.finish(move m)?.trace.lines()
+    // Kind 6, detail: the process that ended. Kind 5, detail: the signal.
+    assert lines[5] == "3ff0000000000000 N 6 6 2 - 1"
+    assert lines[7] == "4000000000000000 N 7 5 0 - 1"
+}
+
+@budget(max_buffer_copies: 0)
+priv fn chorus_within_copy_budget() -> u64 {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    for _ in 0..200 { m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false }) }
+    m.spawn(Ear.Ringer { at: 1.0, signal: bell, times: 1 })
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+@tag("native-only")
+test "the kernel copies no buffer while it wakes the waiters of a signal" {
+    // 201 starts, the ringer's hold, 200 wakes
+    assert chorus_within_copy_budget() == 402
+}
