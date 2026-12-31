@@ -33,7 +33,7 @@ jobs:
       # The compiler this job runs is not pinned by a hash kept here, so the job gets as little
       # as possible: read access, no secrets, and no git credentials left in the checkout.
       # It could still write to the repository's cache, so the CI workflow restores no cache.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Install the newest Blood

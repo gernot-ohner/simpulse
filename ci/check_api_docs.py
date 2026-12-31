@@ -6,7 +6,7 @@ users of the package see, so every public function, type and trait needs a `///`
 does every public field, enum variant and trait method. `blood lint` has no rule for that.
 Impls and test files are left out.
 
-Run from anywhere:  ci/check-docs.py
+Run from anywhere:  ci/check_api_docs.py
 BLOOD chooses the compiler (default: blood).
 """
 
