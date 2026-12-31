@@ -1,0 +1,35 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[main]
+0.0 env process prio=0 eid=0 Initialize[main]
+0.0 env schedule at=0.0 prio=1 eid=1 StorePut[a]
+0.0 env process prio=1 eid=1 StorePut[a]
+0.0 main has-put a heap=a
+0.0 env schedule at=0.0 prio=1 eid=2 StorePut[b]
+0.0 env process prio=1 eid=2 StorePut[b]
+0.0 main has-put b heap=ab
+0.0 env schedule at=0.0 prio=1 eid=3 StorePut[c]
+0.0 env process prio=1 eid=3 StorePut[c]
+0.0 main has-put c heap=abc
+0.0 env schedule at=0.0 prio=1 eid=4 StorePut[d]
+0.0 env process prio=1 eid=4 StorePut[d]
+0.0 main has-put d heap=abcd
+0.0 env schedule at=0.0 prio=1 eid=5 StorePut[e]
+0.0 env process prio=1 eid=5 StorePut[e]
+0.0 main has-put e heap=abcde
+0.0 env schedule at=0.0 prio=1 eid=6 StoreGet[main]
+0.0 env process prio=1 eid=6 StoreGet[main]
+0.0 main got a heap=cbed
+0.0 env schedule at=0.0 prio=1 eid=7 StoreGet[main]
+0.0 env process prio=1 eid=7 StoreGet[main]
+0.0 main got c heap=ebd
+0.0 env schedule at=0.0 prio=1 eid=8 StoreGet[main]
+0.0 env process prio=1 eid=8 StoreGet[main]
+0.0 main got e heap=bd
+0.0 env schedule at=0.0 prio=1 eid=9 StoreGet[main]
+0.0 env process prio=1 eid=9 StoreGet[main]
+0.0 main got b heap=d
+0.0 env schedule at=0.0 prio=1 eid=10 StoreGet[main]
+0.0 env process prio=1 eid=10 StoreGet[main]
+0.0 main got d heap=
+0.0 env schedule at=0.0 prio=1 eid=11 Process[main]
+0.0 env process prio=1 eid=11 Process[main]
+0.0 main run-returned None

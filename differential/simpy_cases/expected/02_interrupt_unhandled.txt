@@ -1,0 +1,16 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=10.0 prio=1 eid=2 Timeout[victim]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[boss]
+1.0 env process prio=1 eid=3 Timeout[boss]
+1.0 env schedule at=1.0 prio=0 eid=4 Interruption[victim]
+1.0 env schedule at=1.0 prio=1 eid=5 Timeout[boss]
+1.0 env process prio=0 eid=4 Interruption[victim]
+1.0 env schedule at=1.0 prio=1 eid=6 Process[victim]
+1.0 env process prio=1 eid=5 Timeout[boss]
+1.0 boss still-runs
+1.0 env schedule at=1.0 prio=1 eid=7 Process[boss]
+1.0 env process prio=1 eid=6 Process[victim]
+1.0 main run-raised Interrupt(why)

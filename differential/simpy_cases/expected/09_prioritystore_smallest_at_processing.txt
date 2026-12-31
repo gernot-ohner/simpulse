@@ -1,0 +1,21 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[producer]
+0.0 env process prio=0 eid=0 Initialize[consumer]
+0.0 env process prio=0 eid=1 Initialize[producer]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[producer]
+1.0 env process prio=1 eid=2 Timeout[producer]
+1.0 env schedule at=1.0 prio=1 eid=3 StorePut[5]
+1.0 env schedule at=1.0 prio=1 eid=4 StorePut[1]
+1.0 env schedule at=1.0 prio=1 eid=5 Process[producer]
+1.0 env process prio=1 eid=3 StorePut[5]
+1.0 env schedule at=1.0 prio=1 eid=6 StoreGet[consumer]
+1.0 env process prio=1 eid=4 StorePut[1]
+1.0 env process prio=1 eid=5 Process[producer]
+1.0 env process prio=1 eid=6 StoreGet[consumer]
+1.0 consumer got 1
+1.0 env schedule at=1.0 prio=1 eid=7 StoreGet[consumer]
+1.0 env process prio=1 eid=7 StoreGet[consumer]
+1.0 consumer got 5
+1.0 env schedule at=1.0 prio=1 eid=8 Process[consumer]
+1.0 env process prio=1 eid=8 Process[consumer]
+1.0 main run-returned None

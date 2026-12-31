@@ -1,0 +1,14 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[w1]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[w2]
+0.0 env schedule at=0.0 prio=1 eid=2 Event[ev]
+0.0 env process prio=0 eid=0 Initialize[w1]
+0.0 env process prio=0 eid=1 Initialize[w2]
+0.0 env process prio=1 eid=2 Event[ev]
+0.0 w1 caught ValueError(e) same-object=False cause-is-original=True
+0.0 env schedule at=0.0 prio=1 eid=3 Process[w1]
+0.0 w2 caught ValueError(e) same-object=False cause-is-original=True
+0.0 env schedule at=0.0 prio=1 eid=4 Process[w2]
+0.0 env process prio=1 eid=3 Process[w1]
+0.0 env process prio=1 eid=4 Process[w2]
+0.0 main run-raised ValueError(e)
+0.0 main ev defused=True

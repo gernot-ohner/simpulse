@@ -1,0 +1,6 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[impossible]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[small]
+0.0 env process prio=0 eid=0 Initialize[impossible]
+0.0 env process prio=0 eid=1 Initialize[small]
+0.0 main run-returned None
+0.0 main at-the-end level=0 waiting-puts=2

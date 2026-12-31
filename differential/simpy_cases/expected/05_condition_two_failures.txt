@@ -1,0 +1,13 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=1 eid=1 Event[one]
+0.0 env schedule at=0.0 prio=1 eid=2 Event[two]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env process prio=1 eid=1 Event[one]
+0.0 env schedule at=0.0 prio=1 eid=3 Condition[one&two]
+0.0 env process prio=1 eid=2 Event[two]
+0.0 main run-raised ValueError(2)
+0.0 env process prio=1 eid=3 Condition[one&two]
+0.0 p caught ValueError(1)
+0.0 env schedule at=0.0 prio=1 eid=4 Process[p]
+0.0 env process prio=1 eid=4 Process[p]
+0.0 main run-returned None
