@@ -5,10 +5,10 @@ test "seed 1 gives a fixed model" {
     let b = generate(1)
     assert b.capacities == [1, 2, 1]
     assert b.programs.len() == 5
-    assert b.programs[0] == [510, 3, 300, 610, 200]
-    assert b.programs[2] == [420, 511, 1, 5043244, 6043244, 7043240, 120, 916, 220, 423, 600, 815, 3, 210, 2, 805, 200]
+    assert b.programs[1] == [410, 600, 1, 110, 420, 1, 210]
+    assert b.programs[2] == [500, 1, 7143204, 8043200, 9143200, 10143204, 120, 1, 11243121, 815, 210, 520, 12243040, 220, 521, 0, 120, 410, 2, 13343320, 220, 2, 100, 600, 0, 120, 411, 220, 200]
     // At the end it moves what is stuck in the stores, and then empties the larger ones.
-    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 9043204, 3214]
+    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 14043204, 3214]
     assert b.programs[4].len() == 34
 }
 
@@ -65,7 +65,7 @@ test "requests in conditions are granted together or given up" {
     assert run(b)? == " p0.0+r0@0.0 p3.0?2@2.0 p1.0?2@3.0 p1.1=@4.0 p0.1=@5.0 p0.2-r0@5.0 p2.0?3@5.0 p2.1-r0@5.0 p2.2-r1@5.0"
 }
 
-// The logs of the following three are those of model.py.
+// The logs of the following four are those of model.py.
 
 // Process 0 waits for an item of store 0 and gets the one that process 1 puts, when process 3
 // asks. The put of process 1 then serves process 3, whose hold of 0 is over already but whose
@@ -87,4 +87,11 @@ test "a put left in the queue of a priority store enters unheard" {
 test "gets with filters are served from the filter store" {
     let b = Blueprint { capacities: [1], programs: [[213010], [123311], [533213], [1, 4143010, 5243010]] }
     assert run(b)? == " p3.0=@1.0 p3.1>b1=0@1.0 p3.2>b1=0@1.0 p1.0?1@1.0 p1.0<b1=1:4@1.0 p0.0<b1=2:5@1.0 p2.0?2@3.0"
+}
+
+// Process 2 makes two puts in one condition. The event of the first serves process 0 only,
+// and the condition is met before process 1 has the second item.
+test "a pair of puts serves two gets one after the other" {
+    let b = Blueprint { capacities: [1], programs: [[3030], [3030], [1, 143334]] }
+    assert run(b)? == " p2.0=@1.0 p0.0<b3=1:0@1.0 p2.1?3@1.0 p2.1>b3=0@1.0 p2.1>b3=0@1.0 p1.0<b3=2:1@1.0"
 }

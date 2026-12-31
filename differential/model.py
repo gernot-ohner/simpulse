@@ -44,23 +44,25 @@ class Gen:
             self.trade(program)
 
     def trade(self, program):
-        which = self.pick(6)
+        which = self.hot if self.pick(2) == 0 else self.pick(6)
         if self.pick(4) == 0:
             putting = self.pick(2) == 0
             for _ in range(3 + self.pick(4)):
                 item = self.new_item(self.pick(2)) if putting else 0
                 program.append(DEALS * item + STORE_EITHER + 10 * which + 4 * self.pick(2))
             return
-        way = self.pick(6)
+        way = self.pick(8)
         deal = self.deal(which % 3 == 1)
         if way < 2:
             step = STORE_WAIT
         elif way == 2:
             step = STORE_RACE + self.pick(4)
-        elif way == 5:
-            step = STORE_PAIR + self.pick(6)
-        else:
+        elif way < 5:
             step = STORE_EITHER + self.pick(8)
+        else:
+            step = STORE_PAIR + self.pick(6)
+        if step >= STORE_PAIR + 3 and deal % 10 == 4:
+            self.made += 1
         program.append(DEALS * deal + step + 10 * which)
 
     def deal(self, filtering):
@@ -126,6 +128,7 @@ def generate(seed):
     g = Gen(seed)
     capacities = [1 + g.pick(2) for _ in range(3)]
     g.count = 2 + g.pick(4)
+    g.hot = g.pick(6)
     programs = [g.program() for _ in range(g.count)]
     return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29, *g.clear_stores()]]
 
@@ -171,6 +174,17 @@ def ask_store(store, deal):
     if kind == 3:
         return store.get(lambda item: item.handle == what)
     return store.put(Item(what // 10, what % 10))
+
+
+def second_of(code):
+    """The store of the second operation of a pair, and its deal."""
+    r, digit, deal = code // 10 % 10, code % 10, code // DEALS
+    if digit < 3:
+        return (r + 1) % 6, 0
+    if deal % 10 != 4:
+        return r, 0
+    handle, key = divmod(deal // 10, 10)
+    return r, 10 * (10 * (handle + 1) + 3 - key) + 4
 
 
 def leave(resource, request):
@@ -235,8 +249,8 @@ def run(capacities, programs):
                     note(f"<b{which}={ask.value.key}:{ask.value.handle}")
 
             if code % DEALS >= STORE_WAIT:
-                form, partner = kind % DEALS, (r + 1) % 6 if duration < 3 else r
-                first = ask_store(stores[r], code // DEALS)
+                form, deal = kind % DEALS, code // DEALS
+                first = ask_store(stores[r], deal)
                 if form == STORE_WAIT:
                     asks, awaited = [(r, first)], first
                 elif form == STORE_RACE:
@@ -245,7 +259,8 @@ def run(capacities, programs):
                     limit = env.timeout(duration % 4)
                     asks, awaited = [(r, first)], first | limit
                 else:
-                    limit = stores[partner].get()
+                    partner, deal = second_of(code)
+                    limit = ask_store(stores[partner], deal)
                     asks = [(r, first), (partner, limit)]
                     awaited = first & limit if duration % 3 == 0 else first | limit
                 result = yield from wait(awaited)
@@ -359,16 +374,19 @@ NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RAC
          EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next"}
 
 
+def describe_ask(r, deal):
+    what = deal // 10
+    return [f"get from b{r}", f"get key {what} from b{r}", f"get keys {what // 10}-{what % 10} from b{r}",
+            f"get item {what} from b{r}", f"put item {what // 10} key {what % 10} into b{r}"][deal % 10]
+
+
 def describe(code):
-    form, r, d, deal = code % DEALS // 100 * 100, code // 10 % 10, code % 10, code // DEALS
+    form, r, d = code % DEALS // 100 * 100, code // 10 % 10, code % 10
     if form < STORE_WAIT:
         return NAMES[form].format(r=r, d=d)
-    what = deal // 10
-    ask = [f"get from b{r}", f"get key {what} from b{r}", f"get keys {what // 10}-{what % 10} from b{r}",
-           f"get item {what} from b{r}", f"put item {what // 10} key {what % 10} into b{r}"][deal % 10]
     loser = "leave" if (d % 3 == 2 if form == STORE_PAIR else d >= 4) else "cancel"
-    return ask + {STORE_WAIT: "", STORE_RACE: f" against {d}", STORE_EITHER: f" or {d % 4} ({loser})",
-                  STORE_PAIR: f" {'or' if d % 3 else 'and'} get from b{(r + 1) % 6 if d < 3 else r}" + (f" ({loser})" if d % 3 else "")}[form]
+    return describe_ask(r, code // DEALS) + {STORE_WAIT: "", STORE_RACE: f" against {d}", STORE_EITHER: f" or {d % 4} ({loser})",
+                  STORE_PAIR: f" {'or' if d % 3 else 'and'} {describe_ask(*second_of(code))}" + (f" ({loser})" if d % 3 else "")}[form]
 
 
 def show(seed):

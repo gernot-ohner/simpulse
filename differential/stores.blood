@@ -18,9 +18,11 @@ pub const STORE_RACE: u64 = 3100
 /// The same as a condition, `operation | timeout`, with a hold of the digit modulo 4. An
 /// operation that loses is cancelled, or from 4 on it is left to happen unheard.
 pub const STORE_EITHER: u64 = 3200
-/// The operation and a get of any item from the next store, or from the same one if the digit is
-/// 3 or more, in one condition. Modulo 3 the digit is 0 for `&` and otherwise stands for `|`.
-/// The one that loses is cancelled if that is 1, and left if it is 2.
+/// The operation and a second one, in one condition. The second is a get of any item from the
+/// next store. If the digit is 3 or more, it is one from the same store, or if the first is a
+/// put, a put of the item with the next handle and the key 3 - k. Modulo 3 the digit is 0 for
+/// `&` and otherwise stands for `|`. The one that loses is cancelled if that is 1, and left if
+/// it is 2.
 pub const STORE_PAIR: u64 = 3300
 
 priv const DEALS: u64 = 10000
@@ -38,8 +40,9 @@ priv fn add_stores(mut sim: simpulse.Sim) {
 // One step on a store, in half the cases a put. One time in four it is three to six puts or
 // gets that do not wait: they are left in the queue, or cancelled, if they are not served at
 // once. That makes the lines at a store longer than one, and items with equal keys frequent.
+// Half the steps of a model are on the same store, so that its processes meet there.
 priv fn trade(mut g: Gen, mut program: Vec<u64>) {
-    let which = draw(mut g, 6)
+    let which = if draw(mut g, 2) == 0 { g.hot } else { draw(mut g, 6) }
     if draw(mut g, 4) == 0 {
         let putting = draw(mut g, 2) == 0
         for _ in 0..3 + draw(mut g, 4) {
@@ -48,15 +51,18 @@ priv fn trade(mut g: Gen, mut program: Vec<u64>) {
         }
         return
     }
-    let way = draw(mut g, 6)
+    let way = draw(mut g, 8)
     let deal = new_deal(mut g, which % 3 == 1)
     let step = match way {
         0 => STORE_WAIT,
         1 => STORE_WAIT,
         2 => STORE_RACE + draw(mut g, 4),
-        5 => STORE_PAIR + draw(mut g, 6),
-        _ => STORE_EITHER + draw(mut g, 8)
+        3 => STORE_EITHER + draw(mut g, 8),
+        4 => STORE_EITHER + draw(mut g, 8),
+        _ => STORE_PAIR + draw(mut g, 6)
     }
+    // The second put of a pair takes a handle as well.
+    if step >= STORE_PAIR + 3 && deal % 10 == 4 { g.made += 1 }
     program.push(DEALS * deal + step + 10 * which)
 }
 
@@ -95,10 +101,14 @@ priv fn clear_stores(mut g: Gen, mut program: Vec<u64>) {
 /// Whether the step with this code is an operation on a store.
 pub fn is_trade(code: u64) -> bool { code % DEALS >= STORE_WAIT }
 
-// The store of the second operation of a pair.
-priv fn partner(code: u64) -> u64 {
+// The store of the second operation of a pair, and its deal.
+priv fn partner(code: u64) -> (u64, u64) {
     let which = code / 10 % 10
-    if code % 10 < 3 { (which + 1) % 6 } else { which }
+    let deal = code / DEALS
+    if code % 10 < 3 { return ((which + 1) % 6, 0) }
+    if deal % 10 != 4 { return (which, 0) }
+    let what = deal / 10
+    (which, 10 * (10 * (what / 10 + 1) + 3 - what % 10) + 4)
 }
 
 priv fn ask_store(which: u64, deal: u64, pid: u64, mut sim: simpulse.Sim) -> simpulse.Ticket {
@@ -126,7 +136,8 @@ priv fn begin_trade(code: u64, pid: u64, mut sim: simpulse.Sim) -> Pending {
             Pending.Trade { first, second: limit, on: sim.any_of(pid, [first, limit]) }
         }
         STORE_PAIR => {
-            let second = ask_store(partner(code), 0, pid, mut sim)
+            let (other, deal) = partner(code)
+            let second = ask_store(other, deal, pid, mut sim)
             let on = if digit % 3 == 0 { sim.all_of(pid, [first, second]) } else { sim.any_of(pid, [first, second]) }
             Pending.Trade { first, second, on }
         }
@@ -210,7 +221,8 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
             }
             if form == STORE_PAIR {
                 if sim.happened(second) {
-                    note_result(at, partner(code), second, false, mut sim)
+                    let (other, deal) = partner(code)
+                    note_result(at, other, second, deal % 10 == 4, mut sim)
                 } else if digit % 3 == 1 {
                     sim.cancel(second)
                 }
