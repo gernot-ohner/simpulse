@@ -78,7 +78,7 @@ A held unit is in the process's state, so the compiler makes the arm that handle
 
 ### The end of a process
 
-A SimPy process is an event that happens when its generator returns. A state machine says `sim.end(pid, value)` in its last step instead. The process counts as ended from then on (2.10), and its end is a normal event that the kernel makes after that step, whether or not anybody waits (4.1, 4.3). An ended process is never woken again; a request it left behind is an `UncollectedGrant` when it is granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it. A process that never calls `end` is alive for `await_end` and `interrupt`; M2 models need no change.
+A SimPy process is an event that happens when its generator returns. A state machine says `sim.end(pid, value)` in its last step instead. The process counts as ended from then on (2.10), and its end is a normal event that the kernel makes after that step, whether or not anybody waits (4.1, 4.3). An ended process is never woken again; a request it left behind is an `UncollectedGrant` when it is granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it. `end` can be called from outside, `m.sim.end(pid, value)`, and then makes the end event at once. SimPy has no such call. A process that has not started yet never starts then, as in SimPy when its generator is closed before that (case `04_process_stopped_before_start`; there the end event is made only when the start event is processed). An interrupt before the start does not prevent the start: it is the younger of two urgent events. A process that never calls `end` is alive for `await_end` and `interrupt`; M2 models need no change.
 
 ### Conditions
 
