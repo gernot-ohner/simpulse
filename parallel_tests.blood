@@ -1,0 +1,158 @@
+namespace simpulse
+
+// Spec 3.7 and 4.1: the results of an experiment are the same to the last bit whatever the
+// number of workers and the order in which the replications are handed out or finish.
+
+// Every bit of the results: the records, and for each measure its name and its estimate.
+priv fn par_bits(r: Results<ExpMeasures>) -> Vec<u64> {
+    let bits: Vec<u64> = [r.records.len(), r.estimates.len(), std.f64.to_bits(r.level)]
+    for m in r.records {
+        for x in [m.wait, m.waiting, m.busy] { bits.push(std.f64.to_bits(x)) }
+    }
+    for m in r.estimates {
+        for b in std.bytes.of_str(m.name) { bits.push(b.to_u64()) }
+        match m.estimate {
+            .Ok(e) => {
+                bits.push(e.count)
+                for x in [e.mean, e.standard_error, e.level, e.half_width] { bits.push(std.f64.to_bits(x)) }
+            }
+            .Err(_) => bits.push(0),
+        }
+    }
+    bits
+}
+
+// An M/M/2 queue, 24 replications of some 150 customers.
+priv fn par_plan() -> Experiment { exp_plan(24) }
+
+priv fn par_dists() -> (Dist, Dist) fails { DistError } { (Dist.exponential(1.0 / 1.5)?, Dist.exponential(1.0)?) }
+
+@tag("native-only")
+test "parallel: 1, 2, 4 and 8 workers give every bit that the replications in turn give" {
+    let (gap, service) = par_dists()?
+    let in_turn = par_plan().run() { r => try exp_queue(2, gap, service, r) }?
+    let want = par_bits(in_turn)
+    // The replications differ, so a mix-up would show.
+    for i in 1..24 { assert in_turn.records[i] != in_turn.records[i - 1] }
+    provide { std.tasks.PoolTasks } {
+        for workers in [1u64, 2, 4, 8] {
+            for _ in 0..3 {
+                let got = par_plan().run_parallel(workers) { r => try exp_queue(2, gap, service, r) }?
+                assert par_bits(got) == want
+            }
+        }
+    }
+}
+
+@tag("native-only")
+test "parallel: the order in which the replications are handed out changes no bit" {
+    let (gap, service) = par_dists()?
+    let want = par_bits(par_plan().run() { r => try exp_queue(2, gap, service, r) }?)
+    let shuffle = RngStream.nth(RngState.default(), 77)
+    provide { std.tasks.PoolTasks } {
+        for round in 0..8 {
+            let order: Vec<u64> = [i for i in 0..24]
+            for i in 0..23 {
+                let j = i + (shuffle.next() * (24 - i).to_f64()).to_u64()
+                let (a, b) = (order[i], order[j])
+                order[i] = b
+                order[j] = a
+            }
+            let got = run_in_order(par_plan(), 1 + round % 4, order) { r => try exp_queue(2, gap, service, r) }?
+            assert par_bits(got) == want
+        }
+    }
+}
+
+@tag("native-only")
+test "parallel: replications that finish last first are put back in order" {
+    // Replication i waits until replication i + 1 is over. That takes all four at once, so
+    // this also shows that the workers work side by side.
+    let e = exp_plan(4)
+    let over = Vec.new<std.sync.Channel<u64>>()
+    for _ in 0..4 { over.push(std.sync.Channel.new<u64>(1)) }
+    let finished = std.sync.Mutex.new<Vec<u64>>([])
+    let got = provide { std.tasks.PoolTasks } {
+        try e.run_parallel(4) { r =>
+            if r.index < 3 { let _ = over[r.index + 1].recv() ?? 0 }
+            finished.with { mut v => v.push(r.index) }
+            let _ = over[r.index].send(r.index)
+            try exp_fine(r)
+        }
+    }
+    for c in move over { std.sync.Channel.release(move c) }
+    assert std.sync.Mutex.into_inner(move finished) == [3, 2, 1, 0]
+    let results = got?
+    assert results.records == [exp_made_up(i) for i in 0..4]
+    assert par_bits(results) == par_bits(e.run() { r => try exp_fine(r) }?)
+}
+
+@tag("native-only")
+test "parallel: each replication runs once" {
+    let runs: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(0u64) for _ in 0..50]
+    provide { std.tasks.PoolTasks } {
+        exp_plan(50).run_parallel(4) { r =>
+            let _ = runs[r.index].fetch_add(1, std.sync.Ordering.Relaxed)
+            try exp_fine(r)
+        }?
+    }
+    for i in 0..50 { assert runs[i].load(std.sync.Ordering.Relaxed) == 1 }
+}
+
+@tag("native-only")
+test "parallel: a failure comes out as it does in turn, the lowest index first" {
+    let cases: Vec<Vec<u64>> = [[0], [23], [7, 4, 19], [22, 21, 5]]
+    provide { std.tasks.PoolTasks } {
+        for workers in [1u64, 2, 4, 8] {
+            for bad in cases {
+                let want = try par_plan().run() { r => try exp_fails_at(bad, r) }
+                let got = try par_plan().run_parallel(workers) { r => try exp_fails_at(bad, r) }
+                assert want is .Err(a) && got is .Err(b) && a == b
+            }
+        }
+    }
+}
+
+@tag("native-only")
+test "parallel: a model error in one replication comes out with its index" {
+    let (gap, service) = par_dists()?
+    provide { std.tasks.PoolTasks } {
+        let got = try par_plan().run_parallel(3) { r => try exp_queue(if r.index == 9 { 0 } else { 2 }, gap, service, r) }
+        assert got is .Err(error) && error == ExperimentError.Failed { replication: 9, reason: "ModelError.BadCapacity" }
+    }
+}
+
+@tag("native-only")
+test "parallel: after a failure only the replications below it are run" {
+    // One worker, so it is known what comes after what.
+    let ran = std.sync.Mutex.new<Vec<u64>>([])
+    provide { std.tasks.PoolTasks } {
+        let got = try run_in_order(exp_plan(8), 1, [5, 7, 2, 6, 0, 3, 1, 4]) { r =>
+            ran.with { mut v => v.push(r.index) }
+            try exp_fails_at([5, 2, 4], r)
+        }
+        assert got is .Err(error) && error == ExperimentError.Failed { replication: 2, reason: "ExpFault { at: 2 }" }
+    }
+    assert std.sync.Mutex.into_inner(move ran) == [5, 2, 0, 1]
+}
+
+@tag("native-only")
+test "parallel: a bad description and no workers are refused before anything runs" {
+    provide { std.tasks.PoolTasks } {
+        let none = try exp_plan(3).run_parallel(0) { r => try exp_fine(r) }
+        assert none is .Err(a) && a == ExperimentError.NoWorkers
+        let level = try Experiment { level: 95.0, ..exp_plan(3) }.run_parallel(2) { r => try exp_fine(r) }
+        assert level is .Err(b) && b == ExperimentError.BadLevel
+    }
+}
+
+// The VM engine has no threads; there the tasks are fibers. A pool in a test makes it native.
+test "parallel: without a pool the results are the same" {
+    let (gap, service) = par_dists()?
+    let want = par_bits(exp_plan(5).run() { r => try exp_queue(2, gap, service, r) }?)
+    provide { std.tasks.Tasks.Deterministic } {
+        for workers in [1u64, 3, 8] {
+            assert par_bits(exp_plan(5).run_parallel(workers) { r => try exp_queue(2, gap, service, r) }?) == want
+        }
+    }
+}
