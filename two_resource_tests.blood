@@ -1,0 +1,199 @@
+namespace simpulse
+
+// Models with two resources, so that some of the work is at a resource whose index is not 0.
+// The mutations these tests guard against all pass every test that has one resource:
+//   1. the tag of a grant drops the resource, so every grant is decoded as resource 0;
+//   2. `Wake.Granted` always names resource 0;
+//   3. the unit delivered always belongs to resource 0;
+//   4. `release` always serves the queue of resource 0;
+//   5. the trace always writes resource 0.
+// Nothing here depends on the order of a release and another event of the same instant, nor
+// on sequence numbers.
+
+// One stop of a visitor: a unit of `res`, kept for `service`.
+@derive(Copy)
+priv struct Stop { res: ResourceId, service: f64 }
+
+// A process that visits one resource or two. When it is granted a unit it notes how long it
+// waited, under a key made of the resource that the wake names and its pid (see `at`).
+priv linear enum Visitor {
+    Arriving { stop: Stop, then: Option<Stop> },
+    Queued { arrived: f64, service: f64, then: Option<Stop> },
+    Serving { unit: Unit, then: Option<Stop> },
+    Done,
+}
+
+// The key for a wait of process `pid` at resource number `resource`.
+priv fn at(resource: u64, pid: u64) -> u64 { 100 * resource + pid }
+
+// Joins the queue of the stop.
+priv fn join(stop: Stop, then: Option<Stop>, pid: u64, mut sim: Sim) -> Visitor {
+    sim.request(stop.res, pid)
+    Visitor.Queued { arrived: sim.now(), service: stop.service, then }
+}
+
+impl Process for Visitor {
+    fn step(move v: Visitor, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Visitor>) -> Visitor {
+        match move v {
+            .Arriving { stop, then } => join(stop, then, pid, mut sim),
+            .Queued { arrived, service, then } => {
+                if wake is .Granted { resource } {
+                    sim.observe(at(resource.index, pid), sim.now() - arrived)
+                }
+                match sim.collect() {
+                    .Some(unit) => {
+                        sim.hold(pid, service)
+                        Visitor.Serving { unit, then }
+                    }
+                    .None => Visitor.Queued { arrived, service, then }
+                }
+            }
+            .Serving { unit, then } => {
+                sim.release(move unit)
+                if then is .Some(stop) { return join(stop, .None, pid, mut sim) }
+                Visitor.Done
+            }
+            .Done => Visitor.Done
+        }
+    }
+
+    fn close(move v: Visitor, pid: u64, mut sim: Sim) {
+        match move v {
+            .Serving { unit, then } => sim.release(move unit),
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// The wait noted under `key`, or -1.0 if there is not exactly one.
+priv fn wait_at(r: Report, key: u64) -> f64 {
+    let found: u64 = 0
+    let wait: f64 = -1.0
+    for o in r.observations {
+        if o.key == key {
+            found += 1
+            wait = o.value
+        }
+    }
+    if found == 1 { wait } else { -1.0 }
+}
+
+// The grants in a trace, sorted, as "process>resource" words. A line of the trace is
+// "time priority sequence kind process resource detail", and kind 3 is a grant.
+priv fn grants(trace: str) -> str {
+    let words: Vec<str> = []
+    for line in trace.lines() {
+        let fields = line.split(" ")
+        if fields.len() == 7 && fields[3] == "3" {
+            let process = fields[4]
+            let resource = fields[5]
+            words.push("$process>$resource")
+        }
+    }
+    words.sort()
+    std.text.join(words, " ")
+}
+
+// Four jobs arrive together at a line of two stations. Station 1 has one unit and takes 2,
+// station 2 has two units and takes 5. By hand:
+//   station 1 starts the jobs at 0, 2, 4, 6 and passes them on at 2, 4, 6, 8;
+//   station 2 starts them at 2, 4, 7 (when job 0 leaves), 9 (when job 1 leaves).
+// So the waits are 0, 2, 4, 6 and then 0, 0, 1, 1, and job 3 leaves last, at 14.
+priv fn tandem() -> Model<Visitor> {
+    let m = Model.new<Visitor>()
+    let first = m.sim.add_resource(1)
+    let second = m.sim.add_resource(2)
+    for i in 0..4 {
+        m.spawn(Visitor.Arriving { stop: Stop { res: first, service: 2.0 }, then: .Some(Stop { res: second, service: 5.0 }) })
+    }
+    m
+}
+
+// Guards against mutations 1 to 4.
+test "in a line of two stations each job waits at each station as computed by hand" {
+    let m = tandem()
+    m.run()
+    let r = Model.finish(move m)?
+    let first: Vec<f64> = [0.0, 2.0, 4.0, 6.0]
+    let second: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    for pid in 0..4 {
+        assert wait_at(r, at(0, pid)) == first[pid]
+        assert wait_at(r, at(1, pid)) == second[pid]
+    }
+    assert r.observations.len() == 8
+    assert r.now == 14.0
+    assert r.unfinished == 0
+}
+
+// Resource 0 has one unit, resource 1 has two. Pids 0, 1, 2 want resource 1 for 5, 5, 1 and
+// pids 3, 4 want resource 0 for 2, 1. So pid 2 waits until 5 and pid 4 until 2.
+priv fn two_queues() -> Model<Visitor> {
+    let m = Model.new<Visitor>()
+    let small = m.sim.add_resource(1)
+    let large = m.sim.add_resource(2)
+    m.spawn(Visitor.Arriving { stop: Stop { res: large, service: 5.0 }, then: .None })
+    m.spawn(Visitor.Arriving { stop: Stop { res: large, service: 5.0 }, then: .None })
+    m.spawn(Visitor.Arriving { stop: Stop { res: large, service: 1.0 }, then: .None })
+    m.spawn(Visitor.Arriving { stop: Stop { res: small, service: 2.0 }, then: .None })
+    m.spawn(Visitor.Arriving { stop: Stop { res: small, service: 1.0 }, then: .None })
+    m
+}
+
+// Guards against mutations 1 to 4.
+test "processes queueing at two resources are each granted a unit of their own" {
+    let m = two_queues()
+    m.run()
+    let r = Model.finish(move m)?
+    assert wait_at(r, at(1, 0)) == 0.0
+    assert wait_at(r, at(1, 1)) == 0.0
+    assert wait_at(r, at(1, 2)) == 5.0
+    assert wait_at(r, at(0, 3)) == 0.0
+    assert wait_at(r, at(0, 4)) == 2.0
+    assert r.observations.len() == 5
+    assert r.now == 6.0
+}
+
+// Guards against mutations 1, 3 and 4.
+test "in_use and queue_len are kept for each resource" {
+    let m = two_queues()
+    let small = ResourceId { index: 0 }
+    let large = ResourceId { index: 1 }
+    m.run_until(1.0)
+    assert m.sim.in_use(small) == 1
+    assert m.sim.queue_len(small) == 1
+    assert m.sim.in_use(large) == 2
+    assert m.sim.queue_len(large) == 1
+    // At 2 pid 3 gives its unit back and pid 4 gets it; nothing changes at the other.
+    m.run_until(2.5)
+    assert m.sim.in_use(small) == 1
+    assert m.sim.queue_len(small) == 0
+    assert m.sim.in_use(large) == 2
+    assert m.sim.queue_len(large) == 1
+    // At 3 pid 4 is done; at 5 pids 0 and 1 leave and pid 2 gets a unit until 6.
+    m.run_until(5.5)
+    assert m.sim.in_use(small) == 0
+    assert m.sim.in_use(large) == 1
+    assert m.sim.queue_len(large) == 0
+    m.run()
+    assert m.sim.in_use(large) == 0
+    let _ = Model.finish(move m)?
+}
+
+// Guards against mutations 1 and 5.
+test "the trace names the resource of each grant" {
+    let m = two_queues()
+    m.sim.trace.start()
+    m.run()
+    assert grants(Model.finish(move m)?.trace) == "0>1 1>1 2>1 3>0 4>0"
+}
+
+// Guards against mutation 3 where the units go back in `finish` and not in a step.
+test "finish takes back the units of both resources" {
+    let m = two_queues()
+    m.run_until(1.0)
+    let r = Model.finish(move m)?
+    assert r.units_reclaimed == 3
+    assert r.unfinished == 5
+}
