@@ -1,15 +1,16 @@
 namespace simpulse
 
-// PriorityResource and PreemptiveResource: NOT BUILT. This file is a skeleton. Every public
-// function records `ModelError.NotBuilt`; docs/m3-design.md, section 5, says what each one
-// has to do. The rules are those of sections 6 and 7 of docs/simpy-semantics.md.
+// PriorityResource and PreemptiveResource. The numbers in brackets are the rules of
+// docs/simpy-semantics.md.
 
 // What a resource with priorities has beside its `Resource`, which names it in `ranked`.
 priv struct Ranked {
     preemptive: bool,
-    // The requests in line, best key first.
-    line: Vec<Rank>,
-    // Those who have a unit, in the order of their grants.
+    // The requests in line. The best key is on top; equal keys leave in the order of the calls.
+    // A cancelled request stays until it is on top.
+    line: std.BinaryHeap<Rank>,
+    // Those who have a unit, in the order of their grants. Only a preemptive resource keeps
+    // this list, because only its units can be taken away.
     users: Vec<Rank>,
 }
 
@@ -29,38 +30,131 @@ priv struct Rank {
     since: f64,
 }
 
-/// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource`. Not built:
-/// records `ModelError.NotBuilt`.
+// Whether the key of `a` is better than that of `b`, which is SimPy's `a.key < b.key`.
+priv fn Rank.beats(a: Rank, b: Rank) -> bool {
+    if a.priority != b.priority { return a.priority < b.priority }
+    if a.time != b.time { return a.time < b.time }
+    a.preempt && !b.preempt
+}
+
+// Reversed, because std.BinaryHeap pops its greatest entry. Serial numbers grow with every
+// request, so they give the order of the calls.
+impl std.Ord for Rank {
+    fn cmp(x: Rank, y: Rank) -> std.Ordering {
+        if x.beats(y) { return .Greater }
+        if y.beats(x) { return .Less }
+        if x.serial < y.serial { .Greater } else if x.serial > y.serial { .Less } else { .Equal }
+    }
+    fn unordered(x: Rank) -> bool { false }
+}
+
+/// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource`. Processes
+/// ask for its units with `sim.request_with`. A resource without units is a model error.
 pub fn Sim.add_priority_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, false) }
 
 /// Adds a resource whose better requests take units away from worse users, SimPy's
-/// `PreemptiveResource`. Not built: records `ModelError.NotBuilt`.
+/// `PreemptiveResource`. A resource without units is a model error.
 pub fn Sim.add_preemptive_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, true) }
 
 /// Asks for a unit of a resource with priorities. A smaller number is a better priority.
-/// `Sim.request` is the same with priority 0 and `preempt`. Not built: records
-/// `ModelError.NotBuilt`.
+/// `Sim.request` is the same with priority 0 and `preempt`. For any other resource it is a
+/// model error.
 pub fn Sim.request_with(mut sim: Sim, r: ResourceId, pid: u64, priority: i64, preempt: bool) -> Ticket {
-    fault(mut sim, .NotBuilt)
-    void_ticket(pid)
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    let at = sim.resources[r.index].ranked
+    if at == NOTHING {
+        fault(mut sim, .NoPriorities { resource: r.index })
+        return void_ticket(pid)
+    }
+    let ticket = new_ask(mut sim, .Unit, r.index, pid)
+    sim.resources[r.index].waiting += 1
+    let time = sim.cal.now
+    sim.ranked[at].line.push(Rank { priority, time, preempt, slot: ticket.slot, serial: ticket.serial, pid, since: 0.0 })
+    scan_ranked(mut sim, r.index)
+    ticket
 }
 
 priv fn add_ranked(mut sim: Sim, capacity: u64, preemptive: bool) -> ResourceId {
-    fault(mut sim, .NotBuilt)
     let r = sim.add_resource(capacity)
-    sim.ranked.push(Ranked { preemptive, line: [], users: [] })
+    sim.ranked.push(Ranked { preemptive, line: std.BinaryHeap.new(), users: [] })
     sim.resources[r.index].ranked = sim.ranked.len() - 1
     r
 }
 
-// Called by the event of a release in place of `grant_next`: one scan of the queue of
-// resource `index`, which grants at most one request (6.5) and may preempt a user (7.1).
-priv fn scan_ranked(mut sim: Sim, index: u64) { fault(mut sim, .NotBuilt) }
+// One scan of the queue of resource `index`, which grants at most one request (6.5). Every
+// request and the event of every release make one.
+priv fn scan_ranked(mut sim: Sim, index: u64) {
+    let at = sim.resources[index].ranked
+    let head = loop {
+        let .Some(top) = sim.ranked[at].line.peek_cloned() else { return }
+        if sim.asks[top.slot].state != AskState.Cancelled { break top }
+        let _ = sim.ranked[at].line.pop()
+        free_ask(mut sim, top.slot)
+    }
+    if sim.resources[index].in_use < sim.resources[index].capacity {
+        sim.resources[index].in_use += 1
+    } else if !head.preempt || !preempt_worst(mut sim, index, head) {
+        return
+    }
+    let _ = sim.ranked[at].line.pop()
+    sim.resources[index].waiting -= 1
+    if sim.ranked[at].preemptive {
+        let winner = head
+        winner.since = sim.cal.now
+        sim.ranked[at].users.push(winner)
+    }
+    serve(mut sim, head.slot)
+}
+
+// Takes a unit away from the user with the greatest key, if that is greater than the key of
+// `head` (7.1), and tells it. The unit stays in use, for `head`. Returns `false` if nobody
+// loses a unit.
+priv fn preempt_worst(mut sim: Sim, index: u64, head: Rank) -> bool {
+    let at = sim.resources[index].ranked
+    // Only a preemptive resource has users here.
+    if sim.ranked[at].users.is_empty() { return false }
+    let worst: u64 = 0
+    for i in 1..sim.ranked[at].users.len() {
+        // The first of equals loses (7.3).
+        if sim.ranked[at].users[worst].beats(sim.ranked[at].users[i]) { worst = i }
+    }
+    let victim = sim.ranked[at].users[worst]
+    if !head.beats(victim) { return false }
+    let _ = sim.ranked[at].users.try_remove(worst)
+    strike(mut sim, victim)
+    preempt_user(mut sim, victim.pid, index, head.pid, victim.since)
+    if sim.error.is_some() {
+        // The victim has ended or is running. As in SimPy its unit is free by now, and the
+        // request stays in line (7.14).
+        sim.resources[index].in_use -= 1
+        return false
+    }
+    true
+}
+
+// The ask of `victim` has lost its unit. If the unit has been collected, there is no ask any
+// more, and the `Unit` is with the process.
+priv fn strike(mut sim: Sim, victim: Rank) {
+    let ask = sim.asks[victim.slot]
+    if ask.serial != victim.serial { return }
+    if ask.state == AskState.Granted { sim.asks[victim.slot].state = .Struck }
+    if ask.state == AskState.Parked {
+        unlink_parked(mut sim, victim.slot)
+        spend(mut sim, victim.slot)
+    }
+}
 
 // Called when the unit of ask `serial` goes back: strikes the ask off the users of resource
 // `index`. Returns `false` if it is no user any more, because it was preempted; its unit
 // then has a new user, and only the release event is made (7.8).
 priv fn strike_user(mut sim: Sim, index: u64, serial: u64) -> bool {
-    fault(mut sim, .NotBuilt)
-    true
+    let at = sim.resources[index].ranked
+    if !sim.ranked[at].preemptive { return true }
+    for i in 0..sim.ranked[at].users.len() {
+        if sim.ranked[at].users[i].serial == serial {
+            let _ = sim.ranked[at].users.try_remove(i)
+            return true
+        }
+    }
+    false
 }

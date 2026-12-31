@@ -1,7 +1,7 @@
 // Steady-state results for the M/M/c queue (Erlang C).
 
-// The sliders move in steps of 0.1, and products such as 3 * 0.1 are not exact
-// in binary floating point, so a load within this distance of 1 counts as 1.
+// Rates are entered in decimals or as intervals, and products such as 3 * 0.1 are not
+// exact in binary floating point, so a load within this distance of 1 counts as 1.
 const FULL_LOAD_TOLERANCE = 1e-9;
 
 export function trafficIntensity({ servers, arrivalRate, serviceRate }) {
@@ -37,4 +37,33 @@ export function erlangC(model) {
     meanSystemTime: meanWait + 1 / serviceRate,
     utilisation: rho,
   };
+}
+
+/** How many customers the line gains per time unit once it is overloaded; 0 at full load. */
+export function growthRate(model) {
+  const { servers, arrivalRate, serviceRate } = model;
+  if (Math.abs(trafficIntensity(model) - 1) <= FULL_LOAD_TOLERANCE) return 0;
+  return arrivalRate - servers * serviceRate;
+}
+
+/** The fewest servers with which the line settles. */
+export function smallestStableServers({ arrivalRate, serviceRate }) {
+  let servers = Math.max(1, Math.floor(arrivalRate / serviceRate));
+  while (!hasSteadyState({ servers, arrivalRate, serviceRate })) servers++;
+  return servers;
+}
+
+/**
+ * Steady-state values around the present number of servers: one fewer to two more, or the
+ * first three numbers that keep up when the present one does not. At most `maxServers`.
+ */
+export function staffing(model, maxServers) {
+  const first = Math.max(model.servers - 1, smallestStableServers(model));
+  const last = Math.min(maxServers, Math.max(model.servers, first) + 2);
+  const rows = [];
+  for (let servers = first; servers <= last; servers++) {
+    const { probabilityOfWaiting, meanWait } = erlangC({ ...model, servers });
+    rows.push({ servers, current: servers === model.servers, probabilityOfWaiting, meanWait });
+  }
+  return rows;
 }

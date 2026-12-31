@@ -1,4 +1,4 @@
-// The picture at the top of the page: one roped line folding towards the servers.
+// The picture of the queue: one roped line folding towards the servers.
 import { svgElement } from './charts.js';
 
 const ROWS = 3;
@@ -7,7 +7,8 @@ const TURN = ROW_GAP / 2;
 const DOT_SPACING = 16;
 const DOT_RADIUS = 5.5;
 const EDGE = 11; // half the rope lane's width
-const SERVER_SIZE = 20;
+const SERVER_SHARE = 0.72; // of the gap between servers, so the squares do not touch
+const MOST_WIDTH_FOR_SERVERS = 0.4; // many servers are drawn smaller, to leave room for the line
 const HEIGHT = ROW_GAP * (ROWS - 1) + 2 * EDGE;
 
 const rowY = (row) => EDGE + row * ROW_GAP;
@@ -54,7 +55,9 @@ export function drawLane(host, { servers, inSystem }) {
   const serving = Math.min(servers, inSystem);
   const waiting = inSystem - serving;
   const columns = Math.ceil(servers / ROWS);
-  const serversWidth = columns * ROW_GAP;
+  const gap = Math.min(ROW_GAP, (width * MOST_WIDTH_FOR_SERVERS) / columns);
+  const size = gap * SERVER_SHARE;
+  const serversWidth = columns * gap;
   const length = width - serversWidth - 14;
   const svg = svgElement('svg', { width, height: HEIGHT, 'aria-hidden': 'true' });
 
@@ -74,10 +77,10 @@ export function drawLane(host, { servers, inSystem }) {
     svg.append(svgElement('circle', { class: 'person', cx, cy, r: DOT_RADIUS }));
   }
   for (let i = 0; i < servers; i++) {
-    const x = length + 14 + Math.floor(i / ROWS) * ROW_GAP + (ROW_GAP - SERVER_SIZE) / 2;
-    const y = rowY(ROWS - 1 - (i % ROWS)) - SERVER_SIZE / 2;
+    const x = length + 14 + Math.floor(i / ROWS) * gap + (gap - size) / 2;
+    const y = rowY(ROWS - 1 - (i % ROWS)) - size / 2;
     svg.append(
-      svgElement('rect', { class: i < serving ? 'server busy' : 'server', x, y, width: SERVER_SIZE, height: SERVER_SIZE, rx: 3 }),
+      svgElement('rect', { class: i < serving ? 'server busy' : 'server', x, y, width: size, height: size, rx: 3 }),
     );
   }
   host.replaceChildren(svg);
