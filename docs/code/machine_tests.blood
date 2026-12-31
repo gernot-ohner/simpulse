@@ -1,0 +1,32 @@
+namespace shop
+
+@derive(Copy)
+enum Machine { Starting, Working, Pausing }
+
+impl simpulse.Process for Machine {
+    fn step(move m: Machine, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Machine>) -> Machine {
+        match m {
+            .Starting | .Pausing => {
+                sim.hold(pid, 5.0)
+                Machine.Working
+            }
+            .Working => {
+                sim.observe(0, sim.now())
+                sim.hold(pid, 1.0)
+                Machine.Pausing
+            }
+        }
+    }
+
+    fn close(move m: Machine, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+test "a machine works for 5 and pauses for 1" {
+    let m = simpulse.Model.new<Machine>()
+    m.spawn(Machine.Starting)
+    m.run_until(20.0)
+    let report = simpulse.Model.finish(move m)?
+    let pauses = ""
+    for o in report.observations { pauses.push("pause at ${o.value}\n") }
+    assert pauses == "pause at 5.0\npause at 11.0\npause at 17.0\n"
+}

@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Fails when README.md or docs/simpy-to-simpulse.md says something about code that is not so.
+
+  ci/check_docs.py          needs `blood` on PATH, or BLOOD=path
+
+1. A code block after one of these comments is compared with the repository:
+     <!-- code: PATH -->            the block is the whole file
+     <!-- code: PATH as NAME -->    the same, but for the namespace, which is NAME in the block
+     <!-- part of: PATH -->         the block is a run of lines of the file, indentation aside
+     <!-- output of: ENTRY -->      the block is what `blood run ENTRY` prints
+2. Every name of the library in simpy-to-simpulse.md exists in `blood map --sig 'simpulse.*'`: functions,
+   types, variants and public fields. The SimPy column and Python blocks are left out.
+3. Every piece of code in the simpulse column of that page is in docs/code, word for word. That is a
+   package of the workspace, so `blood check` has compiled it.
+4. The install command of the README, with a clone of the last commit in place of GitHub, gives a new
+   package in which `blood check` accepts the first model.
+
+ci/check_docs_tests.py plants a fault for each check.
+"""
+import difflib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+README = 'README.md'
+TABLE = 'docs/simpy-to-simpulse.md'
+CODE = 'docs/code'
+# Without these the first check would pass on a page that has lost its comments.
+REQUIRED = {
+    README: ['code: docs/code/main.blood', 'output of: shop.main', 'code: docs/code/calendar.blood as app', 'output of: shop.calendar.main'],
+    TABLE: ['part of: docs/code/machine_tests.blood', 'part of: docs/code/patience_tests.blood'],
+}
+
+MARKER = re.compile(r'^<!-- (code|part of|output of): (\S+)(?: as (\w+))? -->$')
+FENCE = re.compile(r'^```(\w*)$')
+# What a variable of this name is in the examples.
+RECEIVERS = {'sim': 'Sim', 'm': 'Model', 'c': None, 'report': 'Report', 'stream': 'RngStream', 'experiment': 'Experiment', 'results': 'Results'}
+# Variants that are not the library's.
+STANDARD = {'Some', 'None', 'Ok', 'Err'}
+
+
+# --- 1. Blocks that are copies ---
+
+def dedent(lines):
+    return [line.strip() for line in lines]
+
+
+def embed_problems(page, text, read, run):
+    """`read` gives the text of a file of the repository, `run` what a program prints."""
+    lines = text.split('\n')
+    problems = []
+    for i, line in enumerate(lines):
+        if not re.match(r'^<!-- [\w ]+: ', line):
+            continue
+        where = f'{page}:{i + 1}'
+        marker = MARKER.match(line)
+        if not marker:
+            problems.append(f'{where}: a comment that this script does not know: {line}')
+            continue
+        if i + 1 == len(lines) or not FENCE.match(lines[i + 1]) or '```' not in lines[i + 2:]:
+            problems.append(f'{where}: no code block follows {line}')
+            continue
+        block = lines[i + 2:lines.index('```', i + 2)]
+        kind, source, namespace = marker.groups()
+        want = (run(source) if kind == 'output of' else read(source)).rstrip('\n').split('\n')
+        if kind == 'part of':
+            have, inside = dedent(block), dedent(want)
+            if not have or not any(inside[k:k + len(have)] == have for k in range(len(inside))):
+                missing = next((b for b in have if b not in inside), 'the lines are there, but not in this order')
+                problems.append(f'{where}: not a part of {source}: {missing}')
+            continue
+        if kind == 'output of':
+            block, want = [line.rstrip() for line in block], [line.rstrip() for line in want]
+        if namespace:
+            want[0] = f'namespace {namespace}'
+        if block != want:
+            diff = '\n'.join(difflib.unified_diff(want, block, source, f'{page}, the block', lineterm='', n=0))
+            problems.append(f'{where}: the block differs from {source}\n{diff}')
+    return problems
+
+
+def missing_markers(page, text, required):
+    return [f'{page}: the block <!-- {marker} --> is gone' for marker in required if f'<!-- {marker} -->' not in text]
+
+
+# --- 2. Names ---
+
+def variants_in(source):
+    """The variants of the enums in a source text, one to a line or all on the line of the enum."""
+    on_one_line = ','.join(re.findall(r'\benum \w+ \{ (.*) \}$', source, re.M))
+    return set(re.findall(r'^    ([A-Z]\w*)\b.*,$', source, re.M)) | set(re.findall(r'(?:^|, *)([A-Z]\w*)', on_one_line))
+
+
+class Library:
+    """The public names of simpulse. `signatures` is what `blood map --sig` prints, `sources` what `blood show`
+    prints for the types."""
+
+    def __init__(self, signatures, sources):
+        self.functions = set(re.findall(r'^  pub fn simpulse\.([\w.]+)', signatures, re.M))
+        self.types = {name: set() for name in self.type_names(signatures)}
+        if not self.functions or not self.types:
+            sys.exit("no names in what `blood map --sig 'simpulse.*'` printed")
+        for name in self.functions:
+            owner, _, member = name.rpartition('.')
+            if owner in self.types:
+                self.types[owner].add(member)
+        self.variants = set(STANDARD)
+        for section in re.split(r'^// simpulse\.', sources, flags=re.M)[1:]:
+            name = re.match(r'[\w.]+', section).group()
+            body = re.findall(r'^ *\d+ \| (.*)$', section, re.M)
+            variants = variants_in('\n'.join(body))
+            fields = {m.group(1) for line in body if (m := re.match(r'    (?:pub (\w+):|)', line)) and m.group(1)}
+            methods = {m.group(1) for line in body if (m := re.match(r'    fn (\w+)', line))}
+            fields |= {field for line in body for field in re.findall(r'\{ pub (\w+):', line)}
+            self.types.setdefault(name, set()).update(variants | fields | methods)
+            self.variants |= variants
+
+    @staticmethod
+    def type_names(signatures):
+        return re.findall(r'^  pub (?:linear )?(?:struct|enum|trait) simpulse\.([\w.]+)', signatures, re.M)
+
+
+def unknown_names(code, library, own=frozenset()):
+    """The names in a piece of code that the library does not have. `own` are the types and variants of the examples."""
+    unknown = set()
+    for name, member in re.findall(r'\bsimpulse\.(\w+)(?:\.(\w+))?', code):
+        if name not in library.types and name not in library.functions:
+            unknown.add(f'simpulse.{name}')
+        elif member and member not in library.types.get(name, ()):
+            unknown.add(f'simpulse.{name}.{member}')
+    for name, member in re.findall(r'(?<![\w.])([A-Z]\w*)\.(\w+)', code):
+        if name not in own and member not in library.types.get(name, ()):
+            unknown.add(f'{name}.{member}')
+    for variant in re.findall(r'(?<![\w.)\]])\.([A-Z]\w*)', code):
+        if variant not in library.variants and variant not in own:
+            unknown.add(f'.{variant}')
+    for receiver, member in re.findall(r'\b(\w+)\.(?=([a-z]\w*))', code):
+        owner = RECEIVERS.get(receiver)
+        if owner and member not in library.types.get(owner, ()):
+            unknown.add(f'{receiver}.{member}')
+    return sorted(unknown)
+
+
+def cells(line):
+    """The cells of a line of a table. `\\|` is a character of a cell."""
+    return [cell.strip().replace('\\|', '|') for cell in re.split(r'(?<!\\)\|', line.strip())[1:-1]]
+
+
+def spans(text):
+    return re.findall(r'`([^`]+)`', text)
+
+
+def parse(text):
+    """Yields (line number, kind, text) for each part of a page that can name the library: a 'block' of
+    Blood, a line of 'prose', the 'simpulse' column, and the 'notes', which are any other column but SimPy's."""
+    language, header = None, None
+    for number, line in enumerate(text.split('\n'), 1):
+        fence = re.match(r'^```(\w*)', line)
+        if fence:
+            language = None if language is not None else fence.group(1)
+        elif language is not None:
+            if language != 'python':
+                yield number, 'block', line
+        elif not line.startswith('|'):
+            header = None
+            yield number, 'prose', line
+        elif header is None:
+            header = cells(line)
+        elif not re.match(r'^[|\s:-]+$', line):
+            for title, cell in zip(header, cells(line)):
+                if not title.startswith('SimPy'):
+                    yield number, 'simpulse' if title == 'simpulse' else 'notes', cell
+
+
+def name_problems(page, text, library, own=frozenset()):
+    problems = []
+    for number, kind, part in parse(text):
+        for code in [part.split('//')[0]] if kind == 'block' else spans(part):
+            unknown = unknown_names(code, library, own)
+            if unknown:
+                problems.append(f'{page}:{number}: the library has no {", ".join(unknown)}: {code.strip()}')
+    return problems
+
+
+# --- 3. Code that has been compiled ---
+
+def compiled_problems(page, text, sources):
+    code = '\n'.join(re.sub(r'//.*', '', source) for source in sources)
+    problems, seen = [], 0
+    for number, kind, part in parse(text):
+        for span in spans(part) if kind == 'simpulse' else []:
+            seen += 1
+            if not re.search(r'(?<!\w)' + re.escape(span) + r'(?!\w)', code):
+                problems.append(f'{page}:{number}: not in {CODE}, so nothing compiles it: {span}')
+    if not seen:
+        problems.append(f'{page}: no table with a simpulse column')
+    return problems
+
+
+# --- 4. The install command ---
+
+def install_flags(text):
+    """What follows the address in the first `blood pkg add` of the page, or None if there is no such line."""
+    command = re.search(r'^blood pkg add github:\S+@v\S+(.*)$', text, re.M)
+    return command.group(1).split() if command else None
+
+
+def install_problems(page, text, blood):
+    flags = install_flags(text)
+    if flags is None:
+        return [f'{page}: no line `blood pkg add github:...@v...`']
+    with tempfile.TemporaryDirectory() as folder:
+        def run(*args, cwd=folder):
+            done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300, env={**os.environ, 'BLOOD_PKG_ALLOW_LOCAL': '1'})
+            return done.returncode, done.stdout + done.stderr
+        clone = f'{folder}/simpulse.git'
+        head = run('git', 'rev-parse', 'HEAD', cwd=ROOT)[1].strip()
+        shop = f'{folder}/shop'
+        steps = [
+            (['git', 'clone', '-q', '--bare', str(ROOT), clone], folder),
+            ([blood, 'new', 'shop'], folder),
+            ([blood, 'pkg', 'add', f'file://{clone}', '--name', 'simpulse', '--rev', head, *flags], shop),
+            ([blood, 'check'], shop),
+        ]
+        for command, cwd in steps:
+            if command[1:] == ['check']:
+                Path(shop, 'main.blood').write_text((ROOT / CODE / 'main.blood').read_text())
+            code, output = run(*command, cwd=cwd)
+            if code != 0:
+                return [f'{page}: the install command does not work in a new package: {" ".join(command[1:4])} failed\n{output}']
+    return []
+
+
+def main():
+    blood = os.environ.get('BLOOD', 'blood')
+
+    def call(*args):
+        done = subprocess.run([blood, *args], cwd=ROOT, capture_output=True, text=True, timeout=300)
+        if done.returncode != 0:
+            sys.exit(f'blood {" ".join(args)} failed:\n{done.stdout}{done.stderr}')
+        return done.stdout
+
+    def read(path):
+        return (ROOT / path).read_text()
+
+    if f'"{CODE}"' not in read('workspace.blood'):
+        sys.exit(f'{CODE} is not in workspace.blood, so nothing compiles it')
+    signatures = call('map', '--sig', 'simpulse.*')
+    library = Library(signatures, call('show', *(f'simpulse.{name}' for name in Library.type_names(signatures))))
+    sources = [path.read_text() for path in sorted((ROOT / CODE).glob('*.blood'))]
+    own = set(re.findall(r'\b(?:struct|enum) (\w+)', '\n'.join(sources))) | variants_in('\n'.join(sources))
+    problems = []
+    for page, required in REQUIRED.items():
+        text = read(page)
+        problems += missing_markers(page, text, required)
+        problems += embed_problems(page, text, read, lambda entry: call('run', entry))
+    table = read(TABLE)
+    problems += name_problems(TABLE, table, library, own)
+    problems += compiled_problems(TABLE, table, sources)
+    problems += install_problems(README, read(README), blood)
+    if problems:
+        sys.exit('\n'.join(problems))
+    count = sum(len(spans(part)) for _, kind, part in parse(table) if kind == 'simpulse')
+    print(f'ok: the marked blocks of {" and ".join(REQUIRED)}, and {count} pieces of code in the table; the install command works')
+
+
+if __name__ == '__main__':
+    main()
