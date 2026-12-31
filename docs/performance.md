@@ -1,11 +1,14 @@
 # Kernel performance
 
-Measured on 30 December 2026 with Blood 0.0.28 on Apple arm64. The branch starts from
-`m3-parity` at `f66a18c`. "M2" is `main` at that time.
+Measured on 30 December 2026 with Blood 0.0.28 on Apple arm64. The optimisations were made on the
+branch `kernel-speed`, which starts from `m3-parity` at `f66a18c`, before the stores and before the
+fixes of two reviews. They are now merged with the kernel that has both. In this document "main" is
+`d7d36f1`, that kernel without the optimisations; "branch" is `kernel-speed` by itself; "merged" is
+`beefd30`; and "now" is `ec2c2b6`, which has one more change. "M2" is the kernel before M3, with
+figures measured when the branch was made.
 
-For 1,000,000 customers in `examples/queue`, the M3 kernel executed 43 % more instructions than
-M2 and took about 20 % longer. The kernel on this branch executes 15 % fewer than M2 and takes
-about 40 % less time than M2.
+For 1,000,000 customers in `examples/queue` the kernel executes 38 % fewer instructions than main and
+10 % fewer than M2, and takes about 120 ms where main takes about 260.
 
 ## Benchmarks
 
@@ -19,27 +22,66 @@ about 40 % less time than M2.
 blood profile queue.main --no-checksum -- 1000000
 blood profile bench.main --no-checksum -- renege 1000000
 blood profile bench.main --no-checksum -- fanout 1000000
+blood profile bench.single.main --no-checksum -- hold 1000000      # or spawn, request
 blood build bench.main -o /tmp/bench && /tmp/bench fanout 5000000   # prints run_ms
 ```
 
 `blood profile` reports instructions, cycles, allocations and buffer copies. Instruction counts
-repeat to within 0.5 %. They cover the whole program: about 13 million are the start of the
-program, and about 90 million of the queue program are its own input and check.
+repeat to within 0.5 %, and are a little higher if the machine is busy. They cover the whole program:
+about 13 million are the start of the program, and about 90 million of the queue program are its own
+input and check.
 
 **Look at the cycles or the time too.** One change here saved 6 % of the instructions of the
 fan-out and made it about 30 % slower (see "Taken back").
 
 `bench/trace_tests.blood` compares a checksum of the trace, the report and the observations of
-each benchmark at a small size with the value from the untuned kernel.
+each benchmark at a small size with the value from the untuned kernel. The numbers were recorded at
+`f66a18c`. Main gives the same ones: its fixes do not touch what these three models do.
 
 ## Results
 
-Instructions for 1,000,000 units, after each commit:
+Instructions for 1,000,000 units:
 
 | state | queue | renege | fan-out |
 |---|---|---|---|
-| M2 (`main`) | 2.331 B | – | – |
-| M3 before | 3.344 B | 5.368 B | 413.1 M |
+| M2 | 2.331 B | – | – |
+| main | 3.411 B | 5.790 B | 436.2 M |
+| merged | 2.227 B | 3.629 B | 371.2 M |
+| now | **2.102 B** | **3.634 B** | **371.3 M** |
+| change from main | −38 % | −37 % | −15 % |
+| for comparison: the branch, without the fixes | 1.980 B | 3.188 B | 343.1 M |
+
+Cycles, allocations and buffer copies:
+
+| | queue | renege | fan-out |
+|---|---|---|---|
+| cycles, M2 | 631 M | – | – |
+| cycles, main | 849 M | 1,807 M | 65.2 M |
+| cycles, now | 414 M | 892 M | 60.4 M |
+| allocations, main | 1.00 M | 2.00 M | 97 |
+| allocations, now | 125 | 124 | 75 |
+| buffer copies, main and now | 2 | 0 | 0 |
+
+The two copies in the queue program are of its own input lists.
+
+Time in ms, median of five interleaved runs, at a load of about 3.5 on 8 cores:
+
+| | queue, 1 M | renege, 1 M | fan-out, 5 M |
+|---|---|---|---|
+| main | 261 | 560 | 96 |
+| merged | 130 | 270 | 87 |
+| now | 120 | 271 | 88 |
+
+M2 took 188 ms for the queue, on another occasion and a busier machine.
+
+### What each commit gave
+
+Instructions for 1,000,000 units after each commit, measured on the branch, whose base executed less
+than main does. The steps were not measured one by one on the merged kernel.
+
+| state | queue | renege | fan-out |
+|---|---|---|---|
+| base `f66a18c` | 3.344 B | 5.368 B | 413.1 M |
 | `0c759f2` events at the current time skip the heap | 2.658 B | 4.224 B | 416.4 M |
 | `9a77920` first listener taken directly | 2.662 B | 4.224 B | 379.1 M |
 | `db6a6a6` new listener written once (taken back below) | 2.666 B | 4.234 B | 356.6 M |
@@ -52,60 +94,70 @@ Instructions for 1,000,000 units, after each commit:
 | `e781f2e` a slot is released inline | 2.129 B | 3.403 B | 323.4 M |
 | `283daaf` `next_entry` inline | 1.996 B | 3.201 B | 323.2 M |
 | `77ad58f` `db6a6a6` taken back | **1.984 B** | **3.189 B** | **343.2 M** |
-| change from M3 before | −41 % | −41 % | −17 % |
+| change from the base | −41 % | −41 % | −17 % |
 
 Two kept commits cost the fan-out a little: `0c759f2` +0.8 % and `4ab66eb` +0.7 % instructions.
 Its time did not change measurably with either.
 
-Cycles, allocations and buffer copies for 1,000,000 units:
+## The merge
 
-| | queue | renege | fan-out |
-|---|---|---|---|
-| cycles, M2 | 631 M | – | – |
-| cycles, M3 before | 743 M | 1,712 M | 60.1 M |
-| cycles, now | 404 M | 838 M | 55.9 M |
-| allocations, M2 | 1.00 M | – | – |
-| allocations, M3 before | 1.00 M | 2.00 M | under 100 |
-| allocations, now | 125 | 125 | 75 |
-| buffer copies, before and now | 2 | 0 | 0 |
+All of these are in the merged kernel. Most went in as they were. Written again for the new code:
 
-The two copies in the queue program are of its own input lists.
+- **First listener taken directly** (`9a77920`). The listener is taken off the head of the line in
+  the same way. The ticket in the news is now that of the first listener of the wait
+  (`Listener.home`), because a wait can have several.
+- **A new member is looked up once** (`6d15816`). `new_group` finds out whether a wait is over and
+  tells `enlist`, as before. The other half of the commit handed the link to `unjoin`, a function
+  that the fixes have removed, so it has no counterpart.
 
-Time in ms, median of five interleaved runs. The machine was busy (load about 9 on 8 cores):
+Nothing was dropped, except that `db6a6a6` stays taken back. The new code of the fixes (`strike`,
+`leave_ask`, the stores and the containers) makes its events with `post` too, by way of `serve`,
+`announce_release` and `preempt_user`.
 
-| | queue, 1 M | renege, 1 M | fan-out, 5 M |
-|---|---|---|---|
-| M2 | 188 | – | – |
-| M3 before | 225 | 524 | 87 |
-| now | 112 | 248 | 78 |
+One change was made after the merge:
 
-## Where the slowdown came from
+- **The result of a container or a store out of line** (`ec2c2b6`). With the stores, the compiler
+  had put `execute_result` and much of what it calls into `Model.execute`, whose frame was 976 bytes
+  with about 200 spills, on the way of every event. With `@inline(never)` the queue went from 2.227
+  to 2.104 B (−5.5 %).
+  The others stayed within the 0.5 % to which the measurement repeats.
 
-From the bookkeeping of the process layer. The heap, its entries and the number of events (4,000,001
-for the queue) are the same in M2 and M3. Three small models that do only one thing show what each
-operation costs, in instructions and, in brackets, cycles. The process itself is included:
+## What the operations cost
 
-| | M2 | M3 before | now |
-|---|---|---|---|
-| hold and wake | 211 (28) | 434 (71) | 313 (47) |
-| spawn and start | 488 (99) | 734 (163) | 370 (91) |
-| request, grant, collect, release | 515 (96) | 1,154 (186) | 707 (102) |
+Three small models that do only one thing show the cost of each operation, in instructions and, in
+brackets, cycles. The process itself is included, the start of the program is not
+(`bench/single/main.blood`):
 
-- **Requests** grew most. In M2 a request was a pid in a queue. In M3 it is a record in a table, with
-  a ticket and a link, that is parked with its process until the unit is collected.
-- **Holds** got a ticket, a link that says who hears of them, and checks of who may wait.
-- **Every wake** looked for signals that are over, in models without signals too. That alone was
-  about 150 instructions for each customer of the queue, of about 1,010 that M3 had added.
+| | base `f66a18c` | main | merged | now | branch |
+|---|---|---|---|---|---|
+| hold and wake | 417 (65) | 411 (89) | 354 (55) | 328 (49) | 294 (43) |
+| spawn and start | 680 (131) | 716 (169) | 386 (88) | 360 (82) | 316 (75) |
+| request, grant, collect, release | 1,117 (176) | 1,132 (239) | 790 (117) | 730 (102) | 701 (102) |
 
-Much of what this branch wins back is cost that M2 had as well: grants and releases that are due at
-once went through the heap, heap entries had 56 bytes, and every step that spawned a process allocated
-a list. So the queue is faster than in M2, but **a hold and a request still cost more than in M2**.
+An earlier version of this document had such a table with M2 in it, made with other test programs that
+were not kept: 211 instructions for a hold, 488 for a spawn and 515 for a request, where `f66a18c` had
+434, 734 and 1,154 in the same programs. So a spawn costs less than in M2, but **a hold and a
+request still cost more**: in M2 a request was a pid in a queue, and now it is a record in a table,
+with a ticket and a link, that is parked with its process until the unit is collected. A hold got a
+ticket, a link that says who hears of it, and checks of who may wait.
 
-A sample of the queue program before the first change showed these functions on top, by time
-(1,896 samples): `BinaryHeap.replace_slot` 23 %, `next_entry` 9 %, `memmove` 6 %, `Model.step` 6 %,
-`BinaryHeap.sift_down_floyd4` 5 %. The sampler timed out for renege and fan-out on the busy machine,
-so there is no such list for them. The work there was guided by the machine code and by small
-experiments.
+### What the fixes added
+
+The kernel executes more than the branch did: about 120 instructions for each customer of the queue and
+about 450 for each customer of renege, half of whom give up. Samples of both
+with 5 M customers show where they went, roughly (500 and 1,100 samples). No single function stands
+out:
+
+- Asks: `new_ask`, `park`, `unlink_parked`, `unpark`, `free_ask`, `put_before` and `leave_conditions`
+  together are about 9 % of the time of the queue, and were about 4 % on the branch. The lists of
+  parked and kept asks are doubly linked, and a freed ask leaves its conditions.
+- Conditions: `new_group`, `settle`, `tell_conditions`, `leave_conditions`, `owns`, `is_over`, `joined`
+  and `set_link` together are about 12 % of the time of renege. The functions with the same work were
+  about 9 % on the branch.
+- `Life` grew from 32 to 48 bytes for `kept` and `lost`. That is part of the cost of a spawn, and of
+  the memory: 1,000,000 spawns take 156 MB instead of 126.
+- The checks of resource ids do not show up in the samples. They are inline, so a small cost would be
+  hidden in their callers.
 
 ## Taken back
 
@@ -120,6 +172,18 @@ The same timing of every commit showed no other loss.
 ## Ideas that failed
 
 A change had to save 2 % of the instructions of one benchmark and lose on none.
+
+On the merged kernel:
+
+| idea | result |
+|---|---|
+| `execute_struck`, `execute_grant`, `execute_signal`, `execute_met` or `wake_ready` out of line too | nothing beyond `execute_result`, renege up to +1 % |
+| `enlist`: a wait that is in no condition yet gets its link without `tidy` and `joined` | renege −1.8 % (seven interleaved runs), others 0 |
+| `enlist`: ask what a wait has brought only if it is over | no effect |
+| `Model.run` and `Model.finish` out of line | queue −0.6 %, renege −0.6 % |
+| `ear_of`, `tell_conditions`, `leave_conditions`: a short way for one condition; `drop_member` leaves early | no effect |
+
+The work stopped there, after more than three failures in a row. On the branch:
 
 | idea | result |
 |---|---|
@@ -137,11 +201,25 @@ The work stopped after four failures in a row.
 
 ## What to try next
 
-- The early exit in `drop_member` and the four inline helpers together. Each is small and safe,
-  and just under the bar.
+- The short way in `enlist`, `Model.run` out of line, and the four inline helpers of the last table
+  together. Each is small and safe, and just under the bar.
+- Make `Life` smaller again. `kept` and `lost` are rarely used and could be in a table of their own.
 - Grant a free unit without putting the request into the queue first. In the queue benchmark only
   about 9 % of the requests find a free unit, so a less loaded model should be measured too.
 - Do not put a granted unit into the list of its process if the process collects it in the same step.
 - Find out why `db6a6a6` is slow. The answer may apply to other small records.
 - Measure a model with many holds pending at once. The queue and the fan-out have only a few.
-- Holds: they still cost about 100 instructions more than in M2.
+
+## Open points
+
+- **`Calendar.now` can be written.** It is a public field. The events that `post` makes carry no time:
+  they are at the current time, so whoever writes `now` while there are any moves them, and they no
+  longer come in the right order with the events of the heap. No program outside the library can get
+  there: `post` is private, only `Sim` uses it, and the compiler refuses a write to `sim.cal` from
+  another package (`sealed_field_write`, verified). Inside the library only `next_entry` may move the
+  clock; `Model.finish` sets it back when the event list has been emptied. A private field with a
+  function to read it would settle this, but it changes the public interface.
+- **What the optimisations assume about slots.** An event made with `post` cannot be cancelled and
+  names its ask, condition, signal, resource or process by index alone. That record must not be used
+  for anything else before the event has been executed. `Model.adopt` appends new processes, so
+  a pid has to be the position in `procs`; the check for `BadSpawn` compares the two lengths.
