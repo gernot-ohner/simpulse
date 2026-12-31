@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[waiter]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=3 Interruption[p]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=1 eid=4 Process[p]
+0.0 env process prio=0 eid=1 Initialize[waiter]
+0.0 env process prio=0 eid=2 Initialize[p]
+0.0 hit started
+0.0 env schedule at=1.0 prio=1 eid=5 Timeout[p]
+0.0 env process prio=0 eid=3 Interruption[p]
+0.0 hit interrupted
+0.0 env schedule at=0.0 prio=1 eid=6 Process[p]
+0.0 env process prio=1 eid=4 Process[p]
+0.0 waiter resumed value=None
+0.0 env schedule at=0.0 prio=1 eid=7 Process[waiter]
+0.0 env process prio=1 eid=6 Process[p]
+0.0 env process prio=1 eid=7 Process[waiter]
+1.0 env process prio=1 eid=5 Timeout[p]
+1.0 main run-returned None

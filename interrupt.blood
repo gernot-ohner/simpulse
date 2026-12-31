@@ -86,6 +86,9 @@ priv fn wake_of(blow: Blow) -> Wake {
 /// (`sim.await_end`) are woken with `value` by a normal event, which is made when the step
 /// returns.
 ///
+/// It can also be called from outside, between two runs. The event is made at once then, and a
+/// process that has not started yet never does.
+///
 /// A process that never calls this counts as alive: it can be interrupted, and whoever waits
 /// for its end waits for ever.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {

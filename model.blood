@@ -98,7 +98,11 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
         return 0
     }
     if kind == KIND_GRANTED { return m.execute_grant(e, index) }
-    if kind == KIND_START { return m.wake(e, e.target, .Start) }
+    if kind == KIND_START {
+        // It can have been ended from outside in the meantime.
+        if m.sim.lives[e.target].ended { return 0 }
+        return m.wake(e, e.target, .Start)
+    }
     if kind == KIND_INTERRUPTED {
         // Every interrupt has an entry, so there is one here.
         let .Some(blow) = m.sim.blows.pop_front() else { return 0 }

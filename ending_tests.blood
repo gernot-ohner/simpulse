@@ -1,0 +1,19 @@
+namespace simpulse
+
+// The end of a process that `sim.end` is called for from outside.
+
+// Case 04_process_stopped_before_start. Process 0 is ended before it starts, process 1 waits for
+// its end, and process 2 is interrupted before it starts.
+test "a process that is ended before it starts never runs" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep], [.Await { pid: 0, to: 1 }, .Sleep, .End], [.Hold { d: 1.0, to: 1 }, .Sleep, .End]])
+    m.sim.end(0, 7.0)
+    m.sim.interrupt(2, 5.0)
+    m.run()
+    assert play_words(m.sim) == "2:hit0 1:ended1 "
+    assert m.sim.has_ended(0) && m.sim.has_ended(2)
+    let r = Model.finish(move m)?
+    assert r.now == 1.0
+    // Two starts, the interrupt and the end of process 0. None is for process 0.
+    assert r.events == 4
+    assert r.unfinished == 0
+}
