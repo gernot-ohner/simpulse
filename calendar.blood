@@ -190,6 +190,8 @@ pub fn Calendar.cancel<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id
     true
 }
 
+// Inline, because every event that comes out of the heap is released.
+@inline(always)
 priv fn Calendar.release<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, slot: u64, stop: bool) {
     c.slots[slot] = 0
     c.free.push(slot)
