@@ -381,6 +381,17 @@ The differential test of section 4.4 is checked by faults planted in the library
 | A request that lost in a condition is granted without a wake | the run ends in a model error |
 | A condition or a signal wakes a process that was interrupted | the program stops at an assertion |
 | `happened` is true for a request that is granted and not processed | the program stops at an assertion |
+| Conditions: of the conditions that a ticket is in, only the first hears of it | 1,074 |
+| Conditions: a ticket leaves the others when it joins a new one | 1,075 |
+| Conditions: only the end of the first condition around it kills an inner one | 1 |
+| Conditions: `any_of` with one member that is over is not met | 779 |
+| Conditions: a member of a dead condition cannot be used again | 7 |
+| Conditions: a unit that comes for a condition wakes a process that is away from it | 3 |
+| Conditions: a `cancel` that comes too late is not noted | the program stops at an assertion |
+| Conditions: giving one up before it is decided kills the inner ones | 0; one unit test fails |
+| Conditions: giving one up after it is decided saves the inner ones | 0; one unit test fails |
+| Conditions: `rejoin` that returns `false` does not count as having been told | 0; three unit tests fail |
+| A process that was ended before its start starts all the same | 0; one unit test fails |
 | Container: an operation that fits is served past a blocked head | 661 |
 | Container: cancelling an operation scans its queue | 131 |
 | Container: a fill fits if `level + amount <= capacity` | 0; two unit tests fail |
