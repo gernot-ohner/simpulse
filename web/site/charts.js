@@ -50,8 +50,8 @@ export function nearestIndex(fraction, count) {
 }
 
 /**
- * The share of all jobs still waiting at each edge of the histogram's bins. At 0 that
- * is every job that had to wait at all; at the last edge, the longest wait, it is none.
+ * The share of all customers still waiting at each edge of the histogram's bins. At 0 that
+ * is every customer that had to wait at all; at the last edge, the longest wait, it is none.
  */
 export function stillWaiting({ waitHistogram, waitedFraction, customers }) {
   const shares = new Float64Array(waitHistogram.length + 1);
@@ -270,10 +270,10 @@ function clipped({ svg, left, right, top, bottom }, id) {
 
 export function waitsSummary(result, unit, shown) {
   const { histogramMax, waitedFraction } = result;
-  if (waitedFraction === 0) return 'No job waited in this run.';
+  if (waitedFraction === 0) return 'No customer waited in this run.';
   const shares = stillWaiting(result);
   const edge = shares.findIndex((share) => share <= 0.1);
-  const none = waitedFraction === 1 ? 'Every job had to wait.' : `${formatPercent(1 - waitedFraction)} of jobs did not wait at all.`;
+  const none = waitedFraction === 1 ? 'Every customer had to wait.' : `${formatPercent(1 - waitedFraction)} of customers did not wait at all.`;
   if (edge === 0) return `${none} The longest wait was ${formatDuration(histogramMax, unit, shown)}.`;
   const by = formatDuration((histogramMax * edge) / (shares.length - 1), unit, shown);
   return `${none} ${formatPercent(shares[edge])} waited ${by} or longer.`;
@@ -289,12 +289,12 @@ export function createWaitsChart(host) {
     const earlierEnd = baseline && inUnit(baseline.histogramMax, unit, shown);
     const waitAt = (i) => (end * i) / (count - 1);
     plot.render({
-      name: 'Share of jobs still waiting, by time since joining the queue',
+      name: 'Share of customers still waiting, by time since joining the queue',
       summary: waitsSummary(result, unit, shown),
       xMax: end,
       yPercent: true,
       xTitle: `Time since joining the queue (${UNITS[shown].short})`,
-      yTitle: 'Share of jobs still waiting',
+      yTitle: 'Share of customers still waiting',
       count,
       position: waitAt,
       indexAt: (fraction) => nearestIndex(fraction, count),
@@ -313,7 +313,7 @@ export function createWaitsChart(host) {
         return [crosshair(frame, x), dot(x, frame.y(shares[i]), 'waiting')];
       },
       readout(i) {
-        const rows = [{ value: formatPercent(shares[i]), label: 'of jobs still waiting', key: 'waiting' }];
+        const rows = [{ value: formatPercent(shares[i]), label: 'of customers still waiting', key: 'waiting' }];
         if (earlier) {
           rows.push({ value: formatPercent(valueAt(earlier, earlierEnd, waitAt(i)) ?? 0), label: `in ${earlierName}`, key: 'earlier' });
         }
@@ -327,8 +327,8 @@ export function inSystemSummary({ inSystem, endTime }, unit, shown) {
   const busiest = indexOfMaximum(inSystem);
   const time = (endTime * busiest) / (inSystem.length - 1);
   return (
-    `At its busiest, the chart shows ${formatCount(inSystem[busiest])} ${inSystem[busiest] === 1 ? 'job' : 'jobs'}, waiting or running, ` +
-    `after ${formatDuration(time, unit, shown)}. Arrivals stop with the last job, so the queue always empties at the end.`
+    `At its busiest, the chart shows ${formatCount(inSystem[busiest])} ${inSystem[busiest] === 1 ? 'customer' : 'customers'}, waiting or in service, ` +
+    `after ${formatDuration(time, unit, shown)}. Arrivals stop with the last customer, so the queue always empties at the end.`
   );
 }
 
@@ -338,7 +338,7 @@ export function indexOfMaximum(values) {
   return best;
 }
 
-/** Jobs in the system: the part below `servers` is running, the rest waits. */
+/** Customers in the system: the part below `servers` is running, the rest waits. */
 export function createInSystemChart(host) {
   const plot = createPlot(host);
   return (result, { unit, shown, servers, moment }) => {
@@ -347,12 +347,12 @@ export function createInSystemChart(host) {
     const end = inUnit(result.endTime, unit, shown);
     const timeAt = (i) => (end * i) / (count - 1);
     plot.render({
-      name: 'Jobs waiting or running, over simulated time',
+      name: 'Customers waiting or in service, over simulated time',
       summary: inSystemSummary(result, unit, shown),
       xMax: end,
       yMax: Math.max(servers, ...inSystem),
       xTitle: `Simulated time (${UNITS[shown].short})`,
-      yTitle: 'Jobs, waiting or running',
+      yTitle: 'Customers, waiting or in service',
       count,
       position: timeAt,
       indexAt: (fraction) => nearestIndex(fraction, count),
@@ -382,7 +382,7 @@ export function createInSystemChart(host) {
         title: `After ${formatDuration(timeAt(i), shown, shown)}`,
         rows: [
           { value: formatCount(Math.max(0, inSystem[i] - servers)), label: 'waiting', key: 'waiting' },
-          { value: formatCount(Math.min(servers, inSystem[i])), label: 'running', key: 'serving' },
+          { value: formatCount(Math.min(servers, inSystem[i])), label: 'in service', key: 'serving' },
         ],
       }),
     });
@@ -391,7 +391,7 @@ export function createInSystemChart(host) {
 
 export function runningMeanSummary({ runningMeanWait, customers }, steadyMeanWait, unit) {
   const last = runningMeanWait.at(-1);
-  const measured = `Each point is the average wait of all jobs up to that one. After ${formatCount(customers)} jobs it is ${formatDuration(last, unit)}`;
+  const measured = `Each point is the average wait of all customers up to that one. After ${formatCount(customers)} customers it is ${formatDuration(last, unit)}`;
   if (steadyMeanWait === null) return `${measured}. In an overloaded queue it never settles.`;
   return `${measured}; in theory it settles at ${formatDuration(steadyMeanWait, unit)}.`;
 }
@@ -415,11 +415,11 @@ export function createRunningMeanChart(host) {
       customers: baseline.customers,
     };
     plot.render({
-      name: 'The average wait as jobs add up',
+      name: 'Cumulative average wait',
       summary: runningMeanSummary(result, steadyMeanWait, unit),
       xMax: customers,
       yMax: earlier ? Math.max(own, ...earlier.means) : own,
-      xTitle: 'Jobs counted so far',
+      xTitle: 'Customers counted so far',
       yTitle: `Average wait (${UNITS[shown].short})`,
       count,
       position: (i) => customersAt(i),
@@ -457,7 +457,7 @@ export function createRunningMeanChart(host) {
           rows.push({ value: formatDuration(earlier.means[j], shown), label: `in ${earlierName}`, key: 'earlier' });
         }
         if (steady !== null) rows.push({ value: formatDuration(steady, shown), label: 'in theory' });
-        return { title: `First ${formatCount(customersAt(i))} jobs`, rows };
+        return { title: `First ${formatCount(customersAt(i))} customers`, rows };
       },
     });
   };
