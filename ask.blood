@@ -23,6 +23,13 @@ priv enum AskState {
     Granted,
     // That event has been executed, and the unit or the item has not been collected yet.
     Parked,
+    // It was served, and a preemption took the unit away before that event (rule 7.10). The
+    // event tells the process only if it has gone back to the request in the meantime.
+    Struck,
+    // The event has been executed, and a preemption has taken the unit away. It stays until the
+    // process gives the request up, which makes a release event, or collects a unit that
+    // is no longer good. SimPy has both.
+    Spent,
     // Given up, while a queue or an event still names its slot.
     Cancelled,
 }
@@ -79,9 +86,15 @@ priv fn park(mut sim: Sim, slot: u64) {
     sim.lives[pid].parked = slot
 }
 
-// The unit or the item of a parked ask has gone, and with it the ask.
+// The unit or the item of a parked or spent ask has gone, and with it the ask.
 priv fn unpark(mut sim: Sim, slot: u64) {
     if sim.delivered == slot { sim.delivered = NOTHING }
+    if sim.asks[slot].state != AskState.Spent { unlink_parked(mut sim, slot) }
+    free_ask(mut sim, slot)
+}
+
+// Takes a parked ask out of the list of its process.
+priv fn unlink_parked(mut sim: Sim, slot: u64) {
     let next = sim.asks[slot].next
     let pid = sim.asks[slot].pid
     if sim.lives[pid].parked == slot {
@@ -91,14 +104,27 @@ priv fn unpark(mut sim: Sim, slot: u64) {
         while sim.asks[at].next != slot { at = sim.asks[at].next }
         sim.asks[at].next = next
     }
-    free_ask(mut sim, slot)
+}
+
+// The event of the ask has been executed, but its unit is gone.
+priv fn spend(mut sim: Sim, slot: u64) {
+    let link = sim.asks[slot].link
+    sim.asks[slot].state = .Spent
+    sim.asks[slot].link = NO_LINK
+    if link % 2 == 1 { drop_member(mut sim, link / 2) }
 }
 
 // See `Sim.cancel`. As in SimPy, no event is made and nobody else is served. The queue that
 // names the slot frees it when it comes across it.
 priv fn cancel_ask(mut sim: Sim, t: Ticket) -> bool {
     let ask = sim.asks[t.slot]
-    if ask.serial != t.serial || ask.state != AskState.Queued { return false }
+    if ask.serial != t.serial { return false }
+    if ask.state == AskState.Struck {
+        // No unit will come. The event of the grant frees the slot.
+        sim.asks[t.slot].state = .Cancelled
+        return true
+    }
+    if ask.state != AskState.Queued { return false }
     sim.asks[t.slot].state = .Cancelled
     if ask.kind == AskKind.Unit { sim.resources[ask.object].waiting -= 1 }
     true
@@ -124,6 +150,17 @@ priv fn leave_ask(mut sim: Sim, t: Ticket) -> bool {
         .Parked => {
             unpark(mut sim, t.slot)
             give_back(mut sim, ask.object, ask.serial)
+            true
+        }
+        // The unit has a new user. SimPy makes a release event all the same (7.8).
+        .Struck => {
+            sim.asks[t.slot].state = .Cancelled
+            announce_release(mut sim, ask.object)
+            true
+        }
+        .Spent => {
+            unpark(mut sim, t.slot)
+            announce_release(mut sim, ask.object)
             true
         }
         .Over => false,

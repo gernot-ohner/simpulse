@@ -6,6 +6,7 @@ Usage: python -I model.py FIRST_SEED COUNT   one line per model: the seed, then 
 import sys
 
 import simpy
+from simpy.resources.resource import Preempted
 
 MASK = (1 << 64) - 1
 HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
@@ -14,6 +15,14 @@ FILL, DRAW, FILL_RACE, DRAW_RACE, FILL_EITHER, DRAW_EITHER, SWAP = range(2000, 2
 TANK_LEVEL = 2
 # Operations on stores; the top of stores.blood says how they are coded.
 STORE_WAIT, STORE_RACE, STORE_EITHER, STORE_PAIR, DEALS = 3000, 3100, 3200, 3300, 10000
+RANKED = 10000
+PLAIN, RESOURCES = 3, 6
+CLASSES = [simpy.Resource] * PLAIN + [simpy.PreemptiveResource] * 2 + [simpy.PriorityResource]
+
+
+def partner(resource):
+    """The second resource of a PAIR."""
+    return (resource + 1) % PLAIN if resource < PLAIN else PLAIN + (resource + 1) % PLAIN
 
 
 class Gen:
@@ -95,6 +104,13 @@ class Gen:
         for i in range(18):
             yield STORE_EITHER + 10 * (3 + i // 6)
 
+    def resource(self):
+        n = self.pick(8)
+        return n if n < PLAIN else PLAIN + (n - PLAIN) // 2
+
+    def rank(self, resource):
+        return 0 if resource < PLAIN else RANKED * (1 + self.pick(6))
+
     def pour(self, program):
         way = self.pick(7)
         amount = 1 + self.pick(4)
@@ -102,27 +118,28 @@ class Gen:
         program.append(FILL + 100 * way + 10 * amount + digit)
 
     def take(self, program, resource):
+        rank = self.rank(resource)
         way = self.pick(4)
         if way < 2:
             patience = self.pick(8)
-            program.append((RACE if way == 0 else EITHER) + 10 * resource + patience)
+            program.append(rank + (RACE if way == 0 else EITHER) + 10 * resource + patience)
         else:
-            program.append(REQUEST + 10 * resource)
+            program.append(rank + REQUEST + 10 * resource)
 
     def program(self):
         program = []
         for _ in range(1 + self.pick(3)):
             self.pause(program)
-            outer = self.pick(3)
+            outer = self.resource()
             if self.pick(6) == 0:
-                program.append(PAIR + 10 * outer)
+                program.append(self.rank(outer) + PAIR + 10 * outer)
                 self.pause(program)
-                program += [RELEASE + 10 * outer, RELEASE + 10 * ((outer + 1) % 3)]
+                program += [RELEASE + 10 * outer, RELEASE + 10 * partner(outer)]
                 continue
             self.take(program, outer)
             self.pause(program)
             if self.pick(2) == 0:
-                inner = (outer + 1 + self.pick(2)) % 3
+                inner = (outer + 1 + self.pick(RESOURCES - 1)) % RESOURCES
                 self.take(program, inner)
                 self.pause(program)
                 outer_first = self.pick(2) == 0
@@ -133,13 +150,29 @@ class Gen:
                 program.append(RELEASE + 10 * outer)
         return program
 
+    def rival(self):
+        program = []
+        for _ in range(3):
+            program.append(HOLD + self.pick(4))
+            both = self.pick(4) == 0
+            if both:
+                program.append(self.rank(PLAIN) + PAIR + 10 * PLAIN)
+            else:
+                self.take(program, PLAIN)
+            program += [HOLD + 1 + self.pick(4), RELEASE + 10 * PLAIN]
+            if both:
+                program.append(RELEASE + 10 * partner(PLAIN))
+        return program
+
 
 def generate(seed):
     g = Gen(seed)
-    capacities = [1 + g.pick(2) for _ in range(3)]
+    capacities = [1 + g.pick(2) for _ in range(RESOURCES)]
     g.count = 2 + g.pick(4)
     g.hot = g.pick(6)
     programs = [g.program() for _ in range(g.count)]
+    if g.pick(2) == 0:
+        programs += [g.rival() for _ in range(3 + g.pick(2))]
     return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29, *g.clear_stores()]]
 
 
@@ -205,7 +238,7 @@ def leave(resource, request):
 
 def run(capacities, programs):
     env = simpy.Environment()
-    resources = [simpy.Resource(env, capacity=units) for units in capacities]
+    resources = [CLASSES[i](env, capacity=units) for i, units in enumerate(capacities)]
     signals = [env.event() for _ in range(3)]
     tank = simpy.Container(env, capacity=5, init=TANK_LEVEL)
     stores = [kind(env, room) for room in (2, 8) for kind in (simpy.Store, simpy.FilterStore, simpy.PriorityStore)]
@@ -215,12 +248,33 @@ def run(capacities, programs):
     def runner(pid, program):
         held = {}
         for at, code in enumerate(program):
-            kind, r, duration = code // 100 * 100, code // 10 % 10, code % 10
+            kind, r, duration = code % RANKED // 100 * 100, code // 10 % 10, code % 10
+            rank = code // RANKED - 1
 
             def note(what):
                 log.append(f" p{pid}.{at}{what}@{float(env.now)}")
 
             struck = None
+
+            def ask_for(resource):
+                if rank < 0:
+                    return resources[resource].request()
+                return resources[resource].request(priority=rank // 2, preempt=rank % 2 == 0)
+
+            def hit(interrupt):
+                """Notes an interrupt or a preemption. Returns the cause, or for a preemption the
+                number that stands for one, after giving the lost unit back if that is 0 or 3."""
+                cause = interrupt.cause
+                if not isinstance(cause, Preempted):
+                    note(f"!{cause}")
+                    return cause
+                by, lost = processes.index(cause.by), resources.index(cause.resource)
+                note(f"#r{lost}<p{by}={int(cause.usage_since)}")
+                choice = (at + by) % 4
+                if choice in (0, 3) and lost in held:
+                    note(f"-r{lost}")
+                    resources[lost].release(held.pop(lost))
+                return choice
 
             def wait(event):
                 """Yields `event`, again after an interrupt with an odd cause. Returns its
@@ -230,8 +284,7 @@ def run(capacities, programs):
                     try:
                         return (yield event)
                     except simpy.Interrupt as interrupt:
-                        note(f"!{interrupt.cause}")
-                        struck = interrupt.cause
+                        struck = hit(interrupt)
                         if struck % 2 == 0:
                             return None
 
@@ -245,13 +298,17 @@ def run(capacities, programs):
                 if request.processed:
                     # Granted in a condition, without the process knowing.
                     resources[r].release(request)
+                elif request.triggered and request not in resources[r].users:
+                    # Its unit was taken away before the grant was processed. There is nothing to
+                    # wait for.
+                    return
                 while request.triggered and not request.processed:
                     try:
                         yield request
                         note(f"^r{r}")
                         resources[r].release(request)
                     except simpy.Interrupt as interrupt:
-                        note(f"!{interrupt.cause}")
+                        hit(interrupt)
 
             def note_result(which, ask):
                 if isinstance(ask, simpy.resources.store.StorePut):
@@ -270,9 +327,9 @@ def run(capacities, programs):
                     limit = env.timeout(duration % 4)
                     asks, awaited = [(r, first)], first | limit
                 else:
-                    partner, deal = second_of(code)
-                    limit = ask_store(stores[partner], deal)
-                    asks = [(r, first), (partner, limit)]
+                    other, deal = second_of(code)
+                    limit = ask_store(stores[other], deal)
+                    asks = [(r, first), (other, limit)]
                     awaited = first & limit if duration % 3 == 0 else first | limit
                 result = yield from wait(awaited)
                 if struck is not None and struck % 2 == 0:
@@ -291,7 +348,7 @@ def run(capacities, programs):
                             note(f"^b{r}")
                             note_result(r, first)
                         except simpy.Interrupt as interrupt:
-                            note(f"!{interrupt.cause}")
+                            hit(interrupt)
                 else:
                     note(f"?{(first in result) + 2 * (limit in result)}")
                     for which, ask in asks:
@@ -303,7 +360,7 @@ def run(capacities, programs):
                 if (yield from wait(env.timeout(duration, "over"))):
                     note("=")
             elif kind == REQUEST:
-                request = resources[r].request()
+                request = ask_for(r)
                 yield from wait(request)
                 # A grant has no value. An interrupt gets here only before the grant does.
                 if request.processed:
@@ -312,7 +369,7 @@ def run(capacities, programs):
                 else:
                     yield from give_up(request, struck == 2)
             elif kind == RACE:
-                request = resources[r].request()
+                request = ask_for(r)
                 winner = yield from wait(First(env, [request, env.timeout(duration % 4)]))
                 if winner is request:
                     held[r] = request
@@ -335,7 +392,7 @@ def run(capacities, programs):
                     if processes[r].processed:
                         note(f"%p{r}={processes[r].value}")
             elif kind == EITHER:
-                request, limit = resources[r].request(), env.timeout(duration % 4)
+                request, limit = ask_for(r), env.timeout(duration % 4)
                 result = yield from wait(request | limit)
                 if result is None:
                     yield from give_up(request, struck == 2)
@@ -358,14 +415,14 @@ def run(capacities, programs):
                         if (yield from wait(inner)) is not None:
                             note("?9")
             elif kind == PAIR:
-                pair = [resources[i].request() for i in (r, (r + 1) % 3)]
+                pair = [ask_for(r), ask_for(partner(r))]
                 result = yield from wait(pair[0] & pair[1])
                 if result is None:
                     leave(resources[r], pair[0])
-                    leave(resources[(r + 1) % 3], pair[1])
+                    leave(resources[partner(r)], pair[1])
                 else:
                     note(f"?{(pair[0] in result) + 2 * (pair[1] in result)}")
-                    held[r], held[(r + 1) % 3] = pair
+                    held[r], held[partner(r)] = pair
             elif kind in (FILL, DRAW, FILL_RACE, DRAW_RACE, FILL_EITHER, DRAW_EITHER):
                 fills = kind in (FILL, FILL_RACE, FILL_EITHER)
                 timed = kind not in (FILL, DRAW)
@@ -403,7 +460,7 @@ def run(capacities, programs):
                             yield operation
                             note(f"^c{r}={tank.level}")
                         except simpy.Interrupt as interrupt:
-                            note(f"!{interrupt.cause}")
+                            hit(interrupt)
             elif kind == SWAP:
                 pair = [tank.put(r), tank.get(duration)]
                 result = yield from wait(pair[0] & pair[1])
@@ -442,7 +499,8 @@ def describe_ask(r, deal):
 def describe(code):
     form, r, d = code % DEALS // 100 * 100, code // 10 % 10, code % 10
     if form < STORE_WAIT:
-        return NAMES[form].format(r=r, d=d)
+        text, rank = NAMES[form].format(r=r, d=d), code // RANKED - 1
+        return text if rank < 0 else f"{text} (priority {rank // 2}{'' if rank % 2 else ', preempt'})"
     loser = "leave" if (d % 3 == 2 if form == STORE_PAIR else d >= 4) else "cancel"
     return describe_ask(r, code // DEALS) + {STORE_WAIT: "", STORE_RACE: f" against {d}", STORE_EITHER: f" or {d % 4} ({loser})",
                   STORE_PAIR: f" {'or' if d % 3 else 'and'} {describe_ask(*second_of(code))}" + (f" ({loser})" if d % 3 else "")}[form]

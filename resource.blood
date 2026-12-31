@@ -63,10 +63,12 @@ pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
 }
 
 /// Hands over the unit of a request that was granted while it was in a condition. `.None` if
-/// the grant has not happened yet, or the unit has been collected already. The ticket of
-/// another process is a model error.
+/// the grant has not happened yet, or the unit has been collected already. If the unit has been
+/// taken away since the grant (`Wake.Preempted`), it is handed over all the same, as SimPy
+/// keeps such a request among the results of its condition; giving it back frees nothing. The
+/// ticket of another process is a model error.
 pub fn Sim.collect_for(mut sim: Sim, t: Ticket) -> Option<Unit> {
-    if !owns(mut sim, t) || !is_parked(sim, t) || sim.asks[t.slot].kind != AskKind.Unit { return .None }
+    if !owns(mut sim, t) || !(is_parked(sim, t) || is_spent(sim, t)) || sim.asks[t.slot].kind != AskKind.Unit { return .None }
     .Some(take_unit(mut sim, t.slot))
 }
 
@@ -76,11 +78,13 @@ priv fn take_unit(mut sim: Sim, slot: u64) -> Unit {
     Unit { resource: ask.object, serial: ask.serial }
 }
 
-/// Gives a unit back. The next process waiting for its resource is granted it.
+/// Gives a unit back. The next process waiting for its resource is granted it. A unit that a
+/// preemption took away is given back too: that frees nothing, but serves the queue once, as
+/// every release does.
 pub fn Sim.release(mut sim: Sim, move u: Unit) {
     let Unit { resource, serial } = move u
-    if sim.closing { sim.reclaimed += 1 }
-    give_back(mut sim, resource, serial)
+    let freed = give_back(mut sim, resource, serial)
+    if freed && sim.closing { sim.reclaimed += 1 }
 }
 
 /// The number of units of `r` that are out.
@@ -90,11 +94,12 @@ pub fn Sim.in_use(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].in_us
 pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].waiting }
 
 // Takes back the unit that ask `serial` had. If a preemption has given it to somebody else,
-// nothing becomes free.
-priv fn give_back(mut sim: Sim, resource: u64, serial: u64) {
-    let ranked = sim.resources[resource].ranked != NOTHING
-    if !ranked || strike_user(mut sim, resource, serial) { sim.resources[resource].in_use -= 1 }
+// nothing becomes free, and this returns `false`.
+priv fn give_back(mut sim: Sim, resource: u64, serial: u64) -> bool {
+    let freed = sim.resources[resource].ranked == NOTHING || strike_user(mut sim, resource, serial)
+    if freed { sim.resources[resource].in_use -= 1 }
     announce_release(mut sim, resource)
+    freed
 }
 
 // As in SimPy, a release is an event of its own: the next in line is granted when it is

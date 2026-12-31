@@ -185,21 +185,3 @@ test "a preemption takes the process away from its hold and says who did it" {
     assert moments(r) == "1@2.0 "
     assert r.trace.lines()[3] == "4000000000000000 U 4 8 0 3 1"
 }
-
-// Every function of a type that is not built ends the run with the same error.
-test "the types that are not built say so" {
-    for i in 0..3 {
-        let m = Model.new<Actor>()
-        m.spawn(Actor.Gone)
-        match i {
-            0 => { assert m.sim.in_use(m.sim.add_priority_resource(1)) == 0 }
-            1 => { assert m.sim.in_use(m.sim.add_preemptive_resource(1)) == 0 }
-            _ => {
-                let r = m.sim.add_resource(1)
-                m.sim.request_with(r, 0, 3, true)
-            }
-        }
-        m.run()
-        assert fault_of(move m) == .Some(ModelError.NotBuilt)
-    }
-}
