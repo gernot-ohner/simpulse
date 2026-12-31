@@ -1,5 +1,5 @@
 // The settings of the page: their limits, the scenarios, the stops of the sliders, and
-// how settings travel in a link. No DOM here.
+// how the state of the page travels in its address. No DOM here.
 
 /** Time units. The engine has none: a unit only says how to read and enter its numbers. */
 export const UNITS = {
@@ -9,6 +9,9 @@ export const UNITS = {
 };
 const SMALLEST_FIRST = ['s', 'min', 'h'];
 
+/** The length of a unit as a power of 60 seconds. */
+export const unitPower = (unit) => SMALLEST_FIRST.indexOf(unit);
+
 export const SIZES = [1000, 10_000, 100_000, 1_000_000];
 
 /** The same limits hold for both rates, so an interval also lies from 0.01 to 100 units. */
@@ -17,6 +20,9 @@ export const LIMITS = {
   rate: { min: 0.01, max: 100 },
   seed: { min: 0, max: Number.MAX_SAFE_INTEGER },
 };
+
+/** The moments of a run that the page can show: the points of the engine's trajectories. */
+export const MOMENTS = { min: 0, max: 239 };
 
 export const SCENARIOS = [
   {
@@ -105,7 +111,19 @@ export function nearestStop(stops, value) {
   return best;
 }
 
-// ---- Links ----------------------------------------------------------------
+// ---- The address ----------------------------------------------------------
+//
+// The state of the page is
+//   settings  what the controls say
+//   baseline  the run it is compared with, { model, power }, or null. `power` is the length
+//             of the time unit of the model's rates as a power of 60 seconds: a baseline that
+//             was renamed along with settings in another unit can have one without a name.
+//   pinned    whether the visitor chose that baseline; otherwise it is the run before
+//   moment    the point of the run that the visitor chose to look at, or null
+//
+// The settings have a parameter each and are always all there. Every other piece of state is
+// one parameter, present only when there is something to say. A run is written as what
+// differs from the settings: `pinned=servers:3,seed:7`, or `pinned=this`.
 
 /**
  * A rate as text that reads back as exactly the same number: "2.5", or as a quotient when
@@ -120,19 +138,54 @@ function rateText(rate) {
   return String(rate);
 }
 
-/** The settings as the query of a link. Written by hand to keep the slash readable. */
+/** A unit as its word or, without one, as its length in seconds. */
+function powerText(power) {
+  const unit = SMALLEST_FIRST[power];
+  if (unit) return UNITS[unit].word;
+  return power > 0 ? String(60 ** power) : `1/${60 ** -power}`;
+}
+
+const modelTexts = (model, power) => [
+  ['servers', String(model.servers)],
+  ['arrivals', rateText(model.arrivalRate)],
+  ['served', rateText(model.serviceRate)],
+  ['per', powerText(power)],
+  ['customers', String(model.customers)],
+  ['seed', String(model.seed)],
+];
+
+const settingsTexts = (settings) => modelTexts(settings, unitPower(settings.unit));
+
+const SAME = 'this';
+
+function baselineText({ model, power }, settings) {
+  const shown = new Map(settingsTexts(settings));
+  const differing = modelTexts(model, power).filter(([name, text]) => shown.get(name) !== text);
+  return differing.map((pair) => pair.join(':')).join(',') || SAME;
+}
+
+// Slashes, colons and commas may stand in a query as they are, and are easier to read so.
+const escape = (text) => encodeURIComponent(text).replace(/%2F|%3A|%2C/g, decodeURIComponent);
+
+const parameter = ([name, text]) => `${name}=${escape(text)}`;
+
+/** The settings alone as a query. */
 export function toQuery(settings) {
   const scenario = scenarioOf(settings);
-  const parts = [
-    ...(scenario ? [['scenario', scenario.id]] : []),
-    ['servers', settings.servers],
-    ['arrivals', rateText(settings.arrivalRate)],
-    ['served', rateText(settings.serviceRate)],
-    ['per', UNITS[settings.unit].word],
-    ['customers', settings.customers],
-    ['seed', settings.seed],
-  ];
-  return `?${parts.map(([name, value]) => `${name}=${value}`).join('&')}`;
+  const pairs = [...(scenario ? [['scenario', scenario.id]] : []), ...settingsTexts(settings)];
+  return `?${pairs.map(parameter).join('&')}`;
+}
+
+/** The state of the page as the query of its address. The same state gives the same text. */
+export function stateToQuery({ settings, baseline, pinned, moment }) {
+  const pairs = [];
+  if (baseline) {
+    const text = baselineText(baseline, settings);
+    // A run before that is the same run again is no comparison.
+    if (pinned || text !== SAME) pairs.push([pinned ? 'pinned' : 'before', text]);
+  }
+  if (moment !== null) pairs.push(['moment', String(moment)]);
+  return [toQuery(settings), ...pairs.map(parameter)].join('&');
 }
 
 const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
@@ -146,9 +199,61 @@ function readNumber(text) {
 const nearestSize = (count) =>
   SIZES.reduce((best, size) => (Math.abs(Math.log(size / count)) < Math.abs(Math.log(best / count)) ? size : best));
 
+// A reader turns text into { value, exact }: the nearest usable value, if there is one, and
+// whether that is what the text said.
+const numeric = (allowed) => (text) => {
+  const number = readNumber(text);
+  if (!Number.isFinite(number)) return { exact: false };
+  const value = allowed(number);
+  return { value, exact: value === number };
+};
+const whole = (limits) => numeric((number) => clamp(Math.round(number), limits));
+
+function readUnit(text) {
+  const unit = SMALLEST_FIRST.find((name) => UNITS[name].word === text);
+  return { value: unit, exact: unit !== undefined };
+}
+
+function readPower(text) {
+  const { value: unit, exact } = readUnit(text);
+  if (exact) return { value: unitPower(unit), exact };
+  const power = Math.round(Math.log(readNumber(text)) / Math.log(60));
+  return { value: power, exact: Number.isFinite(power) && powerText(power) === text };
+}
+
+// From a parameter to the field it sets and its reader.
+const READERS = [
+  ['servers', 'servers', whole(LIMITS.servers)],
+  ['arrivals', 'arrivalRate', numeric((number) => clamp(number, LIMITS.rate))],
+  ['served', 'serviceRate', numeric((number) => clamp(number, LIMITS.rate))],
+  ['per', 'unit', readUnit],
+  ['customers', 'customers', numeric((number) => nearestSize(Math.max(1, number)))],
+  ['seed', 'seed', whole(LIMITS.seed)],
+];
+
+/** Reads what `baselineText` wrote. A baseline is taken as it is or, when any of it is unusable, not at all. */
+function readBaseline(text, settings) {
+  const texts = new Map(settingsTexts(settings));
+  if (text !== SAME) {
+    const pairs = text.split(',').map((pair) => pair.split(':'));
+    const names = new Set(pairs.map(([name]) => name));
+    if (names.size < pairs.length || !pairs.every((pair) => pair.length === 2 && texts.has(pair[0]))) return null;
+    for (const [name, value] of pairs) texts.set(name, value);
+  }
+  const model = {};
+  let power;
+  for (const [name, field, read] of READERS) {
+    const { value, exact } = (name === 'per' ? readPower : read)(texts.get(name));
+    if (!exact) return null;
+    if (name === 'per') power = value;
+    else model[field] = value;
+  }
+  return { model, power };
+}
+
 /**
- * Reads the query of a link. Every setting in the answer is usable: one that is missing is
- * the scenario's or the default, one out of range is the nearest allowed, and `problems`
+ * Reads the settings in a query. Every setting in the answer is usable: one that is missing
+ * is the scenario's or the default, one out of range is the nearest allowed, and `problems`
  * names the parameters that were replaced.
  */
 export function parseQuery(query) {
@@ -156,34 +261,41 @@ export function parseQuery(query) {
   const settings = { ...DEFAULTS };
   const problems = [];
 
-  const read = (name, field, convert) => {
-    const text = parameters.get(name);
-    if (text === null) return;
-    const { value, exact } = convert(text);
-    if (value !== undefined) settings[field] = value;
-    if (!exact) problems.push(name);
-  };
-  const numeric = (allowed) => (text) => {
-    const number = readNumber(text);
-    if (!Number.isFinite(number)) return { exact: false };
-    const value = allowed(number);
-    return { value, exact: value === number };
-  };
-  const whole = (limits) => numeric((number) => clamp(Math.round(number), limits));
-
   if (parameters.has('scenario')) {
     const scenario = SCENARIOS.find(({ id }) => id === parameters.get('scenario'));
     if (scenario) Object.assign(settings, scenario.settings);
     else problems.push('scenario');
   }
-  read('servers', 'servers', whole(LIMITS.servers));
-  read('arrivals', 'arrivalRate', numeric((number) => clamp(number, LIMITS.rate)));
-  read('served', 'serviceRate', numeric((number) => clamp(number, LIMITS.rate)));
-  read('per', 'unit', (text) => {
-    const unit = SMALLEST_FIRST.find((name) => UNITS[name].word === text);
-    return { value: unit, exact: unit !== undefined };
-  });
-  read('customers', 'customers', numeric((number) => nearestSize(Math.max(1, number))));
-  read('seed', 'seed', whole(LIMITS.seed));
+  for (const [name, field, read] of READERS) {
+    const text = parameters.get(name);
+    if (text === null) continue;
+    const { value, exact } = read(text);
+    if (value !== undefined) settings[field] = value;
+    if (!exact) problems.push(name);
+  }
   return { settings, problems };
+}
+
+/**
+ * Reads the state of the page from the query of its address, with `problems` as in
+ * `parseQuery`. An unusable baseline is left out, and named among the problems.
+ */
+export function parseState(query) {
+  const parameters = new URLSearchParams(query);
+  const { settings, problems } = parseQuery(query);
+  const state = { settings, baseline: null, pinned: false, moment: null, problems };
+
+  const name = ['pinned', 'before'].find((kind) => parameters.has(kind));
+  if (name) {
+    const baseline = readBaseline(parameters.get(name), settings);
+    const pinned = name === 'pinned';
+    if (!baseline) problems.push(name);
+    else if (pinned || baselineText(baseline, settings) !== SAME) Object.assign(state, { baseline, pinned });
+  }
+  if (parameters.has('moment')) {
+    const { value = null, exact } = whole(MOMENTS)(parameters.get('moment'));
+    state.moment = value;
+    if (!exact) problems.push('moment');
+  }
+  return state;
 }
