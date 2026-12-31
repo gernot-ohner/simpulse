@@ -998,7 +998,11 @@ async function withPage(path, options, run) {
   }
 }
 
-const HOME_READY = `document.querySelector('.first h1')?.offsetHeight > 0 && !document.documentElement.classList.contains('opening')`;
+// The heading can be laid out before home.js has run: a module script waits for its imports,
+// and the bare address never hides the page. A document is complete only after its module
+// scripts have run, so by then the copy button and the replay are connected. CI clicked the
+// copy button too early once, and nothing happened.
+const HOME_READY = `document.readyState === 'complete' && document.querySelector('.first h1')?.offsetHeight > 0 && !document.documentElement.classList.contains('opening')`;
 /** Opens the lab page and waits for the first simulation to settle. */
 const withLab = (path, options, run) =>
   withPage(path, options, async (page) => {
