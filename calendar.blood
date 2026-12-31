@@ -163,19 +163,23 @@ priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, e
 /// Executes the next event: moves the clock to its time and returns it. At a stop it moves
 /// the clock to the stop's time and returns `Step.Stopped`.
 pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Step<T> {
+    let .Some(e) = next_entry(mut c) else { return .Empty }
+    if e.stop { .Stopped } else { .Event(e.event) }
+}
+
+// What `step` does, with the whole entry: the process layer keeps notes by slot, and the
+// slot of an entry is the one it had until this call.
+priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Option<Entry<T>> {
     loop {
-        match c.heap.pop() {
-            .Some(e) => {
-                if !c.is_pending(e) { continue }
-                c.release(e.slot, e.stop)
-                c.now = e.event.time
-                if e.stop { break .Stopped }
-                let ev = e.event
-                c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
-                break .Event(ev)
-            }
-            .None => { break .Empty }
+        let .Some(e) = c.heap.pop() else { break .None }
+        if !c.is_pending(e) { continue }
+        c.release(e.slot, e.stop)
+        c.now = e.event.time
+        if !e.stop {
+            let ev = e.event
+            c.trace.record(Record { time: ev.time, priority: ev.priority, seq: ev.seq, kind: ev.tag, process: ev.target, resource: .None, detail: 0 })
         }
+        break .Some(e)
     }
 }
 

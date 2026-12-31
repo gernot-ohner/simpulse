@@ -8,7 +8,7 @@ import sys
 import simpy
 
 MASK = (1 << 64) - 1
-HOLD, REQUEST, RELEASE = 0, 10, 20
+HOLD, REQUEST, RELEASE, RACE = 0, 100, 200, 300
 
 
 class Gen:
@@ -24,23 +24,30 @@ class Gen:
         if d < 4:
             program.append(HOLD + d)
 
+    def take(self, program, resource):
+        if self.pick(3) == 0:
+            patience = self.pick(4)
+            program.append(RACE + 10 * resource + patience)
+        else:
+            program.append(REQUEST + 10 * resource)
+
     def program(self):
         program = []
         for _ in range(1 + self.pick(3)):
             self.pause(program)
             outer = self.pick(3)
-            program.append(REQUEST + outer)
+            self.take(program, outer)
             self.pause(program)
             if self.pick(2) == 0:
                 inner = (outer + 1 + self.pick(2)) % 3
-                program.append(REQUEST + inner)
+                self.take(program, inner)
                 self.pause(program)
                 outer_first = self.pick(2) == 0
-                program.append(RELEASE + (outer if outer_first else inner))
+                program.append(RELEASE + 10 * (outer if outer_first else inner))
                 self.pause(program)
-                program.append(RELEASE + (inner if outer_first else outer))
+                program.append(RELEASE + 10 * (inner if outer_first else outer))
             else:
-                program.append(RELEASE + outer)
+                program.append(RELEASE + 10 * outer)
         return program
 
 
@@ -48,6 +55,31 @@ def generate(seed):
     g = Gen(seed)
     capacities = [1 + g.pick(2) for _ in range(3)]
     return capacities, [g.program() for _ in range(2 + g.pick(4))]
+
+
+class First(simpy.Event):
+    """Resumes the process that waits for it from within the callback of the first of
+    `events`, and has that event as its value. SimPy's own `a | b` is an event of its own,
+    which is processed later; two waits that a simpulse process has at once are not."""
+
+    def __init__(self, env, events):
+        super().__init__(env)
+        for event in events:
+            event.callbacks.append(self._first)
+
+    def _first(self, event):
+        if self.callbacks is None:
+            return
+        callbacks, self.callbacks = self.callbacks, None
+        self._ok, self._value = True, event
+        for callback in callbacks:
+            callback(self)
+
+
+def leave(resource, request):
+    """What leaving `with resource.request() as request` does."""
+    request.cancel()
+    resource.release(request)
 
 
 def run(capacities, programs):
@@ -58,16 +90,28 @@ def run(capacities, programs):
     def runner(pid, program):
         held = {}
         for at, code in enumerate(program):
-            if code < REQUEST:
-                yield env.timeout(code - HOLD)
-            elif code < RELEASE:
-                r = code - REQUEST
+            kind, r, duration = code // 100 * 100, code // 10 % 10, code % 10
+
+            def note(what):
+                log.append(f" p{pid}.{at}{what}@{float(env.now)}")
+
+            if kind == HOLD:
+                yield env.timeout(duration)
+                note("=")
+            elif kind == REQUEST:
                 held[r] = resources[r].request()
                 yield held[r]
-                log.append(f" p{pid}.{at}+r{r}@{float(env.now)}")
-            else:
-                r = code - RELEASE
-                log.append(f" p{pid}.{at}-r{r}@{float(env.now)}")
+                note(f"+r{r}")
+            elif kind == RACE:
+                request = resources[r].request()
+                if (yield First(env, [request, env.timeout(duration)])) is request:
+                    held[r] = request
+                    note(f"+r{r}")
+                else:
+                    leave(resources[r], request)
+                    note(f"~r{r}")
+            elif r in held:
+                note(f"-r{r}")
                 resources[r].release(held.pop(r))
 
     for pid, program in enumerate(programs):
@@ -76,19 +120,14 @@ def run(capacities, programs):
     return "".join(log)
 
 
+NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}"}
+
+
 def show(seed):
     capacities, programs = generate(seed)
     print("capacities:", *(f"r{r}={units}" for r, units in enumerate(capacities)))
     for pid, program in enumerate(programs):
-        steps = []
-        for code in program:
-            if code < REQUEST:
-                steps.append(f"hold {code - HOLD}")
-            elif code < RELEASE:
-                steps.append(f"request r{code - REQUEST}")
-            else:
-                steps.append(f"release r{code - RELEASE}")
-        print(f"p{pid}:", ", ".join(steps))
+        print(f"p{pid}:", ", ".join(NAMES[code // 100 * 100].format(r=code // 10 % 10, d=code % 10) for code in program))
 
 
 if __name__ == "__main__":

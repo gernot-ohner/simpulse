@@ -52,14 +52,9 @@ pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
 pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
     loop (n: u64 = 0) {
         if m.sim.error.is_some() { break n }
-        match m.sim.cal.step() {
-            .Event(e) => {
-                if m.wake(e) { continue(n + 1) }
-                continue(n)
-            }
-            .Stopped => { break n }
-            .Empty => { break n }
-        }
+        let .Some(e) = next_entry(mut m.sim.cal) else { break n }
+        if e.stop { break n }
+        continue(n + m.execute(e))
     }
 }
 
@@ -78,36 +73,47 @@ pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ti
     n
 }
 
-// Executes one event: delivers a wake to the process it names, or lets a returned unit go
-// to the next in line. Returns whether it woke a process; a returned unit does not.
-priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) -> bool {
-    let pid = e.target
-    let kind = e.tag % 4
-    let resource = e.tag / 4
-    if kind == KIND_FREED {
-        grant_next(mut m.sim, resource)
-        return false
+// Executes one event and returns how many processes it woke: none for a returned unit, which
+// goes to the next in line, or for an event that nobody waits for any more.
+priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, entry: Entry<f64>) -> u64 {
+    let e = entry.event
+    let kind = e.tag % KINDS
+    let index = e.tag / KINDS
+    if kind == KIND_HELD {
+        let ticket = Ticket { kind: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
+        return m.wake(e, kind, e.target, .Held { ticket }, .None)
     }
+    if kind == KIND_FREED {
+        grant_next(mut m.sim, index)
+        return 0
+    }
+    if kind == KIND_START { return m.wake(e, kind, e.target, .Start, .None) }
+    let ask = m.sim.asks[index]
+    if ask.state == AskState.Cancelled {
+        free_ask(mut m.sim, index)
+        return 0
+    }
+    m.sim.asks[index].state = .Parked
+    m.sim.delivered = index
+    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    m.wake(e, kind, ask.pid, .Granted { resource: ResourceId { index: ask.resource }, ticket }, .Some(ask.resource))
+}
+
+// Wakes process `pid`: records it, executes one step and checks what the step left behind.
+// Returns 1, or 0 if there is no such process.
+priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, kind: u64, pid: u64, wake: Wake, resource: Option<u64>) -> u64 {
     // A process spawned through `m.sim` outside a step never reached the model.
     if pid >= m.procs.len() {
         fault(mut m.sim, .UnknownProcess { pid })
-        return false
+        return 0
     }
     m.sim.executed += 1
-    m.sim.waiting[pid] -= 1
-    let wake = if kind == KIND_START {
-        Wake.Start
-    } else if kind == KIND_HELD {
-        Wake.Held
-    } else {
-        Wake.Granted { resource: ResourceId { index: resource } }
-    }
-    let granted: Option<u64> = if kind == KIND_GRANTED { .Some(resource) } else { .None }
-    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource: granted, detail: 0 })
-    if kind == KIND_GRANTED { put_in_transit(mut m.sim, Unit { resource }) }
-    let .Some(p) = std.Option.take(mut m.procs[pid]) else { return true }
+    m.sim.trace.record(Record { time: e.time, priority: e.priority, seq: e.seq, kind, process: pid, resource, detail: 0 })
+    let .Some(p) = std.Option.take(mut m.procs[pid]) else { return 1 }
     let born = Vec.new_linear<P>()
+    m.sim.running = pid
     let next = Process.step<P>(move p, wake, pid, mut m.sim, mut born)
+    m.sim.running = NOBODY
     if std.mem.replace(mut m.procs[pid], .Some(next)) is .Some(stale) {
         Process.close<P>(move stale, pid, mut m.sim)
     }
@@ -116,28 +122,43 @@ priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     }
     // Pids are counted by `Sim.spawn`; a child put into `born` any other way has none.
     if m.procs.len() != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
-    // A unit still in transit was granted and not collected.
-    if std.Option.take(mut m.sim.in_transit) is .Some(u) {
-        m.sim.release(move u)
-        fault(mut m.sim, .UncollectedGrant { pid, resource })
+    // A unit that was delivered and not collected goes back.
+    if m.sim.delivered != NOTHING {
+        let slot = m.sim.delivered
+        let left = m.sim.asks[slot].resource
+        m.sim.delivered = NOTHING
+        free_ask(mut m.sim, slot)
+        give_back(mut m.sim, left)
+        fault(mut m.sim, .UncollectedGrant { pid, resource: left })
     }
-    true
+    1
 }
 
-// Makes `u` the unit that `collect` hands over. Nothing is in transit between wakes, so the
-// old value is always `.None`; it is consumed here because a unit cannot be dropped.
-priv fn put_in_transit(mut sim: Sim, move u: Unit) {
-    if std.mem.replace(mut sim.in_transit, .Some(u)) is .Some(old) { sim.release(move old) }
+// For each process, whether it still has a wake coming. Takes everything off the event list
+// to find out, so it is for `finish` only.
+priv fn drain(mut sim: Sim) -> Vec<bool> {
+    let waiting: Vec<bool> = Vec.filled(sim.spawned, false)
+    for ask in sim.asks {
+        if ask.state == AskState.Queued || ask.state == AskState.Granted { waiting[ask.pid] = true }
+    }
+    loop {
+        let .Some(e) = next_entry(mut sim.cal) else { break waiting }
+        let kind = e.event.tag % KINDS
+        if !e.stop && (kind == KIND_START || kind == KIND_HELD) { waiting[e.event.target] = true }
+    }
 }
 
 /// Ends the simulation: closes every process and reports. Fails with the model's first
 /// error, if it made one.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
     let Model { sim, procs } = move m
+    // Closing the processes and draining the event list must not move the time reported.
+    let now = sim.cal.now
     let unfinished: u64 = 0
-    for w in sim.waiting {
-        if w > 0 { unfinished += 1 }
+    for waits in drain(mut sim) {
+        if waits { unfinished += 1 }
     }
+    sim.cal.now = now
     sim.closing = true
     let pid: u64 = 0
     for slot in move procs {
@@ -147,12 +168,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, waiting, error, executed, resources, series, in_transit, closing, reclaimed } = move sim
-    // Nothing is in transit between wakes; the match is here because a unit cannot be dropped.
-    match move in_transit {
-        .Some(u) => { let Unit { resource: _ } = move u }
-        .None => {}
-    }
+    let Sim { trace, observations, cal, spawned, running, error, executed, resources, series, asks, free_asks, next_ask, delivered, closing, reclaimed } = move sim
     if error is .Some(e) { fail e }
-    Report { now: cal.now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
+    Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

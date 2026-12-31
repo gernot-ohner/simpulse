@@ -1,0 +1,212 @@
+namespace simpulse
+
+// Customers with limited patience: each asks for a unit and holds for its patience at the
+// same time, and whichever wake comes first cancels the other wait.
+
+// Observation keys, added to the pid.
+priv const SERVED: u64 = 100
+priv const LEFT: u64 = 200
+priv const QUEUE_THEN: u64 = 300
+priv const PASSED: u64 = 400
+
+@derive(Copy)
+priv struct Plan { r: ResourceId, at: f64, patience: f64, service: f64 }
+
+priv linear enum Guest {
+    Coming { plan: Plan },
+    Arriving { plan: Plan },
+    Waiting { ask: Ticket, limit: Ticket, plan: Plan },
+    Serving { unit: Unit },
+    // Asks for a unit and gives the request up `after` that, or in the same step if `after`
+    // is negative.
+    Whim { r: ResourceId, after: f64 },
+    Doubting { ask: Ticket },
+    // Holds for `delay` and then `left` times for zero, and notes the moment under PASSED.
+    Passing { delay: f64, left: u64 },
+    // Asks for a unit and cancels the request when it is granted, without collecting.
+    Shy { r: ResourceId },
+    Declining { ask: Ticket },
+    Done,
+}
+
+impl Process for Guest {
+    fn step(move g: Guest, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Guest>) -> Guest {
+        match move g {
+            .Coming { plan } => {
+                sim.hold(pid, plan.at)
+                Guest.Arriving { plan }
+            }
+            .Arriving { plan } => {
+                let ask = sim.request(plan.r, pid)
+                let limit = sim.hold(pid, plan.patience)
+                Guest.Waiting { ask, limit, plan }
+            }
+            .Waiting { ask, limit, plan } => match sim.collect() {
+                .Some(unit) => {
+                    sim.cancel(limit)
+                    sim.observe(SERVED + pid, sim.now())
+                    sim.hold(pid, plan.service)
+                    Guest.Serving { unit }
+                }
+                .None => {
+                    sim.cancel(ask)
+                    sim.observe(LEFT + pid, sim.now())
+                    sim.observe(QUEUE_THEN + pid, sim.queue_len(plan.r).to_f64())
+                    Guest.Done
+                }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                Guest.Done
+            }
+            .Whim { r, after } => {
+                let ask = sim.request(r, pid)
+                if after < 0.0 {
+                    sim.cancel(ask)
+                    return Guest.Done
+                }
+                sim.hold(pid, after)
+                Guest.Doubting { ask }
+            }
+            .Doubting { ask } => {
+                sim.cancel(ask)
+                Guest.Done
+            }
+            .Passing { delay, left } => {
+                if left == 0 {
+                    sim.observe(PASSED + pid, sim.now())
+                    return Guest.Done
+                }
+                sim.hold(pid, delay)
+                Guest.Passing { delay: 0.0, left: left - 1 }
+            }
+            .Shy { r } => Guest.Declining { ask: sim.request(r, pid) },
+            .Declining { ask } => {
+                assert sim.cancel(ask)
+                if sim.collect() is .Some(unit) {
+                    // Must not happen: the observation would show in the test.
+                    sim.observe(PASSED + pid, sim.now())
+                    sim.release(move unit)
+                }
+                assert !sim.cancel(ask)
+                Guest.Done
+            }
+            .Done => Guest.Done
+        }
+    }
+
+    fn close(move g: Guest, pid: u64, mut sim: Sim) {
+        match move g {
+            .Serving { unit } => sim.release(move unit),
+            .Coming { .. } => {}
+            .Arriving { .. } => {}
+            .Waiting { .. } => {}
+            .Whim { .. } => {}
+            .Doubting { .. } => {}
+            .Passing { .. } => {}
+            .Shy { .. } => {}
+            .Declining { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// One server. By hand:
+//   0 comes at 0 and is served 0-10;
+//   1 comes at 1 with patience 3 and leaves at 4, when 2 is left waiting;
+//   2 comes at 2 with patience 20 and is served 10-12;
+//   3 comes at 3 with patience 7 and leaves at 10. Its hold was made before the release at
+//     10 made its event, so it leaves before 2 is served;
+//   4 comes at 5 with patience 30 and is served 12-13.
+test "customers with limited patience leave the queue when it runs out" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    let at: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 5.0]
+    let patience: Vec<f64> = [1.0, 3.0, 20.0, 7.0, 30.0]
+    let service: Vec<f64> = [10.0, 1.0, 2.0, 1.0, 1.0]
+    for i in 0..5 {
+        m.spawn(Guest.Coming { plan: Plan { r, at: at[i], patience: patience[i], service: service[i] } })
+    }
+    m.run()
+    assert m.sim.in_use(r) == 0
+    assert m.sim.queue_len(r) == 0
+    let rep = Model.finish(move m)?
+    assert moments(rep) == "100@0.0 201@4.0 301@4.0 203@10.0 303@10.0 102@10.0 104@12.0 "
+    assert same(noted(rep, QUEUE_THEN + 1), [2.0])
+    assert rep.now == 13.0
+    assert rep.unfinished == 0
+}
+
+test "a request cancelled in the step that made it gives its unit back" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Whim { r, after: -1.0 })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 2.0 } })
+    // Two starts, one grant, one end of service. The cancelled grant wakes nobody.
+    assert m.run() == 4
+    assert m.sim.in_use(r) == 0
+    let rep = Model.finish(move m)?
+    assert moments(rep) == "101@0.0 "
+    assert rep.now == 2.0
+}
+
+test "a cancelled request leaves the line and the next one moves up" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 5.0 } })
+    m.spawn(Guest.Whim { r, after: 3.0 })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 1.0 } })
+    m.run_until(1.0)
+    assert m.sim.queue_len(r) == 2
+    m.run_until(4.0)
+    assert m.sim.queue_len(r) == 1
+    m.run()
+    assert moments(Model.finish(move m)?) == "100@0.0 102@5.0 "
+}
+
+// Check (a) of spike/simpy/waits.py. At 5 process 1 gives up its place, process 2 starts the
+// first of two zero holds, and process 0 gives the unit back, in this order. Giving up makes
+// a release event, as leaving `with` does in SimPy. That event comes before the event of the
+// release and grants the unit that is free by then, so process 3 is served before process 2
+// has passed. Without the event it would be served after.
+test "giving up a place in the queue serves the queue once" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 5.0 } })
+    m.spawn(Guest.Whim { r, after: 5.0 })
+    m.spawn(Guest.Passing { delay: 5.0, left: 3 })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 1.0 } })
+    m.run()
+    assert moments(Model.finish(move m)?) == "100@0.0 103@5.0 402@5.0 "
+}
+
+test "a request can be cancelled when it is granted, in place of collecting the unit" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Shy { r })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 1.0 } })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    assert moments(Model.finish(move m)?) == "101@0.0 "
+}
+
+// A queue of 300 customers of whom two in three give up, under a budget of no buffer copies.
+@budget(max_buffer_copies: 0)
+priv fn impatient_crowd_within_copy_budget() -> u64 {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    for i in 0..300 {
+        let patience = if i % 3 == 0 { 1000.0 } else { 1.0 }
+        m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience, service: 1.0 } })
+    }
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+@tag("native-only")
+test "the kernel copies no buffer while customers give up" {
+    // 300 starts, 100 grants, 100 ends of service, 200 ends of patience
+    assert impatient_crowd_within_copy_budget() == 700
+}

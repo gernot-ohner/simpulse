@@ -3,15 +3,21 @@
 namespace differential
 
 /// A model before it runs. A program is a list of steps, each coded as one number: the kind
-/// times 10, plus the duration of a hold or the index of a resource.
+/// times 100, plus the index of a resource times 10, plus a duration.
 pub struct Blueprint {
     pub capacities: Vec<u64>,
     pub programs: Vec<Vec<u64>>,
 }
 
+/// Hold for the duration.
 pub const HOLD: u64 = 0
-pub const REQUEST: u64 = 10
-pub const RELEASE: u64 = 20
+/// Request a unit of the resource and wait for it.
+pub const REQUEST: u64 = 100
+/// Give the unit of the resource back, if the process has one.
+pub const RELEASE: u64 = 200
+/// Request a unit and hold for the duration, both at once. The first wake cancels the other
+/// wait, so the process goes on without a unit if the hold ends first.
+pub const RACE: u64 = 300
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
@@ -19,7 +25,7 @@ priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 @derive(Copy)
 priv struct Gen { state: u64 }
 
-// A number below `n`.
+// A number below `n`. model.py draws the same numbers in the same order.
 priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
     g.state = lcg(g.state)
     (g.state >> 33) % n
@@ -31,6 +37,16 @@ priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
     if d < 4 { program.push(HOLD + d) }
 }
 
+// Takes a unit of `resource`: one time in three with limited patience.
+priv fn Gen.take(mut g: Gen, mut program: Vec<u64>, resource: u64) {
+    if g.pick(3) == 0 {
+        let patience = g.pick(4)
+        program.push(RACE + 10 * resource + patience)
+    } else {
+        program.push(REQUEST + 10 * resource)
+    }
+}
+
 // One to three rounds. A round takes a resource, in half the cases a second one while it
 // holds the first, and gives back what it took, in either order.
 priv fn Gen.program(mut g: Gen) -> Vec<u64> {
@@ -39,18 +55,18 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
     for _ in 0..rounds {
         g.pause(mut program)
         let outer = g.pick(3)
-        program.push(REQUEST + outer)
+        g.take(mut program, outer)
         g.pause(mut program)
         if g.pick(2) == 0 {
             let inner = (outer + 1 + g.pick(2)) % 3
-            program.push(REQUEST + inner)
+            g.take(mut program, inner)
             g.pause(mut program)
             let outer_first = g.pick(2) == 0
-            program.push(RELEASE + (if outer_first { outer } else { inner }))
+            program.push(RELEASE + 10 * (if outer_first { outer } else { inner }))
             g.pause(mut program)
-            program.push(RELEASE + (if outer_first { inner } else { outer }))
+            program.push(RELEASE + 10 * (if outer_first { inner } else { outer }))
         } else {
-            program.push(RELEASE + outer)
+            program.push(RELEASE + 10 * outer)
         }
     }
     program
@@ -80,11 +96,20 @@ pub linear enum Hands {
     Two { outer: Held, inner: Held },
 }
 
+/// What a process waits for, as far as it has to know when it is woken.
+@derive(Copy)
+pub enum Pending {
+    /// Its start, a hold or a grant.
+    One,
+    Race { ask: simpulse.Ticket, limit: simpulse.Ticket },
+}
+
 /// A process that follows a program. The program is a series of the simulation state, and
 /// `next` is the position of the step to do when the process is woken.
 pub linear struct Runner {
     program: simpulse.SeriesId,
     next: u64,
+    pending: Pending,
     hands: Hands,
 }
 
@@ -103,6 +128,14 @@ priv fn Hands.take_up(move hands: Hands, move held: Held, mut sim: simpulse.Sim)
             give_back(mut sim, move held)
             Hands.Two { outer, inner }
         }
+    }
+}
+
+priv fn Hands.has(hands: Hands, resource: u64) -> bool {
+    match hands {
+        .Empty => false,
+        .One { held } => held.resource == resource,
+        .Two { outer, inner } => outer.resource == resource || inner.resource == resource
     }
 }
 
@@ -129,39 +162,75 @@ priv fn Hands.let_go(move hands: Hands, resource: u64, mut sim: simpulse.Sim) ->
     }
 }
 
-// The key of a log entry: a process and the position of a step in its program.
+// A log entry is an observation. Its key is a process and the position of a step in its
+// program, its value one of these marks times 10 plus a resource.
 priv const STEPS: u64 = 1000
+priv const HELD: u64 = 0
+priv const GRANTED: u64 = 1
+priv const RELEASED: u64 = 2
+priv const GAVE_UP: u64 = 3
+priv const MARKS: [str; 4] = ["=", "+", "-", "~"]
 
 impl simpulse.Process for Runner {
-    // Does steps until one has to wait. Each grant and each release is noted with the code
-    // of its step.
+    // Notes why it was woken, then does steps until one has to wait. Each wake and each
+    // release is noted with the position of the step that caused it.
     fn step(move p: Runner, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Runner>) -> Runner {
-        let Runner { program, next, hands } = move p
-        if wake is .Granted { resource } {
-            if sim.collect() is .Some(unit) {
-                sim.observe(pid * STEPS + next - 1, (REQUEST + resource.index).to_f64())
-                hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+        let Runner { program, next, pending, hands } = move p
+        let last = pid * STEPS + (if next > 0 { next - 1 } else { 0 })
+        match wake {
+            .Start => {}
+            .Held { ticket } => {
+                if pending is .Race { ask, limit } {
+                    assert ticket == limit
+                    assert sim.cancel(ask)
+                    let resource = sim.series_value(program, next - 1).to_u64() / 10 % 10
+                    sim.observe(last, (GAVE_UP * 10 + resource).to_f64())
+                } else {
+                    sim.observe(last, (HELD * 10).to_f64())
+                }
+            }
+            .Granted { resource, ticket } => {
+                if pending is .Race { ask, limit } {
+                    assert ticket == ask
+                    assert sim.cancel(limit)
+                }
+                sim.observe(last, (GRANTED * 10 + resource.index).to_f64())
+                if sim.collect() is .Some(unit) {
+                    hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+                }
             }
         }
+        pending = .One
         while next < sim.series_len(program) {
             let code = sim.series_value(program, next).to_u64()
+            let kind = code / 100 * 100
+            let resource = code / 10 % 10
+            let duration = (code % 10).to_f64()
             next += 1
-            if code < REQUEST {
-                sim.hold(pid, (code - HOLD).to_f64())
+            if kind == HOLD {
+                sim.hold(pid, duration)
                 break
             }
-            if code < RELEASE {
-                sim.request(simpulse.ResourceId { index: code - REQUEST }, pid)
+            if kind == REQUEST {
+                sim.request(simpulse.ResourceId { index: resource }, pid)
                 break
             }
-            sim.observe(pid * STEPS + next - 1, code.to_f64())
-            hands = Hands.let_go(move hands, code - RELEASE, mut sim)
+            if kind == RACE {
+                let ask = sim.request(simpulse.ResourceId { index: resource }, pid)
+                pending = .Race { ask, limit: sim.hold(pid, duration) }
+                break
+            }
+            // A process that ran out of patience has no unit to give back.
+            if hands.has(resource) {
+                sim.observe(pid * STEPS + next - 1, (RELEASED * 10 + resource).to_f64())
+                hands = Hands.let_go(move hands, resource, mut sim)
+            }
         }
-        Runner { program, next, hands }
+        Runner { program, next, pending, hands }
     }
 
     fn close(move p: Runner, pid: u64, mut sim: simpulse.Sim) {
-        let Runner { program: _, next: _, hands } = move p
+        let Runner { program: _, next: _, pending: _, hands } = move p
         match move hands {
             .Empty => {}
             .One { held } => give_back(mut sim, move held)
@@ -173,9 +242,11 @@ impl simpulse.Process for Runner {
     }
 }
 
-/// Runs a model and returns its log: every grant (`+`) and every release (`-`) in the order
-/// they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit of resource 2 at time
-/// 7. A model whose processes block one another ends early, and so does its log.
+/// Runs a model and returns its log: every wake of a process after its start and every
+/// release, in the order they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit
+/// of resource 2 at time 7. The marks are `=` the end of a hold, `+` a grant, `-` a release
+/// and `~` patience that ran out. A model whose processes block one another ends early, and
+/// so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
     for units in b.capacities {
@@ -185,7 +256,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let values: Vec<f64> = []
         for code in codes { values.push(code.to_f64()) }
         let program = m.sim.add_series(move values)
-        let _ = m.spawn(Runner { program, next: 0, hands: Hands.Empty })
+        let _ = m.spawn(Runner { program, next: 0, pending: .One, hands: Hands.Empty })
     }
     m.run()
     let report = simpulse.Model.finish(move m)?
@@ -194,10 +265,14 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let pid = o.key / STEPS
         let at = o.key % STEPS
         let code = o.value.to_u64()
-        let sign = if code < RELEASE { "+" } else { "-" }
+        let mark = MARKS[code / 10]
         let resource = code % 10
         let time = o.time
-        log.push(" p$pid.$at${sign}r$resource@$time")
+        if code / 10 == HELD {
+            log.push(" p$pid.$at$mark@$time")
+        } else {
+            log.push(" p$pid.$at${mark}r$resource@$time")
+        }
     }
     log
 }

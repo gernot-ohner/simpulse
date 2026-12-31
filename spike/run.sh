@@ -76,6 +76,9 @@ step "SimPy 4.1: event priorities"
 [ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see the README"
 "$PYTHON" -I spike/simpy/priority.py
 
+step "SimPy 4.1: withdrawing, interrupts, events, conditions"
+"$PYTHON" -I spike/simpy/waits.py
+
 step "the same queue in SimPy and in the state-machine prototype"
 "$BLOOD" build process_spike.main --release -o "$TMP/process_spike" 2>&1 | tail -1
 n=200000
