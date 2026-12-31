@@ -102,7 +102,7 @@ priv fn clear_stores(mut g: Gen, mut program: Vec<u64>) {
 pub fn is_trade(code: u64) -> bool { code % DEALS >= STORE_WAIT }
 
 // The store of the second operation of a pair, and its deal.
-priv fn partner(code: u64) -> (u64, u64) {
+priv fn second_of(code: u64) -> (u64, u64) {
     let which = code / 10 % 10
     let deal = code / DEALS
     if code % 10 < 3 { return ((which + 1) % 6, 0) }
@@ -136,7 +136,7 @@ priv fn begin_trade(code: u64, pid: u64, mut sim: simpulse.Sim) -> Pending {
             Pending.Trade { first, second: limit, on: sim.any_of(pid, [first, limit]) }
         }
         STORE_PAIR => {
-            let (other, deal) = partner(code)
+            let (other, deal) = second_of(code)
             let second = ask_store(other, deal, pid, mut sim)
             let on = if digit % 3 == 0 { sim.all_of(pid, [first, second]) } else { sim.any_of(pid, [first, second]) }
             Pending.Trade { first, second, on }
@@ -145,11 +145,11 @@ priv fn begin_trade(code: u64, pid: u64, mut sim: simpulse.Sim) -> Pending {
     }
 }
 
-priv const GOT: u64 = 14
-priv const PUT: u64 = 15
+priv const GOT: u64 = 15
+priv const PUT: u64 = 16
 // The operation came too late to be cancelled. What it was comes next.
-priv const LATE: u64 = 16
-priv const TIRED: u64 = 17
+priv const LATE: u64 = 17
+priv const TIRED: u64 = 18
 
 priv fn note_got(at: u64, which: u64, item: simpulse.Item, mut sim: simpulse.Sim) {
     sim.observe(at, entry(GOT, which, item.key.to_u64()) + (DEALS * item.handle).to_f64())
@@ -179,12 +179,7 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
     let digit = code % 10
     let form = code % DEALS / 100 * 100
     let is_put = code / DEALS % 10 == 4
-    if pending is .LateTrade { ask } {
-        if wake is .Interrupted { cause, .. } {
-            sim.observe(at, entry(STRUCK, 0, cause.to_u64()))
-            assert sim.rejoin(ask)
-            return pending
-        }
+    if pending is .LateTrade { .. } {
         sim.observe(at, entry(LATE, which, 0))
     }
     let .Trade { first, second, on } = pending else {
@@ -192,20 +187,6 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
         return .Nothing
     }
     match wake {
-        .Interrupted { cause, .. } => {
-            sim.observe(at, entry(STRUCK, 0, cause.to_u64()))
-            if cause == 1.0 || cause == 3.0 {
-                assert sim.rejoin(on)
-                if form == STORE_RACE { assert sim.rejoin(second) }
-                return pending
-            }
-            // Everything is left to happen unheard if the cause is 0. An operation that has
-            // been served cannot be cancelled, and nobody hears of it either.
-            if cause == 2.0 {
-                sim.cancel(first)
-                if form == STORE_PAIR { sim.cancel(second) }
-            }
-        }
         .Held { ticket } => {
             assert form == STORE_RACE && ticket == second
             sim.observe(at, entry(TIRED, which, 0))
@@ -221,7 +202,7 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
             }
             if form == STORE_PAIR {
                 if sim.happened(second) {
-                    let (other, deal) = partner(code)
+                    let (other, deal) = second_of(code)
                     note_result(at, other, second, deal % 10 == 4, mut sim)
                 } else if digit % 3 == 1 {
                     sim.cancel(second)
@@ -234,6 +215,29 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
         }
     }
     .Nothing
+}
+
+// What a process does about its wait for a store after an interrupt or a preemption. Returns
+// whether it goes back to the wait, which it always does if it was too late to cancel.
+priv fn resume_trade(pending: Pending, cause: u64, code: u64, mut sim: simpulse.Sim) -> bool {
+    if pending is .LateTrade { ask } {
+        assert sim.rejoin(ask)
+        return true
+    }
+    let .Trade { first, second, on } = pending else { return false }
+    let form = code % DEALS / 100 * 100
+    if cause % 2 == 1 {
+        assert sim.rejoin(on)
+        if form == STORE_RACE { assert sim.rejoin(second) }
+        return true
+    }
+    // Everything is left to happen unheard if the cause is 0. An operation that has been served
+    // cannot be cancelled, and nobody hears of it either.
+    if cause == 2 {
+        sim.cancel(first)
+        if form == STORE_PAIR { sim.cancel(second) }
+    }
+    false
 }
 
 // Notes an operation of which the process has been told.

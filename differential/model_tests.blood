@@ -3,13 +3,14 @@ namespace differential
 // model.py makes the same model; `model.py show 1` prints it.
 test "seed 1 gives a fixed model" {
     let b = generate(1)
-    assert b.capacities == [1, 2, 1]
-    assert b.programs.len() == 5
-    assert b.programs[0] == [600, 3, 1000, 610, 3110, 200, 210, 410, 0, 1020, 2140, 220, 200, 412, 302, 520, 1, 200]
-    assert b.programs[3] == [3043204, 4043200, 5043204, 6143204, 100, 511, 2140, 3151, 200, 2030, 1020, 710, 220, 200]
+    assert b.capacities == [1, 2, 1, 1, 1, 2]
+    assert b.programs.len() == 8
+    assert b.programs[0] == [720, 2534, 20836, 2411, 816, 210, 420, 511, 2442, 0, 230]
+    assert b.programs[3] == [401, 511, 3, 31040, 412, 2243245, 240, 250]
+    assert b.programs[6] == [1, 11030, 2, 230, 240, 0, 10333, 1, 230, 0, 60130, 4, 230]
     // At the end it moves what is stuck in the stores, and then empties the larger ones.
-    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 7043204, 3214]
-    assert b.programs[4].len() == 34
+    assert b.programs[7].slice(0, 7) == [9, 509, 519, 529, 3204, 3043204, 3214]
+    assert b.programs[7].len() == 34
 }
 
 // Process 0 takes the only unit for 2. Process 1 asks at 0 and process 2 at 1, so they are
@@ -65,6 +66,28 @@ test "requests in conditions are granted together or given up" {
     assert run(b)? == " p0.0+r0@0.0 p3.0?2@2.0 p1.0?2@3.0 p1.1=@4.0 p0.1=@5.0 p0.2-r0@5.0 p2.0?3@5.0 p2.1-r0@5.0 p2.2-r1@5.0"
 }
 
+// Resource 3 preempts. Process 1 has priority 0 and takes the unit of process 0 at 1. Process 0
+// loses it in step 1, and 1 plus 1 is 2, so it ends its hold and goes on. Process 2 has
+// priority 2 like process 0 and asks later.
+test "a better request takes the unit away" {
+    let b = Blueprint { capacities: [1, 1, 1, 1, 1, 1], programs: [[50130, 5, 230], [1, 10130, 1, 230], [50130, 3, 230]] }
+    assert run(b)? == " p0.0+r3@0.0 p1.0=@1.0 p0.1#r3<p1=0@1.0 p0.2-r3@1.0 p1.1+r3@1.0 p1.2=@2.0 p1.3-r3@2.0 p2.0+r3@2.0 p2.1=@5.0 p2.2-r3@5.0"
+}
+
+// Process 0 loses its unit in step 0 to process 1 before it heard of the grant. That makes 1, so
+// it goes back to its request, and hears of a grant that is worth nothing.
+test "a lost request that is waited for again is granted" {
+    let b = Blueprint { capacities: [1, 1, 1, 1, 1, 1], programs: [[50130, 1, 230], [10130, 2, 230]] }
+    assert run(b)? == " p0.0#r3<p1=0@0.0 p0.0+r3@0.0 p1.0+r3@0.0 p0.1=@1.0 p0.2-r3@1.0 p1.1=@2.0 p1.2-r3@2.0"
+}
+
+// Resource 5 has priorities and does not preempt. Of the two that ask with priority 0 at 2, the
+// one with the flag goes first.
+test "a priority resource serves the best first" {
+    let b = Blueprint { capacities: [1, 1, 1, 1, 1, 1], programs: [[50150, 4, 250], [1, 50150, 250], [2, 20150, 250], [2, 10150, 250]] }
+    assert run(b)? == " p0.0+r5@0.0 p1.0=@1.0 p2.0=@2.0 p3.0=@2.0 p0.1=@4.0 p0.2-r5@4.0 p3.1+r5@4.0 p3.2-r5@4.0 p2.1+r5@4.0 p2.2-r5@4.0 p1.1+r5@4.0 p1.2-r5@4.0"
+}
+
 // Process 0 wants 4 of the 2 and gives up at 2. Process 1 wants 1, which is there, and gets
 // it when process 2 draws.
 test "a draw that runs out of patience does not serve those behind it" {
@@ -94,7 +117,7 @@ test "two operations at once, and one that an interrupt left behind" {
     assert run(b)? == " p0.0?c3=2@0.0 p0.1=@1.0 p1.0!0@1.0 p0.3=@2.0 p0.4+c3=1@2.0 c=1"
 }
 
-// The logs of the following four are those of model.py.
+// The logs of the following six are those of model.py.
 
 // Process 0 waits for an item of store 0 and gets the one that process 1 puts, when process 3
 // asks. The put of process 1 then serves process 3, whose hold of 0 is over already but whose
@@ -123,4 +146,24 @@ test "gets with filters are served from the filter store" {
 test "a pair of puts serves two gets one after the other" {
     let b = Blueprint { capacities: [1], programs: [[3030], [3030], [1, 143334]] }
     assert run(b)? == " p2.0=@1.0 p0.0<b3=1:0@1.0 p2.1?3@1.0 p2.1>b3=0@1.0 p2.1>b3=0@1.0 p1.0<b3=2:1@1.0"
+}
+
+// Process 0 waits for an item of store 0 when process 3 takes its unit away. Step 1 plus 3 is 4,
+// so it leaves the get in the queue. The get takes item 0 at 2 unheard, and process 0 gets item 1.
+test "a preemption leaves a get behind that takes an item with it" {
+    let b = Blueprint {
+        capacities: [1, 1, 1, 1],
+        programs: [[50130, 3000, 4, 3000], [2, 243000, 1343000], [], [1, 10130, 2, 230]],
+    }
+    assert run(b)? == " p0.0+r3@0.0 p3.0=@1.0 p0.1#r3<p3=0@1.0 p0.1-r3@1.0 p3.1+r3@1.0 p1.0=@2.0 p1.1>b0=0@2.0 p1.2>b0=1@2.0 p3.2=@3.0 p3.3-r3@3.0 p0.2=@5.0 p0.3<b0=3:1@5.0"
+}
+
+// The get of process 2 has been served at 1 when its patience ends, and is on its way when
+// process 3 takes the unit. Process 2 gives the unit back and gets the item all the same.
+test "a preemption does not stop an item that is on its way" {
+    let b = Blueprint {
+        capacities: [1, 1, 1, 1],
+        programs: [[1, 243000], [1, 3000], [50130, 3101, 230], [0, 1, 10130]],
+    }
+    assert run(b)? == " p2.0+r3@0.0 p3.0=@0.0 p0.0=@1.0 p1.0=@1.0 p2.1~b0@1.0 p3.1=@1.0 p2.1#r3<p3=0@1.0 p2.1-r3@1.0 p0.1>b0=0@1.0 p2.1^b0@1.0 p2.1<b0=2:0@1.0 p3.2+r3@1.0"
 }

@@ -99,8 +99,8 @@ Services remain the right tool for what is called rarely and where a model shoul
 | Construct | Behaviour |
 | --- | --- |
 | `Resource(capacity)` | Units seized and released; FIFO queue |
-| `PriorityResource` | Queue ordered by priority, then arrival |
-| `PreemptiveResource` | A higher-priority request interrupts the current holder |
+| `PriorityResource` | `sim.add_priority_resource` and `sim.request_with(r, pid, priority, preempt)`. The queue is ordered by priority (the smallest first), the time of the request, requests with `preempt` before those without, and the order of the calls. A plain `request` has priority 0 and `preempt` |
+| `PreemptiveResource` | `sim.add_preemptive_resource`. The first request in the queue, if it has `preempt`, takes the unit of the user with the greatest key, if that is greater than its own. The user is woken with `Wake.Preempted { resource, by, since }` and still has to release its `Unit` or leave its request, which frees nothing but makes a release event, as in SimPy |
 | `Container` | A level between 0 and a capacity, which can be infinite. `sim.fill` and `sim.draw` are SimPy's `put` and `get`. Two first-in-first-out queues; one event serves as many as it can from the head of one, and the first that cannot be served blocks the rest |
 | `Store` | At most `capacity` items, which leave in the order in which they came. An item is a key and a handle, `{ key: f64, handle: u64 }`. `sim.put` and `sim.get` are SimPy's; two first-in-first-out queues, and one event serves one operation at most. A get that is served as its process gives up or is interrupted loses its item, as in SimPy |
 | `FilterStore` | A `Store` with `sim.get_where`, which takes the oldest item with a given key, a key in a range or a given handle. A get that finds none keeps its place and blocks nobody, and one event serves every get it can. A filter for a store of another kind is the model error `NoFilters` |
@@ -415,6 +415,29 @@ The differential test of section 4.4 is checked by faults planted in the library
 | Store: the other queue is scanned after the process is woken | 495 |
 | Store: an operation that has been served can be cancelled | 0; two unit tests fail |
 | Store: the upper end of a range of keys does not belong to it | 78 |
+| Priorities: the time of the request comes before the priority | 2,295 |
+| Priorities: the `preempt` flag is not in the key | 548 |
+| Priorities: equal keys are served last first | 354 |
+| Priorities: an equal key is preempted (`>=` for `>`) | 425 |
+| Priorities: of users with equal keys the last loses its unit | 65 |
+| Priorities: the key of a user has the time of its grant | 547 |
+| Priorities: a request behind a blocked head preempts | 287 |
+| Priorities: a head without `preempt` preempts | 2,162 |
+| Priorities: a preemption raises `in_use` | 2,022 |
+| Priorities: the winner is granted before the victim is told | 0; one unit test fails |
+| Priorities: a scan goes on after a grant | 91 |
+| Priorities: the event of a release preempts nobody | 36 |
+| Priorities: `by` is the running process and not the one that asked | 21 |
+| Priorities: `since` is the time of the request | 1,088 |
+| Priorities: a victim that heard of no grant is granted its unit | 205 |
+| Priorities: a victim that goes back to its request hears nothing | the program stops at an assertion |
+| Priorities: a preempted unit in a condition stays with its ticket | 0; one unit test fails |
+| Priorities: leaving a lost request before the event of its grant makes no release event | 0; one unit test fails |
+| Priorities: leaving a lost request after the event of its grant makes no release event | 1 |
+| Priorities: releasing a lost unit makes no release event | 28 |
+| Priorities: releasing a lost unit frees one | the program stops at an integer overflow |
+| Priorities: a cancelled request at the head swallows a scan | 717 |
+| Priorities: a resource with priorities only preempts | 122 |
 
 ### 4.9 Compiler churn
 
