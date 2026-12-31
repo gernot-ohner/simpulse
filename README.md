@@ -261,7 +261,7 @@ The page keeps quiet about this repository while it is private. The "Install" se
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
 - [examples/queue/](examples/queue/): the example above, with its tests.
 - [web/](web/): the live queue lab above. `web/lab` is its model, `web/site` the page, the engine and their tests.
-- [differential/](differential/): random models that use every construct of M3, run in simpulse and in SimPy and compared event by event. `differential/run.sh` runs 5,000 of them.
+- [differential/](differential/): random models that use every construct of M3, run in simpulse and in SimPy and compared event by event. `differential/run.sh` runs 5,000 of them, then 40 long ones (`churn.sh`) and 10,000 about conditions inside conditions (`trees.sh`).
   - `differential/simpy_cases/` has the 124 recorded SimPy cases, and `check.sh` there runs them again.
   - `differential/review_cases/` has the cases of the two reviews.
 - [workspace.blood](workspace.blood): groups the library with the example, the lab's model, the differential package and the spike packages, and pins the Blood version.

@@ -1,4 +1,17 @@
-namespace fuzz
+namespace differential.trees
+
+// Random models whose processes tie trees of conditions, up to four deep, out of holds, signals, ends of
+// processes, requests, fills and draws, and out of tickets from earlier trees. After an interrupt they
+// go back to the tree, at once or after a pause, or to a part of it, or give it up. After each wake a
+// process notes which waits have happened, the level, and how many use each resource and queue for it.
+// Written for the review of the M3 kernel. trees.py makes the same models in SimPy.
+//
+// `flags` is the sum of what a run is to do:
+//  1  gives no ticket to a condition twice
+//  2  goes back to, or keeps, an inner condition after an interrupt too
+//  4  goes on with an inner condition even if it has a request in it
+//  8  cancels at random holds, waits for signals and ends, and conditions that it has done with
+// 16  runs the model in steps of one time unit
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
@@ -31,11 +44,11 @@ priv const SIGS: u64 = 5
 
 priv fn note(pid: u64, v: u64, mut sim: simpulse.Sim) { sim.observe(pid, v.to_f64()) }
 
-priv fn world(sim: simpulse.Sim) -> u64 {
-    let w = sim.level(simpulse.ContainerId { index: 0 }).to_u64()
+priv fn world(mut sim: simpulse.Sim) -> u64 {
+    let w = sim.level(sim.container_at(0)).to_u64()
     for r in 0..RES {
-        w = w * 10 + sim.in_use(simpulse.ResourceId { index: r })
-        w = w * 100 + sim.queue_len(simpulse.ResourceId { index: r })
+        w = w * 10 + sim.in_use(sim.resource_at(r))
+        w = w * 100 + sim.queue_len(sim.resource_at(r))
     }
     w
 }
@@ -72,10 +85,10 @@ priv fn leaf(mut g: Rng, mut kept: Vec<Node>, at: u64, pid: u64, mut sim: simpul
     }
     if kind == 3 {
         let r = g.pick(RES)
-        return Node { kind, what: r, t: sim.request(simpulse.ResourceId { index: r }, pid), first: at }
+        return Node { kind, what: r, t: sim.request(sim.resource_at(r), pid), first: at }
     }
     let a = 1 + g.pick(3)
-    let c = simpulse.ContainerId { index: 0 }
+    let c = sim.container_at(0)
     if kind == 4 { return Node { kind, what: a, t: sim.fill(c, a.to_f64(), pid), first: at } }
     Node { kind, what: a, t: sim.draw(c, a.to_f64(), pid), first: at }
 }
@@ -153,7 +166,7 @@ impl simpulse.Process for Actor {
             if wake is .Interrupted { cause: c, .. } { cause = c.to_u64() }
             note(pid, 2000 + cause, mut sim)
             note(pid, 100000 + bits(nodes, sim), mut sim)
-            note(pid, 10000000 + world(sim), mut sim)
+            note(pid, 10000000 + world(mut sim), mut sim)
         }
         // Each turn deals with one wake, or with a wait that turned out to be over.
         let over = mode == 1 && cause == 99
@@ -233,7 +246,7 @@ impl simpulse.Process for Actor {
             }
             if op < 7 {
                 if pop(mut units) is .Some(u) {
-                    note(pid, 1300 + u.resource().index, mut sim)
+                    note(pid, 1300 + u.resource().number(), mut sim)
                     sim.release(move u)
                 }
                 continue
@@ -258,7 +271,7 @@ impl simpulse.Process for Actor {
             return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
         }
         while pop(mut units) is .Some(u) {
-            note(pid, 1300 + u.resource().index, mut sim)
+            note(pid, 1300 + u.resource().number(), mut sim)
             sim.release(move u)
         }
         sim.end(pid, 0.0)

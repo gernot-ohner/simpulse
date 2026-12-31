@@ -461,6 +461,8 @@ The differential test of section 4.4 is checked by faults planted in the library
 
 The use of records again (`docs/m3-design.md`, section 7) has faults of its own, which these short models cannot show. `differential/churn.sh`, 40 models of 3,000 rounds each, finds all seven that were planted (verified): the serial number of an ask is ignored; a wait that a condition still listens for is taken; a wait that has lapsed counts as over; the values of a page of signals count as equal when they are not; and a page goes although one process in it is alive, the end of one has not been told, or a signal in it is still to be told. The last three stop the program at an assertion, and only with the pages of 2 records that the script uses the second time.
 
+`differential/trees.sh` compares 5,000 models about conditions inside conditions twice, the second time with calls of `sim.cancel` that SimPy lacks (`docs/m3-design.md`, section 6). If cancelling a condition that is not decided has no effect, 4 of these 5,000 differ (verified).
+
 ### 4.9 Compiler churn
 
 The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes are to detect behavioural change between versions (none is stored yet). They see what a trace line holds (section 3.8) and nothing else, for example not the values that a model observes; they are regression evidence only and are never treated as proof of correctness.
