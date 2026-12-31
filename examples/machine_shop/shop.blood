@@ -31,7 +31,7 @@ pub linear enum Actor {
     Breaker { shop: Shop, machine: u64, target: u64 },
     /// The repairman's other jobs, before the first one.
     OtherJobs { shop: Shop },
-    JobWaiting { shop: Shop, left: f64 },
+    JobWaiting { shop: Shop, left: f64, request: simpulse.Ticket },
     OnJob { shop: Shop, start: f64, left: f64, repairman: simpulse.Unit },
 }
 
@@ -54,8 +54,8 @@ priv fn finish_part(shop: Shop, machine: u64, pid: u64, mut sim: simpulse.Sim) -
 
 // Asks for the repairman to do a job that needs `left`, or a new one if that is nothing.
 priv fn ask_for_job(shop: Shop, left: f64, pid: u64, mut sim: simpulse.Sim) -> Actor {
-    sim.request_with(shop.repairman, pid, JOB_PRIORITY, true)
-    Actor.JobWaiting { shop, left: if left == 0.0 { JOB_DURATION } else { left } }
+    let request = sim.request_with(shop.repairman, pid, JOB_PRIORITY, true)
+    Actor.JobWaiting { shop, left: if left == 0.0 { JOB_DURATION } else { left }, request }
 }
 
 impl simpulse.Process for Actor {
@@ -90,14 +90,17 @@ impl simpulse.Process for Actor {
                 Actor.Breaker { shop, machine, target }
             }
             .OtherJobs { shop } => ask_for_job(shop, JOB_DURATION, pid, mut sim),
-            .JobWaiting { shop, left } => match sim.collect() {
+            .JobWaiting { shop, left, request } => match sim.collect() {
                 .Some(repairman) => {
                     sim.hold(pid, left)
                     Actor.OnJob { shop, start: sim.now(), left, repairman }
                 }
                 // A machine broke at the very moment at which the repairman was granted. The
                 // original does not catch the interrupt there and would stop.
-                .None => ask_for_job(shop, left, pid, mut sim)
+                .None => {
+                    sim.leave(request)
+                    ask_for_job(shop, left, pid, mut sim)
+                }
             },
             .OnJob { shop, start, left, repairman } => {
                 let rest = if wake is .Preempted { .. } { left - (sim.now() - start) } else { 0.0 }
