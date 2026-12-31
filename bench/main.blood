@@ -1,0 +1,47 @@
+namespace bench
+
+priv fn run_ms<P: simpulse.Process + std.Storable + ?Discard>(mut m: simpulse.Model<P>) -> u64 {
+    let t0 = std.perf.now_ns()
+    m.run()
+    (std.perf.now_ns() - t0) / 1000000
+}
+
+/// blood run bench.main -- renege N    N customers
+/// blood run bench.main -- fanout N    N wakes: N / 1000 signals with 1,000 waiters each
+///
+/// Prints what the run did to standard output, which is the same every time, and the time it
+/// took to standard error.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let name = if args.len() > 0 { args[0].clone() } else { "" }
+    let n = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 100000 }
+    let ms: u64 = 0
+    let done: Result<simpulse.Report, simpulse.ModelError> = match name {
+        "renege" => {
+            let m = new_renege(n, 7)
+            ms = run_ms(mut m)
+            try simpulse.Model.finish(move m)
+        }
+        "fanout" => {
+            let m = new_fanout(n / CROWD, CROWD)
+            ms = run_ms(mut m)
+            try simpulse.Model.finish(move m)
+        }
+        _ => {
+            std.sys.Stdio.eprintln("usage: bench renege|fanout [N]")
+            return
+        }
+    }
+    match done {
+        .Ok(rep) => {
+            let events = rep.events
+            let now = rep.now
+            let noted = rep.observations.len()
+            let odd: u64 = 0
+            for o in rep.observations { odd += o.key % 2 }
+            std.sys.Stdio.write_out("$name n=$n events=$events now=$now observations=$noted odd_keys=$odd\n")?
+        }
+        .Err(_) => std.sys.Stdio.write_out("$name: the model made an error\n")?
+    }
+    std.sys.Stdio.eprintln("run_ms=$ms")
+}
