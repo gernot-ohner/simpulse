@@ -212,6 +212,8 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
 // Returns how many wakes that were.
 priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, pid: u64, wake: Wake) -> u64 {
     let n = m.step(e, pid, wake)
+    // Almost always there is no such signal.
+    if m.sim.ready.is_empty() { return n }
     n + m.wake_ready(e)
 }
 
