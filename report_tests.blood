@@ -1,0 +1,176 @@
+namespace simpulse
+
+// What a model reports: errors, times, counts and pids. Each test names the mutation of the
+// library that it guards against; every one of them passed the tests that were here before.
+// `Probe`, `notes` and `fault_of` are in process_tests.blood, `Job` in resource_tests.blood.
+
+// Guards against: `fault` keeps the last error instead of the first.
+test "of two model errors finish reports the one made first" {
+    let m = Model.new<Probe>()
+    m.sim.add_resource(0)
+    m.run_until(-1.0)
+    assert fault_of(move m) == .Some(ModelError.BadCapacity {})
+    // The other way round, so that no fixed preference between the two passes.
+    let w = Model.new<Probe>()
+    w.run_until(-1.0)
+    w.sim.add_resource(0)
+    assert fault_of(move w) == .Some(ModelError.RunIntoPast {})
+}
+
+// Guards against: `BadDelay` always reports pid 0.
+test "a bad delay names the process that asked for it" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Once)
+    m.spawn(Probe.Once)
+    m.spawn(Probe.Holding { delay: -1.0, left: 1 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.BadDelay { pid: 2 })
+}
+
+// Guards against: `UncollectedGrant` always reports pid 0, or always resource 0.
+//
+// There is no test that the unit then goes to the next process waiting. The error ends the
+// run, so that process is never woken, and `finish` gives the error in place of a report.
+// What is left to see is `in_use` and `queue_len` before `finish`, and those say only whether
+// `release` grants in the call or by a later event, which is not a promise of the library.
+test "an uncollected grant names its process and its resource, and the unit goes back" {
+    let m = Model.new<Job>()
+    m.sim.add_resource(1)
+    let res = m.sim.add_resource(1)
+    m.spawn(Job.Done)
+    m.spawn(Job.Done)
+    m.spawn(Job.Forgetful { res })
+    m.run()
+    assert m.sim.in_use(res) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 2, resource: 1 })
+}
+
+// Guards against: `Observation.time` is always 0.
+test "an observation carries the time at which it was made" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 3.0, left: 2 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert r.observations.len() == 3
+    assert r.observations[0].time == 0.0
+    assert r.observations[1].time == 3.0
+    assert r.observations[2].time == 6.0
+}
+
+// Guards against: `Report.now` is always 0; `Report.events` is always 1.
+test "a report has the time of the last wake and the number of wakes" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 3.0, left: 2 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert r.now == 6.0
+    assert r.events == 3
+}
+
+// Guards against: `Report.now` is the time of the last wake and not the clock;
+// `Report.events` counts the last run only.
+test "a report after run_until has the time given to it and the wakes of every run" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 4.0, left: 3 })
+    m.run_until(5.0)
+    m.run_until(10.0)
+    let r = Model.finish(move m)?
+    assert r.now == 10.0
+    assert r.events == 3
+}
+
+// Guards against: `run_until` returns one event too many.
+test "run_until returns the number of wakes it executed" {
+    let m = Model.new<Probe>()
+    m.spawn(Probe.Holding { delay: 4.0, left: 3 })
+    // The start; then the wake at 4; then nothing; then the wakes at 8 and 12.
+    assert m.run_until(4.0) == 1
+    assert m.run_until(6.0) == 1
+    assert m.run_until(7.0) == 0
+    assert m.run_until(20.0) == 2
+    let _ = Model.finish(move m)?
+}
+
+// Observation keys of `Kin`.
+priv const SPAWNED: u64 = 1
+priv const STARTED: u64 = 2
+priv const WOKEN: u64 = 3
+priv const CLOSED: u64 = 4
+
+// A process with a name, which tells the children of one step apart.
+@derive(Copy)
+priv enum Kin {
+    // Spawns a child that holds for 7 and then one that holds for 5, and notes the pids that
+    // `spawn` returned under SPAWNED.
+    Parent,
+    // Notes 1000 * delay + pid when it starts (STARTED) and after its hold (WOKEN).
+    Child { delay: f64 },
+    // Notes its pid under CLOSED when it is closed.
+    Closing,
+    Done,
+}
+
+impl Process for Kin {
+    fn step(move k: Kin, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Kin>) -> Kin {
+        match k {
+            .Parent => {
+                let a = sim.spawn(mut born, Kin.Child { delay: 7.0 })
+                let b = sim.spawn(mut born, Kin.Child { delay: 5.0 })
+                sim.observe(SPAWNED, a.to_f64())
+                sim.observe(SPAWNED, b.to_f64())
+                Kin.Done
+            }
+            .Child { delay } => {
+                let name = 1000.0 * delay + pid.to_f64()
+                if wake == Wake.Start {
+                    sim.observe(STARTED, name)
+                    sim.hold(pid, delay)
+                    return Kin.Child { delay }
+                }
+                sim.observe(WOKEN, name)
+                Kin.Done
+            }
+            .Closing => Kin.Closing,
+            .Done => Kin.Done
+        }
+    }
+
+    fn close(move k: Kin, pid: u64, mut sim: Sim) {
+        if k is .Closing { sim.observe(CLOSED, pid.to_f64()) }
+    }
+}
+
+// The values noted under `key`, in order.
+priv fn noted(r: Report, key: u64) -> Vec<f64> {
+    let values: Vec<f64> = []
+    for o in r.observations {
+        if o.key == key { values.push(o.value) }
+    }
+    values
+}
+
+// Guards against: `Sim.spawn` returns the pid plus one; the children of one step are
+// appended in reverse order.
+test "two children spawned in one step have the pids that spawn returned" {
+    let m = Model.new<Kin>()
+    m.spawn(Kin.Done)
+    m.spawn(Kin.Parent)
+    m.run()
+    let r = Model.finish(move m)?
+    assert same(noted(r, SPAWNED), [2.0, 3.0])
+    // The first child holds for 7 and has pid 2; the second holds for 5 and has pid 3.
+    assert same(noted(r, STARTED), [7002.0, 5003.0])
+    assert same(noted(r, WOKEN), [5003.0, 7002.0])
+    assert r.now == 7.0
+}
+
+// Guards against: `close` always receives pid 0.
+test "close receives the pid of the process it closes" {
+    let m = Model.new<Kin>()
+    m.spawn(Kin.Closing)
+    m.spawn(Kin.Done)
+    m.spawn(Kin.Closing)
+    m.spawn(Kin.Closing)
+    m.run()
+    assert same(noted(Model.finish(move m)?, CLOSED), [0.0, 2.0, 3.0])
+}
