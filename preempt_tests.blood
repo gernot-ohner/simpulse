@@ -139,6 +139,20 @@ test "a preemption leaves the victim's request for another resource in its queue
     assert same(noted(rep, GLIMPSE + 1), [11.0])
 }
 
+// Rule 7.9, with the times of 07_preempt_victim_waiting_elsewhere. Process 0 has a unit of `other`
+// and waits for a second one. It sees itself in that queue after the preemption, and cancels.
+test "a victim can cancel its request for another resource after a preemption" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    let other = m.sim.add_resource(1)
+    m.spawn(Rival.Roaming { r, other })
+    enter(mut m, r, 1.0, 0, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "!0@1.0 1@1.0 -1@2.0 "
+    assert same(noted(rep, LOST_UNIT), [100.0])
+    assert same(noted(rep, GLIMPSE), [11.0, 1.0])
+}
+
 // Rule 7.10, twice.
 test "a victim that is preempted before it heard of its grant never hears of it" {
     let m = Model.new<Rival>()
@@ -247,6 +261,20 @@ test "a request preempts late, when a release that frees nothing scans the queue
     assert ran(rep) == "0@0.0 1@0.0 !0@1.0 2@1.0 -2@3.0 3@3.0 -0@4.0 !1@4.0 4@4.0 -3@23.0 -4@24.0 "
 }
 
+// Rules 7.8 and 7.13, with the times of 07_preempt_noop_release_triggers. The second release of
+// process 0, at 4, frees nothing. Process 3, the head since 2, preempts process 1 then.
+test "a unit given back twice serves the queue twice" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    m.spawn(Rival.Leaver { r })
+    enter(mut m, r, 0.0, 5, true, 20.0)
+    enter(mut m, r, 1.0, 0, false, 20.0)
+    enter(mut m, r, 2.0, 1, true, 20.0)
+    let rep = played(move m)?
+    assert ran(rep) == "1@0.0 2@3.0 !1@4.0 3@4.0 -2@23.0 -3@24.0 "
+    assert same(noted(rep, LOST_UNIT + 1), [300.0])
+}
+
 // Rules 7.8, 7.10 and 7.13: as before, but process 0 never heard of its grant. It gives the
 // request up at 4, when the event of the grant is long over.
 test "leaving a request after a preemption scans the queue, however late" {
@@ -296,13 +324,26 @@ test "preempting a process that has ended is a model error" {
 test "a preemption of the running process is a model error" {
     let m = Model.new<Rival>()
     let r = m.sim.add_preemptive_resource(2)
-    m.spawn(Rival.Twin { r, greedy: true })
+    m.spawn(Rival.Twin { r, until: 3.0, greedy: true })
     enter(mut m, r, 1.0, 0, false, 20.0)
     enter(mut m, r, 2.0, 1, true, 20.0)
     m.run()
     assert m.sim.now() == 4.0
     assert m.sim.in_use(r) == 1
     assert m.sim.queue_len(r) == 2
+    assert fault_of(move m) == .Some(ModelError.SelfInterrupt { pid: 0 })
+}
+
+// Rule 7.14, with the times of 07_preempt_refused_interrupt. In SimPy the process can catch the
+// error and go on; here it ends the run. Up to there the state is the same.
+test "a process that preempts itself is a model error" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Rival.Owner { r })
+    m.run()
+    assert m.sim.now() == 1.0
+    assert m.sim.in_use(r) == 0
+    assert m.sim.queue_len(r) == 1
     assert fault_of(move m) == .Some(ModelError.SelfInterrupt { pid: 0 })
 }
 
