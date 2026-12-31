@@ -1,0 +1,32 @@
+Y=(0,0,0,0,0)
+def hold(d): return [(1,d,0,0,0),Y]
+def req(r,p,pre=1): return [(2,r,p,pre,0)]
+def put(s,k,h): return [(3,s,k,h,0)]
+def get(s,kind=0,z=0,v=0): return [(4,s,kind,z,v)]
+def fill(c,a): return [(5,c,a,0,0)]
+def draw(c,a): return [(6,c,a,0,0)]
+cancel=lambda k:[(7,k,0,0,0)]; leave=lambda k:[(8,k,0,0,0)]; rejoin=lambda k:[(9,k,0,0,0)]
+anyof=lambda a,b:[(10,a,b,0,0)]; allof=lambda a,b:[(11,a,b,0,0)]; release=lambda k:[(12,k,0,0,0)]
+interrupt=lambda p:[(13,p,0,0,0)]; END=[(14,0,0,0,0)]; collect=lambda k:[(15,k,0,0,0)]
+T=[]
+def m(name,res,stores,tanks,*progs):
+    T.append((name," | ".join([" ".join(res)," ".join(stores)," ".join(tanks)]+[" ".join(" ".join(map(str,o)) for o in p) for p in progs])))
+Yl=[Y]
+m("chain A>B>C at one instant, capacity 1",["2 1"],[],[],*[req(0,p)+Yl+hold(3)+Yl for p in (9,5,0)])
+m("chain of 5, capacity 2, equal keys",["2 2"],[],[],*[req(0,p)+Yl+hold(3) for p in (9,9,5,5,0,0,-7)])
+m("victim preempted twice",["2 1"],[],[],req(0,5)+Yl+hold(9)+req(0,5)+Yl+hold(9)+Yl+Yl,hold(1)+req(0,0)+Yl+hold(1)+[(12,1,0,0,0)]+Yl,hold(4)+req(0,-1)+Yl+hold(1))
+m("victim inside any_of(get, draw)",["2 1"],["0 2"],["5 0"],req(0,5)+Yl+get(0)+draw(0,2)+anyof(0,1)+Yl+Yl+collect(1)+cancel(1)+cancel(2)+Yl,hold(1)+req(0,0)+Yl+hold(1),hold(1)+put(0,1,7)+fill(0,2)+Yl+Yl)
+m("victim inside all_of(get, draw), goes back",["2 1"],["0 2"],["5 0"],req(0,5)+Yl+get(0)+draw(0,2)+allof(0,1)+Yl+rejoin(0)+Yl+Yl,hold(1)+req(0,0)+Yl+hold(1),hold(1)+put(0,1,7)+hold(1)+fill(0,2)+Yl)
+m("capacity 3, mixed flags, one key",["2 3"],[],[],*[req(0,4,i%2)+Yl+hold(2+i) for i in range(8)])
+m("priorities +-2^40 and negative",["2 2"],[],[],*[req(0,p)+Yl+hold(2) for p in (1099511627776,-1099511627776,-1,0,1099511627776,-1099511627776)])
+m("20 equal keys, interleaved gets",[],["2 -1"],[],sum([put(0,1,i) for i in range(12)],[])+hold(1)+sum([put(0,1,i) for i in range(12,20)],[])+Yl*8,hold(0)+sum([get(0)+Yl for _ in range(5)],[])+hold(1)+sum([get(0)+Yl for _ in range(15)],[]))
+m("an item that fits several gets, puts at the instant of gets",[],["1 9"],[],get(0,1,1)+Yl,get(0,0)+Yl,get(0,1,1)+Yl,hold(1)+put(0,1,1)+put(0,2,2)+Yl+Yl,hold(1)+get(0,1,2)+put(0,1,3)+Yl+Yl)
+m("puts blocked while filters starve",[],["1 2"],[],put(0,2,1)+put(0,2,2)+put(0,1,3)+Yl*3,get(0,1,1)+Yl,get(0,1,1)+Yl,hold(1)+get(0,1,2)+Yl+hold(1)+get(0,1,2)+Yl)
+m("0.1 three times into 0.3",[],[],["0.3 0"],fill(0,.1)+fill(0,.1)+fill(0,.1)+Yl*3,hold(1)+draw(0,.1)+Yl)
+m("1e-300 and 1e300 in one tank",[],[],["1e300 0"],fill(0,1e-300)+fill(0,1e300)+Yl+Yl,hold(1)+draw(0,1e-300)+draw(0,1e300)+Yl+Yl)
+m("infinite amounts",[],[],["inf 0"],fill(0,float('inf'))+Yl+draw(0,float('inf'))+Yl+fill(0,1)+Yl+draw(0,1)+Yl)
+m("7.9 case: victim cancels what it waits for elsewhere",["2 1","1 1"],[],[],req(1,0)+Yl+hold(9),req(0,5)+Yl+req(1,0)+Yl+cancel(0),hold(1)+req(0,0)+Yl)
+m("a process ends in the step in which it asks",["2 1"],["0 1"],["5 1"],get(0)+END,draw(0,1)+END,put(0,1,1)+put(0,1,2)+END,hold(1)+get(0)+Yl)
+m("cancel, leave, rejoin of a struck request",["2 1"],[],[],req(0,9)+Yl+cancel(0)+cancel(0)+leave(0)+hold(1),req(0,5)+Yl+leave(0)+leave(0)+hold(1),req(0,3)+Yl+rejoin(0)+Yl+rejoin(0)+hold(1),req(0,0)+Yl+hold(2))
+m("own better request takes the unit of the process itself",["2 1"],[],[],req(0,5)+Yl+req(0,0)+Yl)
+open("named.in","w").write("".join(l+"\n" for _,l in T)); open("named.txt","w").write("".join(n+"\n" for n,_ in T))
