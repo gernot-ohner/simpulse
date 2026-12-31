@@ -32,7 +32,10 @@ impl simpulse.Process for Actor {
                     sim.spawn(mut born, Actor.Arriving { service: services.draw(service), doctors })
                     left -= 1
                 }
-                if left == 0 { return Actor.Gone }
+                if left == 0 {
+                    sim.end(pid, 0.0)
+                    return Actor.Gone
+                }
                 sim.hold(pid, arrivals.draw(gap))
                 Actor.Source { left, arrivals, services, gap, service, doctors }
             }
@@ -53,6 +56,7 @@ impl simpulse.Process for Actor {
             .Seen { doctors, unit } => {
                 sim.release(move unit)
                 note_levels(mut sim, doctors)
+                sim.end(pid, 0.0)
                 Actor.Gone
             }
             .Gone => Actor.Gone
@@ -68,6 +72,9 @@ impl simpulse.Process for Actor {
             .Gone => {}
         }
     }
+
+    // `Gone` holds nothing, so the memory of patients who have left can be used again.
+    fn closes_quietly() -> bool { true }
 }
 
 /// The clinic: what the replications have in common.

@@ -1,0 +1,40 @@
+/// Prints single runs with all that was drawn for them and all that came out, for independent.py. That
+/// program runs the same shop on the same draws and compares every part.
+///
+/// It is a namespace of its own because `blood run` starts only what is called `main`.
+namespace flow_line.replay
+
+priv fn numbers(name: str, xs: [f64]) -> str {
+    let out = name.clone()
+    for x in xs { out.push(" $x") }
+    out.push("\n")
+    out
+}
+
+/// blood run flow_line.replay.main
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.ModelError } {
+    let e = simpulse.Experiment { replications: 4, stop_time: 10.0 * flow_line.WEEK, seed: simpulse.RngState.default() }
+    // The shops of the answer, and two that block most of the time.
+    let shops = [c.shop.clone() for c in flow_line.cases()?]
+    shops.push(flow_line.rough_shop(1, 2)?)
+    shops.push(flow_line.rough_shop(2, 1)?)
+    for shop in shops {
+        for i in 0..e.replications {
+            let r = e.replication(i)
+            let d = flow_line.draw(shop, r)
+            let report = flow_line.simulate(shop, d, r)?
+            let out = "shop ${shop.lathes} ${shop.setters} ${shop.rack} ${shop.dress_every} ${r.stop_time}\n"
+            for b in d.blanks {
+                out.push(numbers("blank", [b.arrival, b.setup, b.turn]))
+                out.push(numbers("passes", b.passes))
+            }
+            out.push(numbers("dressings", d.dressings))
+            out.push(numbers("done", [o.time for o in report.observations if o.key == flow_line.NUMBER]))
+            out.push(numbers("number", [o.value for o in report.observations if o.key == flow_line.NUMBER]))
+            out.push(numbers("blocked", [flow_line.lathe_minutes(report, flow_line.BLOCKED, 0.0)]))
+            out.push(numbers("unset", [flow_line.lathe_minutes(report, flow_line.UNSET, 0.0)]))
+            out.push(numbers("waiting", [flow_line.count_at(report, flow_line.WAITING, r.stop_time)]))
+            std.sys.Stdio.write_out(out)?
+        }
+    }
+}
