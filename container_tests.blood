@@ -176,9 +176,24 @@ test "the trace names the operation and the container" {
     let r = Model.finish(move m)?
     let lines = r.trace.lines()
     assert lines.len() == 3
-    assert lines[1] == "0000000000000000 N 1 9 0 1 0"
-    assert lines[2] == "0000000000000000 N 2 10 0 1 0"
+    // The last word is the level that the process finds, as the bits of the number.
+    let two = std.f64.to_bits(2.0)
+    let one = std.f64.to_bits(1.0)
+    assert lines[1] == "0000000000000000 N 1 9 0 1 $two"
+    assert lines[2] == "0000000000000000 N 2 10 0 1 $one"
     assert r.events == 3
+}
+
+priv fn traced_tank(chores: Vec<Chore>) -> str fails { ModelError } {
+    let m = tank_model(9.0, 5.0, [chores.clone()])
+    m.sim.trace.start()
+    m.run()
+    Model.finish(move m)?.trace
+}
+
+test "runs that move different amounts have different traces" {
+    assert traced_tank([.Fill { amount: 2.0 }])? != traced_tank([.Fill { amount: 3.0 }])?
+    assert traced_tank([.Draw { amount: 2.0 }])? != traced_tank([.Draw { amount: 3.0 }])?
 }
 
 // Rule 8.4, case large_get_blocks.

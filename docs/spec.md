@@ -240,7 +240,7 @@ The runner asks for `std.tasks.Tasks`, and the application's `main` provides `st
 
 ### 3.8 Trace
 
-Every executed event can be written to a trace sink as (time, priority, sequence, kind, process, resource, detail). The trace has a canonical text form. All exact oracles compare traces or quantities derived from them.
+Every executed event can be written to a trace sink as (time, priority, sequence, kind, process, resource, detail). The trace has a canonical text form. The detail depends on the kind of event: who sent an interrupt or took a unit away, which signal fired or which process ended. After an operation on a container it is the level, as the bits of the number; after a put the number of items in the store; after a get the item, as its handle exclusive-or the bits of its key, which is the handle alone if the key is 0. So two runs in which other amounts are moved or other items handed over have different traces, except for rare pairs of a key and a handle that give the same number. All exact oracles compare traces or quantities derived from them.
 
 ## 4. Verification plan
 
@@ -443,7 +443,7 @@ The differential test of section 4.4 is checked by faults planted in the library
 
 ### 4.9 Compiler churn
 
-The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
+The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes are to detect behavioural change between versions (none is stored yet). They see what a trace line holds (section 3.8) and nothing else, for example not the values that a model observes; they are regression evidence only and are never treated as proof of correctness.
 
 ## 5. Milestones
 
