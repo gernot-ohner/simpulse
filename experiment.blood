@@ -129,7 +129,7 @@ pub fn Replication.time_mean(r: Replication, report: Report, key: u64, initial: 
 /// where `queue` is a function that takes a `Replication` and fails with an error of its own.
 /// The first replication that fails ends the experiment.
 pub fn Experiment.run<R: Measures, E: std.Show>(e: Experiment, one: |Replication| -> Result<R, E>) -> Results<R> fails { ExperimentError } {
-    e.check()?
+    check_experiment(e)?
     let records = Vec.with_capacity<R>(e.replications)
     for index in 0..e.replications {
         match one(e.replication(index)) {
@@ -137,10 +137,10 @@ pub fn Experiment.run<R: Measures, E: std.Show>(e: Experiment, one: |Replication
             .Err(error) => fail .Failed { replication: index, reason: "$error" },
         }
     }
-    e.summarize(move records)?
+    summarize(e, move records)?
 }
 
-priv fn Experiment.check(e: Experiment) fails { ExperimentError } {
+priv fn check_experiment(e: Experiment) fails { ExperimentError } {
     if e.replications == 0 { fail .NoReplications }
     // A NaN fails each of these comparisons.
     if !(e.warm_up >= 0.0) || !std.f64.is_finite(e.warm_up) { fail .BadWarmUp }
@@ -150,7 +150,7 @@ priv fn Experiment.check(e: Experiment) fails { ExperimentError } {
 
 // Adds the records up in the order of the index, so that the estimates are the same to the last
 // bit whatever the order in which the replications ran.
-priv fn Experiment.summarize<R: Measures>(e: Experiment, move records: Vec<R>) -> Results<R> fails { ExperimentError } {
+priv fn summarize<R: Measures>(e: Experiment, move records: Vec<R>) -> Results<R> fails { ExperimentError } {
     let first = Measures.list<R>(records[0])
     let tallies = Vec.filled(first.len(), Tally.new())
     for i in 0..records.len() {
