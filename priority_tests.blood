@@ -412,6 +412,81 @@ test "cancelling a priority request only takes it out of the queue" {
     assert same(noted(rep, GLIMPSE + 1), [21.0])
 }
 
+// Rules 6.1 and 6.7. Requests with keys that repeat often come and are cancelled in a random
+// order, and now and then the best is served; `line` is the queue as a sorted list, with the rule
+// for inserting taken literally. No event is executed, so nothing else drops a cancelled request.
+// About `lasting` in ten are not cancelled. Returns how many were served and the greatest length
+// of the queue.
+priv fn cancel_at_random(seed: u64, lasting: u64) -> (u64, u64) fails { ModelError } {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Idle)
+    let holder = m.sim.request_with(r, 0, 0, true)
+    let line: Vec<(i64, f64, bool, Ticket)> = []
+    let state = seed
+    let served: u64 = 0
+    let longest: u64 = 0
+    for _ in 0..600 {
+        state = (state * 48271) % 2147483647
+        let roll = state / 16 % 100
+        if roll < 50 {
+            let priority = (state / 7 % 3).to_i64()
+            let preempt = state / 64 % 2 == 0
+            let now = m.sim.now()
+            let t = m.sim.request_with(r, 0, priority, preempt)
+            let place: u64 = 0
+            while place < line.len() {
+                let (p, time, flag, _) = line[place]
+                if p > priority || (p == priority && (time > now || (time == now && !flag && preempt))) { break }
+                place += 1
+            }
+            line.insert(place, (priority, now, preempt, t)) catch { NotFound { .. } => { assert false } }
+            // At most as many cancelled requests as others, and the one that has just come.
+            assert m.sim.ranked[0].line.len() <= 2 * line.len()
+        } else if roll < 50 + 5 * (10 - lasting) {
+            if line.is_empty() { continue }
+            let at = state / 1600 % line.len()
+            let (_, _, _, t) = line[at]
+            assert m.sim.cancel(t)
+            let _ = line.try_remove(at)
+        } else if roll >= 98 {
+            m.sim.cal.now += 1.0
+        } else if roll >= 95 && !line.is_empty() {
+            assert m.sim.leave(holder)
+            grant_next(mut m.sim, r.index)
+            let (_, _, _, best) = line[0]
+            assert m.sim.asks[best.slot].state == AskState.Granted
+            holder = best
+            let _ = line.try_remove(0)
+            served += 1
+        }
+        assert m.sim.queue_len(r) == line.len()
+        longest = std.num.max(longest, line.len())
+    }
+    for (_, _, _, t) in line {
+        assert m.sim.leave(holder)
+        grant_next(mut m.sim, r.index)
+        assert m.sim.asks[t.slot].state == AskState.Granted
+        holder = t
+    }
+    assert m.sim.leave(holder)
+    let _ = Model.finish(move m)?
+    (served, longest)
+}
+
+test "cancelling priority requests does not change the order of the others" {
+    let served: u64 = 0
+    let longest: u64 = 0
+    for seed in 1..41 {
+        for lasting in [1u64, 5] {
+            let (n, length) = cancel_at_random(seed, lasting)?
+            served += n
+            longest = std.num.max(longest, length)
+        }
+    }
+    assert served > 1000 && longest > 100
+}
+
 // Rules 1.2 and 1.6. Process 1 gives its request up at 3, just before process 0 gives back the
 // first of its two units. `leave` makes a release event of its own, so that two requests have
 // been served when process 0 looks, and `cancel` makes none.

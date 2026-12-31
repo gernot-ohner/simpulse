@@ -7,7 +7,7 @@ namespace simpulse
 priv struct Ranked {
     preemptive: bool,
     // The requests in line. The best key is on top; equal keys leave in the order of the calls.
-    // A cancelled request stays until it is on top.
+    // A cancelled request stays until it is on top or `drop_cancelled` finds it.
     line: std.BinaryHeap<Rank>,
     // Those who have a unit, in the order of their grants. Only a preemptive resource keeps
     // this list, because only its units can be taken away.
@@ -68,8 +68,9 @@ pub fn Sim.request_with(mut sim: Sim, r: ResourceId, pid: u64, priority: i64, pr
     }
     forget_lost(mut sim, pid)
     let ticket = new_ask(mut sim, .Unit, r.index, pid)
-    sim.resources[r.index].waiting += 1
     let time = sim.cal.now
+    drop_cancelled(mut sim, r.index)
+    sim.resources[r.index].waiting += 1
     sim.ranked[at].line.push(Rank { priority, time, preempt, slot: ticket.slot, serial: ticket.serial, pid, since: 0.0 })
     scan_ranked(mut sim, r.index)
     ticket
@@ -105,6 +106,32 @@ priv fn scan_ranked(mut sim: Sim, index: u64) {
         sim.ranked[at].users.push(winner)
     }
     serve(mut sim, head.slot)
+}
+
+// Takes the cancelled requests out of the queue of resource `index` if they are more than half of
+// it. Behind better requests they would never get to the top. The work is less than twice the
+// number of requests that were cancelled since the last time.
+//
+// The order of the others cannot change. No two entries compare as equal, since no serial number
+// is used twice, so the top of the heap depends only on which entries are in it and not on how it
+// was built; and `scan_ranked` passes over a cancelled entry wherever it meets one.
+priv fn drop_cancelled(mut sim: Sim, index: u64) {
+    let at = sim.resources[index].ranked
+    let waiting = sim.resources[index].waiting
+    if sim.ranked[at].line.len() - waiting <= waiting { return }
+    let all = std.BinaryHeap.into_vec(std.mem.replace(mut sim.ranked[at].line, std.BinaryHeap.new()))
+    let kept: u64 = 0
+    for i in 0..all.len() {
+        let entry = all[i]
+        if sim.asks[entry.slot].state == AskState.Cancelled {
+            free_ask(mut sim, entry.slot)
+        } else {
+            all[kept] = entry
+            kept += 1
+        }
+    }
+    all.truncate(kept)
+    sim.ranked[at].line = std.BinaryHeap.from_vec(move all)
 }
 
 // Takes a unit away from the user with the greatest key, if that is greater than the key of
