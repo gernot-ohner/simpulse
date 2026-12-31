@@ -1,0 +1,55 @@
+name: Newest Blood
+
+# Once a day, runs the checks on the newest Blood release, which can be newer than the
+# version workspace.blood pins. Blood is pre-alpha and promises no backward compatibility,
+# so this is how a release that breaks simpulse is noticed on the day it appears.
+# A failure here blocks nothing; the CI workflow, on the pinned version, is the gate.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  # A change to this workflow or its install script is tried at once, on its own branch.
+  push:
+    paths:
+      - .github/workflows/newest-blood.yml
+      - ci/install-newest-blood.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newest-blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  newest:
+    name: Check and test on the newest Blood
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Use the compiler this job installed, not the one workspace.blood pins.
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the newest Blood
+        id: blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/install-newest-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      # On the daily run there is nothing to learn while the pin is the newest release:
+      # the CI workflow has already run these checks on it.
+      - name: Typecheck
+        if: steps.blood.outputs.newer == 'true' || github.event_name != 'schedule'
+        run: blood check
+      - name: Test the workspace
+        if: steps.blood.outputs.newer == 'true' || github.event_name != 'schedule'
+        run: blood test
+      - name: Test the library in a release build
+        if: steps.blood.outputs.newer == 'true' || github.event_name != 'schedule'
+        run: blood test simpulse --release
+      # Last, because a new release can add lint rules without breaking anything.
+      - name: Lint
+        if: steps.blood.outputs.newer == 'true' || github.event_name != 'schedule'
+        run: blood lint
