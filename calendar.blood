@@ -217,6 +217,8 @@ pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> S
 
 // What `step` does, with the whole entry: the process layer keeps notes by slot, and the
 // slot of an entry is the one it had until this call.
+// Inline, because returning an entry costs three copies of it otherwise.
+@inline(always)
 priv fn next_entry<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Option<Entry<T>> {
     loop {
         if c.post_leads() is .Some(priority) {
