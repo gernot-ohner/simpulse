@@ -34,6 +34,15 @@ const sum = (values) => values.reduce((total, value) => total + value, 0);
 
 // ---- Theory ---------------------------------------------------------------
 
+test('the page states the size of the engine file as it is', async () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const bytes = (await readFile(join(here, 'lab.wasm'))).length;
+  const html = await readFile(join(here, 'index.html'), 'utf8');
+  const stated = /a file of about (\d+) KB/.exec(html);
+  assert.ok(stated, 'the page no longer states the size');
+  assert.equal(Number(stated[1]), Math.round(bytes / 1000));
+});
+
 test('Erlang C: M/M/1 at half load', () => {
   const theory = erlangC({ servers: 1, arrivalRate: 1, serviceRate: 2 });
   assert.equal(theory.steady, true);
