@@ -494,6 +494,7 @@ The first group is about docstrings of 4.1.2, the second about the online guides
 
 ### Not settled here
 
+- **Suspected bugs.** The places that look like defects of SimPy, as opposed to mere surprises, are collected in [simpy-suspected-bugs.md](simpy-suspected-bugs.md) for checking against SimPy's issue tracker.
 - **What to copy.** The parts marked "accidental" need a decision each: match SimPy, or differ and say so. The differential tests must then avoid or allow for the difference. The candidates with effects in ordinary models are 5.11, 5.13, 7.4, 7.13, 8.7 and 9.13.
 - **`run_until(now)`.** simpulse allows it on purpose (docs/spec.md, section 3.5); SimPy refuses it (10.7). A model stopped and resumed in SimPy also carries the -1 event of 10.2.
 - **Not covered by a case:** a request made outside any process and then preempted (its `proc` is None, so `interrupt` has no target; resources/resource.py:283); conditions over events of two environments (events.py:536-540); `env.schedule()` called by a model with its own priority or delay; `simpy.util.start_delayed`; delays that are not a number (`delay < 0` is False for NaN, events.py:236); subclasses of the resource classes; and items of a `PriorityStore` whose comparison raises.
