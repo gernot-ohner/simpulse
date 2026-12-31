@@ -1,0 +1,6 @@
+Package {
+    name: "differential"
+    version: "0.1.0"
+    entry: "differential.main"
+    deps: [Dep { name: "simpulse" }]
+}

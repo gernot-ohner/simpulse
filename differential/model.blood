@@ -1,0 +1,203 @@
+/// Random models of processes that compete for resources, run by simpulse. model.py makes
+/// the same models from the same seeds and runs them in SimPy; run.sh compares the logs.
+namespace differential
+
+/// A model before it runs. A program is a list of steps, each coded as one number: the kind
+/// times 10, plus the duration of a hold or the index of a resource.
+pub struct Blueprint {
+    pub capacities: Vec<u64>,
+    pub programs: Vec<Vec<u64>>,
+}
+
+pub const HOLD: u64 = 0
+pub const REQUEST: u64 = 10
+pub const RELEASE: u64 = 20
+
+@overflow(wrap)
+priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+@derive(Copy)
+priv struct Gen { state: u64 }
+
+// A number below `n`.
+priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
+    g.state = lcg(g.state)
+    (g.state >> 33) % n
+}
+
+// Two times in three a hold of 0 to 3. Without one, the next step falls in the same wake.
+priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
+    let d = g.pick(6)
+    if d < 4 { program.push(HOLD + d) }
+}
+
+// One to three rounds. A round takes a resource, in half the cases a second one while it
+// holds the first, and gives back what it took, in either order.
+priv fn Gen.program(mut g: Gen) -> Vec<u64> {
+    let program: Vec<u64> = []
+    let rounds = 1 + g.pick(3)
+    for _ in 0..rounds {
+        g.pause(mut program)
+        let outer = g.pick(3)
+        program.push(REQUEST + outer)
+        g.pause(mut program)
+        if g.pick(2) == 0 {
+            let inner = (outer + 1 + g.pick(2)) % 3
+            program.push(REQUEST + inner)
+            g.pause(mut program)
+            let outer_first = g.pick(2) == 0
+            program.push(RELEASE + (if outer_first { outer } else { inner }))
+            g.pause(mut program)
+            program.push(RELEASE + (if outer_first { inner } else { outer }))
+        } else {
+            program.push(RELEASE + outer)
+        }
+    }
+    program
+}
+
+/// The model of `seed`: three resources with one or two units, and two to five processes.
+pub fn generate(seed: u64) -> Blueprint {
+    let g = Gen { state: seed }
+    let capacities: Vec<u64> = []
+    for _ in 0..3 { capacities.push(1 + g.pick(2)) }
+    let programs: Vec<Vec<u64>> = []
+    let count = 2 + g.pick(4)
+    for _ in 0..count { programs.push(g.program()) }
+    Blueprint { capacities, programs }
+}
+
+/// A unit and the index of its resource.
+pub linear struct Held {
+    resource: u64,
+    unit: simpulse.Unit,
+}
+
+/// What a process holds: at most two units, in the order in which it took them.
+pub linear enum Hands {
+    Empty,
+    One { held: Held },
+    Two { outer: Held, inner: Held },
+}
+
+/// A process that follows a program. The program is a series of the simulation state, and
+/// `next` is the position of the step to do when the process is woken.
+pub linear struct Runner {
+    program: simpulse.SeriesId,
+    next: u64,
+    hands: Hands,
+}
+
+priv fn give_back(mut sim: simpulse.Sim, move held: Held) {
+    let Held { resource: _, unit } = move held
+    sim.release(move unit)
+}
+
+priv fn Hands.take_up(move hands: Hands, move held: Held, mut sim: simpulse.Sim) -> Hands {
+    match move hands {
+        .Empty => Hands.One { held }
+        .One { held: outer } => Hands.Two { outer, inner: held }
+        .Two { outer, inner } => {
+            // No program takes a third unit.
+            assert false
+            give_back(mut sim, move held)
+            Hands.Two { outer, inner }
+        }
+    }
+}
+
+// Gives back the unit of `resource`, which the process holds.
+priv fn Hands.let_go(move hands: Hands, resource: u64, mut sim: simpulse.Sim) -> Hands {
+    match move hands {
+        .Empty => {
+            assert false
+            Hands.Empty
+        }
+        .One { held } => {
+            give_back(mut sim, move held)
+            Hands.Empty
+        }
+        .Two { outer, inner } => {
+            if outer.resource == resource {
+                give_back(mut sim, move outer)
+                Hands.One { held: inner }
+            } else {
+                give_back(mut sim, move inner)
+                Hands.One { held: outer }
+            }
+        }
+    }
+}
+
+// The key of a log entry: a process and the position of a step in its program.
+priv const STEPS: u64 = 1000
+
+impl simpulse.Process for Runner {
+    // Does steps until one has to wait. Each grant and each release is noted with the code
+    // of its step.
+    fn step(move p: Runner, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Runner>) -> Runner {
+        let Runner { program, next, hands } = move p
+        if wake is .Granted { resource } {
+            if sim.collect() is .Some(unit) {
+                sim.observe(pid * STEPS + next - 1, (REQUEST + resource.index).to_f64())
+                hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
+            }
+        }
+        while next < sim.series_len(program) {
+            let code = sim.series_value(program, next).to_u64()
+            next += 1
+            if code < REQUEST {
+                sim.hold(pid, (code - HOLD).to_f64())
+                break
+            }
+            if code < RELEASE {
+                sim.request(simpulse.ResourceId { index: code - REQUEST }, pid)
+                break
+            }
+            sim.observe(pid * STEPS + next - 1, code.to_f64())
+            hands = Hands.let_go(move hands, code - RELEASE, mut sim)
+        }
+        Runner { program, next, hands }
+    }
+
+    fn close(move p: Runner, pid: u64, mut sim: simpulse.Sim) {
+        let Runner { program: _, next: _, hands } = move p
+        match move hands {
+            .Empty => {}
+            .One { held } => give_back(mut sim, move held)
+            .Two { outer, inner } => {
+                give_back(mut sim, move outer)
+                give_back(mut sim, move inner)
+            }
+        }
+    }
+}
+
+/// Runs a model and returns its log: every grant (`+`) and every release (`-`) in the order
+/// they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit of resource 2 at time
+/// 7. A model whose processes block one another ends early, and so does its log.
+pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Runner>()
+    for units in b.capacities {
+        let _ = m.sim.add_resource(units)
+    }
+    for codes in b.programs {
+        let values: Vec<f64> = []
+        for code in codes { values.push(code.to_f64()) }
+        let program = m.sim.add_series(move values)
+        let _ = m.spawn(Runner { program, next: 0, hands: Hands.Empty })
+    }
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    let log = ""
+    for o in report.observations {
+        let pid = o.key / STEPS
+        let at = o.key % STEPS
+        let code = o.value.to_u64()
+        let sign = if code < RELEASE { "+" } else { "-" }
+        let resource = code % 10
+        let time = o.time
+        log.push(" p$pid.$at${sign}r$resource@$time")
+    }
+    log
+}
