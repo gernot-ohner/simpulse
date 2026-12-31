@@ -12,7 +12,8 @@ priv struct Case {
     services: Vec<f64>,
     // order[p] is the customer created p-th, so the customer with pid p.
     order: Vec<u64>,
-    // If set: a second resource with this many units and an idle process. Nobody uses them.
+    // If set: a second resource with this many units, added before the one in use, and an idle
+    // process. Nobody uses them.
     spare: Option<u64>,
     // Whether each customer holds its service in two parts.
     split: bool,
@@ -41,10 +42,11 @@ impl Queue for Simulator {
 
 priv fn simulate(case: Case, until: Option<f64>) -> Served {
     let m = Model.new<Job>()
-    let res = m.sim.add_resource(case.capacity)
+    // The spare comes first, so that the resource in use has index 1 and not 0.
     if case.spare is .Some(units) {
         let _ = m.sim.add_resource(units)
     }
+    let res = m.sim.add_resource(case.capacity)
     let n = case.arrivals.len()
     for p in 0..n {
         let c = case.order[p]
@@ -60,17 +62,46 @@ priv fn simulate(case: Case, until: Option<f64>) -> Served {
     let waits: Vec<f64> = Vec.filled(n, -1.0)
     let departs: Vec<f64> = Vec.filled(n, -1.0)
     let done: Result<Report, ModelError> = try Model.finish(move m)
-    // A model error leaves every customer unserved, which no check accepts.
-    if done is .Ok(r) {
-        for o in r.observations {
-            if o.key >= DEPART {
-                departs[case.order[o.key - DEPART]] = o.value
-            } else {
-                waits[case.order[o.key]] = o.value
-            }
+    let .Ok(r) = done else { return rejected(case) }
+    for o in r.observations {
+        if o.key >= DEPART {
+            departs[case.order[o.key - DEPART]] = o.value
+        } else {
+            waits[case.order[o.key]] = o.value
         }
     }
-    Served { waits, departs }
+    settled(Served { waits, departs }, case, until)
+}
+
+// Later than any customer of a case departs.
+priv const TOO_LATE: f64 = 100000.0
+
+// What a queue is said to have made of a case when its run is not to be accepted. A result
+// of all -1.0 will not do: six of the eleven checks compare two runs only with each other,
+// and pass a queue that serves nobody in either. These values fail every check:
+//   - no real wait is an odd multiple of 1/1024, and no real departure is after TOO_LATE,
+//     which `same_served` looks for;
+//   - neither changes with the scale, the arrivals or the horizon, as real ones do;
+//   - an extra server lengthens the waits, and a longer service brings the departures
+//     forward, which is the wrong way round.
+priv fn rejected(case: Case) -> Served {
+    let work: f64 = 0.0
+    for s in case.services {
+        work = work + s
+    }
+    let n = case.arrivals.len()
+    let wait = (2 * case.capacity + 1).to_f64() / 1024.0
+    Served { waits: Vec.filled(n, wait), departs: Vec.filled(n, 2.0 * TOO_LATE - work) }
+}
+
+// The result itself, unless it is of a run to the end that left a customer unserved.
+priv fn settled(move s: Served, case: Case, until: Option<f64>) -> Served {
+    if until.is_none() {
+        for i in 0..s.waits.len() {
+            if s.waits[i] < 0.0 || s.departs[i] < 0.0 { return rejected(case) }
+        }
+    }
+    s
 }
 
 priv fn eighths(n: u64) -> f64 { n.to_f64() / 8.0 }
@@ -119,4 +150,57 @@ priv fn same(a: Vec<f64>, b: Vec<f64>) -> bool {
     true
 }
 
-priv fn same_served(a: Served, b: Served) -> bool { same(a.waits, b.waits) && same(a.departs, b.departs) }
+// Whether two accepted results are the same. A rejected one is the same as nothing.
+priv fn same_served(a: Served, b: Served) -> bool {
+    for t in a.departs {
+        if t > TOO_LATE { return false }
+    }
+    same(a.waits, b.waits) && same(a.departs, b.departs)
+}
+
+// A broken queue: the simulator with a first customer who holds for a negative time until
+// arriving, which is a model error.
+@derive(Copy)
+priv struct Erring {}
+
+impl Queue for Erring {
+    fn serve(q: Erring, case: Case, until: Option<f64>) -> Served {
+        let broken = case.clone()
+        broken.arrivals[0] = -1.0
+        simulate(broken, until)
+    }
+}
+
+// A broken queue: it serves nobody and makes no error. Its results are settled like those of
+// the simulator.
+@derive(Copy)
+priv struct Idle {}
+
+impl Queue for Idle {
+    fn serve(q: Idle, case: Case, until: Option<f64>) -> Served {
+        let n = case.arrivals.len()
+        settled(Served { waits: Vec.filled(n, -1.0), departs: Vec.filled(n, -1.0) }, case, until)
+    }
+}
+
+// The names of the checks that a queue passes on 20 cases each.
+priv fn checks_passed<Q: Queue + std.Copy>(q: Q) -> str {
+    let passed = ""
+    for k in 0..CHECKS {
+        let proof = verify.check(seed: 5400 + k, trials: 20) { mut t => holds<Q>(k, q, mut t) }
+        if proof is .Violated { .. } { continue }
+        let name = check_name(k)
+        passed.push("$name; ")
+    }
+    passed
+}
+
+// Guards against: `simulate` gives -1.0 for everyone when the run ended in a model error.
+test "a run that ends in a model error fails every check" {
+    assert checks_passed<Erring>(Erring {}) == ""
+}
+
+// Guards against: `simulate` accepts a run to the end that served nobody.
+test "a queue that serves nobody fails every check" {
+    assert checks_passed<Idle>(Idle {}) == ""
+}
