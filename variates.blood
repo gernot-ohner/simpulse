@@ -200,9 +200,10 @@ pub fn RngStream.draw(mut s: RngStream, d: Dist) -> f64 {
 /// Errors found against values of 40 digits, in units in the last place, for uniforms that the
 /// generator makes: up to 2 for the uniform, exponential and triangular distributions, 5 for
 /// the normal, 8 for the Weibull, 20 for the gamma and Erlang distributions with a shape of at
-/// least 1/2 and 10 / shape below that. For the lognormal distribution it is up to twice the
-/// logarithm of the variate, and at least 10. Where a distribution has a mean or two ends that
-/// are added in, the unit is that of the greatest of these and the variate.
+/// least 1/2 and 10 / shape below that. For the lognormal distribution they grow with the
+/// deviation: up to 3, 10 and 26 for deviations of 1/4, 1 and 2. Where a distribution has a
+/// mean or two ends that are added in, the unit is that of the greatest of these and the
+/// variate.
 pub fn Dist.quantile(d: Dist, u: f64) -> f64 {
     if !(u >= 0.0 && u <= 1.0) { return std.f64.NAN }
     match d.law {
