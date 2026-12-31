@@ -7,16 +7,120 @@ pub struct ResourceId { pub index: u64 }
 /// One unit of a resource, held by a process. It is linear: the only ways to be rid of it
 /// are to keep it in the process's state or to hand it to `Sim.release`, so a process cannot
 /// drop a unit by accident.
-pub linear struct Unit { priv resource: u64 }
+pub linear struct Unit {
+    priv resource: u64,
+    // The serial number of the ask that brought it. A preemption takes the unit away from
+    // that ask.
+    priv serial: u64,
+}
 
-// A resource: `capacity` identical units and a first-in-first-out queue of the processes
-// waiting for one. `in_use` counts units granted and not yet released, including a unit
-// whose grant is on the event list and has not reached its process.
+// A resource: `capacity` identical units and a first-in-first-out queue. `in_use` counts
+// units granted and not yet released, including a unit whose grant is on the event list and
+// has not reached its process.
 priv struct Resource {
     capacity: u64,
     in_use: u64,
+    // The slots of the asks in line. A cancelled ask stays in the queue until it reaches the
+    // front, so that cancelling does not search; `waiting` counts the others.
     queue: std.VecDeque<u64>,
+    waiting: u64,
+    // Where `Sim.ranked` has the queue of a resource with priorities, which does not use the
+    // one above. NOTHING for others.
+    ranked: u64,
 }
 
 /// The resource this unit belongs to.
 pub fn Unit.resource(u: Unit) -> ResourceId { ResourceId { index: u.resource } }
+
+/// Adds a resource with `capacity` identical units. A resource without units is a model
+/// error.
+pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
+    if capacity == 0 { fault(mut sim, .BadCapacity) }
+    sim.resources.push(Resource { capacity, in_use: 0, queue: std.VecDeque.new(), waiting: 0, ranked: NOTHING })
+    ResourceId { index: sim.resources.len() - 1 }
+}
+
+/// Asks for one unit of `r` for process `pid`, which must be the running process. The
+/// process is woken with `Wake.Granted` when its turn comes, and collects the unit then. The
+/// grant is a normal event at the time a unit becomes free, so it never arrives within the
+/// step that asked for it. The ticket withdraws the request (`sim.cancel`, `sim.leave`).
+pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) -> Ticket {
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if sim.resources[r.index].ranked != NOTHING { return sim.request_with(r, pid, 0, true) }
+    let ticket = new_ask(mut sim, .Unit, r.index, pid)
+    sim.resources[r.index].queue.push_back(ticket.slot)
+    sim.resources[r.index].waiting += 1
+    grant_next(mut sim, r.index)
+    ticket
+}
+
+/// Hands over the unit that the current wake granted. `.None` if this wake granted none or
+/// the unit has been collected already.
+pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
+    if sim.delivered == NOTHING { return .None }
+    let slot = sim.delivered
+    .Some(take_unit(mut sim, slot))
+}
+
+/// Hands over the unit of a request that was granted while it was in a condition. `.None` if
+/// the grant has not happened yet, or the unit has been collected already. The ticket of
+/// another process is a model error.
+pub fn Sim.collect_for(mut sim: Sim, t: Ticket) -> Option<Unit> {
+    if !owns(mut sim, t) || !is_parked(sim, t) || sim.asks[t.slot].kind != AskKind.Unit { return .None }
+    .Some(take_unit(mut sim, t.slot))
+}
+
+priv fn take_unit(mut sim: Sim, slot: u64) -> Unit {
+    let ask = sim.asks[slot]
+    unpark(mut sim, slot)
+    Unit { resource: ask.object, serial: ask.serial }
+}
+
+/// Gives a unit back. The next process waiting for its resource is granted it.
+pub fn Sim.release(mut sim: Sim, move u: Unit) {
+    let Unit { resource, serial } = move u
+    if sim.closing { sim.reclaimed += 1 }
+    give_back(mut sim, resource, serial)
+}
+
+/// The number of units of `r` that are out.
+pub fn Sim.in_use(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].in_use }
+
+/// The number of processes waiting for a unit of `r`.
+pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].waiting }
+
+// Takes back the unit that ask `serial` had. If a preemption has given it to somebody else,
+// nothing becomes free.
+priv fn give_back(mut sim: Sim, resource: u64, serial: u64) {
+    let ranked = sim.resources[resource].ranked != NOTHING
+    if !ranked || strike_user(mut sim, resource, serial) { sim.resources[resource].in_use -= 1 }
+    announce_release(mut sim, resource)
+}
+
+// As in SimPy, a release is an event of its own: the next in line is granted when it is
+// processed, after whatever the releasing process schedules in this step.
+priv fn announce_release(mut sim: Sim, resource: u64) {
+    if sim.closing { return }
+    let _ = sim.cal.schedule_now(.Normal, 0, KIND_FREED + KINDS * resource)
+}
+
+// Grants a free unit of resource `index` to the first in line, if there is both. One
+// request or one release grants at most one unit, as in SimPy.
+priv fn grant_next(mut sim: Sim, index: u64) {
+    if sim.resources[index].ranked != NOTHING {
+        scan_ranked(mut sim, index)
+        return
+    }
+    if sim.resources[index].in_use >= sim.resources[index].capacity { return }
+    loop {
+        let .Some(slot) = sim.resources[index].queue.pop_front() else { return }
+        if sim.asks[slot].state == AskState.Cancelled {
+            free_ask(mut sim, slot)
+            continue
+        }
+        sim.resources[index].waiting -= 1
+        sim.resources[index].in_use += 1
+        serve(mut sim, slot)
+        return
+    }
+}

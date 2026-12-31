@@ -1,0 +1,108 @@
+namespace simpulse
+
+// Store, FilterStore and PriorityStore: NOT BUILT. This file is a skeleton. Except for
+// `collect_item`, every public function that changes something records `ModelError.NotBuilt`;
+// docs/m3-design.md, section 5, says what each one has to do. The rules are those of
+// section 9 of docs/simpy-semantics.md.
+
+/// Names a store of a model.
+@derive(Copy, Eq, Show)
+pub struct StoreId { pub index: u64 }
+
+/// What a store holds. `handle` is for the model, for example an index into a table of its
+/// own. `key` is what a filter looks at and what a priority store orders by, smaller first.
+@derive(Copy, Eq, Show)
+pub struct Item { pub key: f64, pub handle: u64 }
+
+/// Which items a process takes from a filter store.
+@derive(Copy, Eq, Show)
+pub enum Filter {
+    Any,
+    KeyIs { key: f64 },
+    /// Both ends belong to the range.
+    KeyBetween { low: f64, high: f64 },
+    HandleIs { handle: u64 },
+}
+
+@derive(Copy, Eq)
+priv enum StoreKind { Plain, Filtering, Sorted }
+
+priv struct Store {
+    kind: StoreKind,
+    capacity: u64,
+    // The items in the order in which they came in, for the first two kinds.
+    items: Vec<Item>,
+    // The handles by key, for a priority store. Its order is that of SimPy (9.13).
+    sorted: PyHeap<u64>,
+    puts: std.VecDeque<Offer>,
+    gets: Vec<Wish>,
+}
+
+// The slot of an ask to put an item in, and the item.
+@derive(Copy)
+priv struct Offer { slot: u64, item: Item }
+
+// The slot of an ask to take an item out, and which item it can be.
+@derive(Copy)
+priv struct Wish { slot: u64, filter: Filter }
+
+/// Adds a store for at most `capacity` items, which leave in the order in which they came.
+/// `std.u64.MAX` stands for no limit. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.add_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Plain, capacity) }
+
+/// Adds a store from which processes can take the items they choose, with `sim.get_where`.
+/// Not built: records `ModelError.NotBuilt`.
+pub fn Sim.add_filter_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Filtering, capacity) }
+
+/// Adds a store that hands out the item with the smallest key. Items with equal keys leave in
+/// SimPy's order, which is not that of their arrival. Not built: records
+/// `ModelError.NotBuilt`.
+pub fn Sim.add_priority_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Sorted, capacity) }
+
+priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
+    fault(mut sim, .NotBuilt)
+    sim.stores.push(Store { kind, capacity, items: [], sorted: PyHeap.new(), puts: std.VecDeque.new(), gets: [] })
+    StoreId { index: sim.stores.len() - 1 }
+}
+
+/// Puts `item` into store `s` as soon as there is room. The process is woken with
+/// `Wake.Stored`. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
+    fault(mut sim, .NotBuilt)
+    void_ticket(pid)
+}
+
+/// Takes an item out of store `s` as soon as there is one. The process is woken with
+/// `Wake.Got`, which has the item. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, .Any, pid) }
+
+/// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is
+/// one. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Ticket {
+    fault(mut sim, .NotBuilt)
+    void_ticket(pid)
+}
+
+/// The number of items in store `s`.
+pub fn Sim.stored(sim: Sim, s: StoreId) -> u64 {
+    sim.stores[s.index].items.len() + sim.stores[s.index].sorted.len()
+}
+
+/// The item that a get in a condition has brought. `.None` if it has not happened yet, or the
+/// item has been collected already. An item that the process does not collect in the step
+/// after the condition is met is gone. The ticket of another process is a model error.
+pub fn Sim.collect_item(mut sim: Sim, t: Ticket) -> Option<Item> {
+    if !owns(mut sim, t) || !is_parked(sim, t) || sim.asks[t.slot].kind != AskKind.Get { return .None }
+    unpark(mut sim, t.slot)
+    .Some(sim.goods[t.slot])
+}
+
+// Notes the item that the get in slot `slot` has been given, for its wake.
+priv fn put_goods(mut sim: Sim, slot: u64, item: Item) {
+    for _ in sim.goods.len()..slot + 1 { sim.goods.push(Item { key: 0.0, handle: 0 }) }
+    sim.goods[slot] = item
+}
+
+// Called when the event of a served operation is executed, before its process hears of it:
+// serves the queue on the other side (9.2, 9.3, 9.9).
+priv fn after_store_ask(mut sim: Sim, ask: Ask) {}

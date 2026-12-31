@@ -1,0 +1,112 @@
+namespace simpulse
+
+// What the kernel knows about a process.
+@derive(Copy)
+priv struct Life {
+    // Raised when the process is interrupted or ends. A wait counts only while the process
+    // has the epoch in which it began to wait; see `link_to`.
+    epoch: u64,
+    ended: bool,
+    // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.
+    end: u64,
+    // The first of the asks whose units it has not collected, or NOTHING; see `Ask.next`.
+    parked: u64,
+}
+
+// An interrupt or a preemption on its way. Interrupts are urgent events at the current time, so they are
+// delivered in the order in which they were sent and a queue can hold them.
+@derive(Copy)
+priv struct Blow {
+    cause: f64,
+    by: Option<u64>,
+    // The resource, and since when the process had a unit of it, for a preemption. NOTHING
+    // for an interrupt.
+    resource: u64,
+    since: f64,
+}
+
+/// Interrupts process `target`: it is woken at the current time with `Wake.Interrupted`,
+/// before the normal events of this time and after the step that sends the interrupt. If it
+/// has ended by then, the interrupt is dropped.
+///
+/// The interrupt takes the target away from what it waits for, except from a request. A
+/// hold, a signal, the end of a process or a condition happens all the same and wakes
+/// nobody; `sim.rejoin` waits for it again. A request keeps its place in the queue and will wake the process when it is
+/// granted, unless the process cancels it.
+///
+/// Interrupting a process that has ended, or the running process itself, is a model error.
+pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
+    if target >= sim.spawned {
+        fault(mut sim, .UnknownProcess { pid: target })
+        return
+    }
+    if target == sim.running {
+        fault(mut sim, .SelfInterrupt { pid: target })
+        return
+    }
+    if sim.lives[target].ended {
+        fault(mut sim, .EndedProcess { pid: target })
+        return
+    }
+    let by: Option<u64> = if sim.running == NOBODY { .None } else { .Some(sim.running) }
+    sim.blows.push_back(Blow { cause, by, resource: NOTHING, since: 0.0 })
+    let _ = sim.cal.schedule_now(.Urgent, target, KIND_INTERRUPTED)
+}
+
+// Tells process `victim` that process `by` has taken away the unit of resource `resource`
+// that it was granted at time `since`. It arrives as an interrupt does. Two model errors are
+// possible, as in SimPy (rule 7.14): the victim has ended, or it is the running process.
+priv fn preempt_user(mut sim: Sim, victim: u64, resource: u64, by: u64, since: f64) {
+    if victim == sim.running {
+        fault(mut sim, .SelfInterrupt { pid: victim })
+        return
+    }
+    if sim.lives[victim].ended {
+        fault(mut sim, .EndedProcess { pid: victim })
+        return
+    }
+    sim.blows.push_back(Blow { cause: 0.0, by: .Some(by), resource, since })
+    let _ = sim.cal.schedule_now(.Urgent, victim, KIND_INTERRUPTED)
+}
+
+// The wake that a blow brings.
+priv fn wake_of(blow: Blow) -> Wake {
+    if blow.resource == NOTHING { return .Interrupted { cause: blow.cause, by: blow.by } }
+    .Preempted { resource: ResourceId { index: blow.resource }, by: blow.by ?? 0, since: blow.since }
+}
+
+/// Ends process `pid`, which must be the running process and makes this call in its last
+/// step. It is never woken again. What it was waiting for happens without it, and a request
+/// that it left in a queue is a model error when it is granted. Those who wait for the end
+/// (`sim.await_end`) are woken with `value` by a normal event, which is made when the step
+/// returns.
+///
+/// A process that never calls this counts as alive: it can be interrupted, and whoever waits
+/// for its end waits for ever.
+pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
+    if !may_wait(mut sim, pid) { return }
+    sim.lives[pid].ended = true
+    detach(mut sim, pid)
+    need_end(mut sim, pid)
+    let end = sim.lives[pid].end
+    sim.ends[end].state = .Fired
+    sim.ends[end].value = value
+    if sim.running == NOBODY { announce_end(mut sim, pid) } else { sim.ending = true }
+}
+
+/// The value with which process `pid` ended, or `.None` if it has not ended.
+pub fn Sim.end_value(sim: Sim, pid: u64) -> Option<f64> {
+    if !sim.lives[pid].ended { return .None }
+    .Some(sim.ends[sim.lives[pid].end].value)
+}
+
+priv fn announce_end(mut sim: Sim, pid: u64) {
+    sim.ending = false
+    let _ = sim.cal.schedule_now(.Normal, pid, KIND_ENDED)
+}
+
+/// Whether process `pid` has ended.
+pub fn Sim.has_ended(sim: Sim, pid: u64) -> bool { sim.lives[pid].ended }
+
+// Takes the process away from everything it waits for, except requests.
+priv fn detach(mut sim: Sim, pid: u64) { sim.lives[pid].epoch += 1 }

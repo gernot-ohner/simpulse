@@ -1,0 +1,226 @@
+namespace simpulse
+
+@derive(Copy, Eq)
+priv enum GroupState {
+    // Its slot is free.
+    Free,
+    // Waits for its members.
+    Open,
+    // Decided, and its event is on the event list.
+    Fired,
+    // Given up while its event is on the event list.
+    Dropped,
+    // Its event has been executed, or it was given up.
+    Over,
+}
+
+// A condition: any-of or all-of. Its members are not listed here; each of them has a link to
+// the condition instead.
+@derive(Copy)
+priv struct Group {
+    serial: u64,
+    owner: u64,
+    // How many members still have to happen.
+    need: u64,
+    // How many members still have a link to it. The slot is not used again before then.
+    members: u64,
+    // Who hears of it; see `link_to`.
+    link: u64,
+    state: GroupState,
+    // It can never be met, because a condition around it was over first.
+    dead: bool,
+    // A member was put into another condition after the process had been taken away.
+    robbed: bool,
+}
+
+/// Waits until one of the waits in `tickets` has happened, SimPy's `a | b`. They must be
+/// waits of process `pid`, the running process, and from now on they do not wake it
+/// themselves. When the condition is met it makes an event of its own, and that wakes the
+/// process with `Wake.Met`; `sim.happened` tells which of the waits have happened by then.
+///
+/// Nothing is cancelled: the other waits still happen. If a request is among them, it is the
+/// process's own again after the wake, and has to be given up with `sim.leave` if the
+/// process does not want the unit. If it was granted, `sim.collect_for` hands the unit over.
+///
+/// A wait that is over when the condition is made counts at once. That includes one that was
+/// given up. A condition can be a member of another one. A wait can be in only one condition
+/// that the process waits for; a second one is a model error.
+pub fn Sim.any_of(mut sim: Sim, pid: u64, tickets: Vec<Ticket>) -> Ticket { new_group(mut sim, pid, tickets, true) }
+
+/// Waits until all the waits in `tickets` have happened, SimPy's `a & b`. Otherwise like
+/// `Sim.any_of`. The units of requests that are granted early stay with their tickets until
+/// the condition is met.
+pub fn Sim.all_of(mut sim: Sim, pid: u64, tickets: Vec<Ticket>) -> Ticket { new_group(mut sim, pid, tickets, false) }
+
+/// Whether a wait is over: it has happened or has been given up. A request has happened when
+/// the event of its grant has been executed, which can be later than the moment at which
+/// it got its unit.
+pub fn Sim.happened(sim: Sim, t: Ticket) -> bool { is_over(sim, t) }
+
+priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ticket {
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    let serial = next_serial(mut sim)
+    let g = Group { serial, owner: pid, need: 0, members: 0, link: link_to(sim, pid), state: .Open, dead: false, robbed: false }
+    let slot = sim.free_groups.pop() catch {
+        NotFound { .. } => {
+            sim.groups.push(g)
+            sim.groups.len() - 1
+        }
+    }
+    sim.groups[slot] = g
+    let over: u64 = 0
+    for t in tickets {
+        if t.owner != pid {
+            fault(mut sim, .NotYourTicket { pid, owner: t.owner })
+            return void_ticket(pid)
+        }
+        if is_over(sim, t) { over += 1 }
+        enlist(mut sim, t, slot)
+    }
+    // Every member with a link is still to come, except a request whose unit is waiting.
+    let need = if any { if over > 0 || tickets.len() == 0 { 0 } else { 1 } } else { to_come(sim, tickets, slot) }
+    sim.groups[slot].need = need
+    if need == 0 { meet(mut sim, slot) }
+    Ticket { kind: ON_GROUP, owner: pid, serial, slot }
+}
+
+// How many different members of condition `slot` have not happened. A ticket that is given
+// twice needs no second count: it would happen twice in the same event.
+priv fn to_come(sim: Sim, tickets: Vec<Ticket>, slot: u64) -> u64 {
+    let n = sim.groups[slot].members
+    for i in 0..tickets.len() {
+        let t = tickets[i]
+        if t.kind != ON_ASK || !is_parked(sim, t) { continue }
+        let first = true
+        for j in 0..i { if tickets[j] == t { first = false } }
+        if first { n -= 1 }
+    }
+    n
+}
+
+// Makes the wait `t` a member of condition `slot`, unless it is over.
+priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) {
+    if t.kind == ON_SIGNAL && is_due(sim, t) {
+        sim.listeners[t.slot].state = .Dropped
+        return
+    }
+    // The unit of a request that has been granted stays with the ticket.
+    if is_over(sim, t) && !is_parked(sim, t) { return }
+    let link = 2 * slot + 1
+    if link_of(sim, t) == link { return }
+    if t.kind == ON_GROUP && sim.groups[t.slot].robbed {
+        fault(mut sim, .TicketInUse { pid: t.owner })
+        return
+    }
+    if !unjoin(mut sim, t) { return }
+    set_link(mut sim, t, link)
+    sim.groups[slot].members += 1
+    if t.kind == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
+    if t.kind == ON_SIGNAL {
+        step_out(mut sim, t.slot)
+        line_up(mut sim, t.slot)
+    }
+}
+
+// Takes the wait `t` out of the condition it is in, if it is in one. That is refused, as a
+// model error, while the condition needs it.
+priv fn unjoin(mut sim: Sim, t: Ticket) -> bool {
+    let link = link_of(sim, t)
+    if link % 2 == 0 { return true }
+    let slot = link / 2
+    let g = sim.groups[slot]
+    let inner = t.kind == ON_GROUP
+    let undecided = g.state == GroupState.Open || (inner && g.state == GroupState.Fired)
+    if undecided && !is_dead(sim, slot) {
+        // A process that was taken away from the condition may use its members for another
+        // one, but then it cannot go back. An inner condition would die with the outer one.
+        if inner || is_live(sim, slot) {
+            fault(mut sim, .TicketInUse { pid: t.owner })
+            return false
+        }
+        rob(mut sim, slot)
+    }
+    if inner && is_dead(sim, t.slot) { sim.groups[t.slot].dead = true }
+    set_link(mut sim, t, NO_LINK)
+    drop_member(mut sim, slot)
+    true
+}
+
+// Marks a condition and those around it as short of a member.
+priv fn rob(mut sim: Sim, slot: u64) {
+    let at = slot
+    loop {
+        sim.groups[at].robbed = true
+        let link = sim.groups[at].link
+        if link % 2 == 0 { return }
+        at = link / 2
+    }
+}
+
+// Whether the process waits for the condition, directly or through the conditions around it.
+priv fn is_live(sim: Sim, slot: u64) -> bool {
+    let at = slot
+    loop {
+        let g = sim.groups[at]
+        if g.dead { return false }
+        if g.link % 2 == 0 {
+            return (g.state == GroupState.Open || g.state == GroupState.Fired) && g.link == link_to(sim, g.owner)
+        }
+        at = g.link / 2
+    }
+}
+
+// Whether the condition can never be met any more. As in SimPy, that is so once a condition
+// around it is over.
+priv fn is_dead(sim: Sim, slot: u64) -> bool {
+    let at = slot
+    loop {
+        let g = sim.groups[at]
+        if g.dead { return true }
+        if g.link % 2 == 0 { return false }
+        at = g.link / 2
+        let state = sim.groups[at].state
+        if state == GroupState.Over || state == GroupState.Dropped { return true }
+    }
+}
+
+// A member of the condition has happened.
+priv fn member_happened(mut sim: Sim, slot: u64) {
+    if sim.groups[slot].state != GroupState.Open || is_dead(sim, slot) { return }
+    sim.groups[slot].need -= 1
+    if sim.groups[slot].need == 0 { meet(mut sim, slot) }
+}
+
+priv fn meet(mut sim: Sim, slot: u64) {
+    sim.groups[slot].state = .Fired
+    let _ = sim.cal.schedule_now(.Normal, sim.groups[slot].owner, KIND_MET + KINDS * slot)
+}
+
+// A member has no link to the condition any more.
+priv fn drop_member(mut sim: Sim, slot: u64) {
+    sim.groups[slot].members -= 1
+    settle(mut sim, slot)
+}
+
+// Frees the slot of a condition that is over and has no members left. One that can never be
+// met keeps its slot, so that its ticket never looks as if it had happened.
+priv fn settle(mut sim: Sim, slot: u64) {
+    let g = sim.groups[slot]
+    if g.members > 0 { return }
+    if g.state == GroupState.Over {
+        sim.groups[slot].state = .Free
+        sim.free_groups.push(slot)
+    } else {
+        if g.state != GroupState.Open || g.link % 2 == 0 || !is_dead(sim, slot) { return }
+        sim.groups[slot].dead = true
+        sim.groups[slot].link = NO_LINK
+    }
+    if g.link % 2 == 1 { drop_member(mut sim, g.link / 2) }
+}
+
+// See `Sim.cancel`.
+priv fn cancel_group(mut sim: Sim, slot: u64) {
+    let fired = sim.groups[slot].state == GroupState.Fired
+    sim.groups[slot].state = if fired { .Dropped } else { .Over }
+    settle(mut sim, slot)
+}
