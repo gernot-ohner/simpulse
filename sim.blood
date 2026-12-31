@@ -24,8 +24,9 @@ pub enum Wake {
     /// `sim.all_of` returned.
     Met { ticket: Ticket },
     /// Process `by` has taken away its unit of `resource`, which it was granted at time
-    /// `since`. Otherwise like `Interrupted`. The process still has the `Unit` in its state
-    /// and gives it to `sim.release`, which frees nothing then.
+    /// `since`. Otherwise like `Interrupted`. If the process has collected the unit, it still
+    /// has the `Unit` in its state and gives it to `sim.release`, which frees nothing then. If
+    /// it has not, it gives the request up with `sim.leave`.
     Preempted { resource: ResourceId, by: u64, since: f64 },
     /// The amount it wanted to put in is in the container (`sim.fill`).
     Filled { container: ContainerId, ticket: Ticket },

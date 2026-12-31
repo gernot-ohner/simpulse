@@ -109,7 +109,7 @@ priv fn is_over(sim: Sim, t: Ticket) -> bool {
     match t.kind {
         ON_ASK => {
             let ask = sim.asks[t.slot]
-            ask.serial != t.serial || (ask.state != AskState.Queued && ask.state != AskState.Granted)
+            ask.serial != t.serial || (ask.state != AskState.Queued && ask.state != AskState.Granted && ask.state != AskState.Struck)
         }
         ON_SIGNAL => {
             let l = sim.listeners[t.slot]
@@ -134,6 +134,14 @@ priv fn is_parked(sim: Sim, t: Ticket) -> bool {
     if t.kind != ON_ASK { return false }
     let ask = sim.asks[t.slot]
     ask.serial == t.serial && ask.state == AskState.Parked
+}
+
+// Whether the ticket is for a request whose event has been executed and whose unit has been
+// taken away.
+priv fn is_spent(sim: Sim, t: Ticket) -> bool {
+    if t.kind != ON_ASK { return false }
+    let ask = sim.asks[t.slot]
+    ask.serial == t.serial && ask.state == AskState.Spent
 }
 
 // See `link_to`. The wait must not be over.
