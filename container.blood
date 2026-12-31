@@ -1,7 +1,8 @@
 namespace simpulse
 
-/// Names a container of a model. A call with one that the model does not have is the model error
-/// `UnknownContainer`.
+/// Names a container, as `sim.add_container` returns it, where SimPy passes the `Container` object
+/// around. It can be copied into every state that needs it. A call with one that the model does
+/// not have is the model error `UnknownContainer`.
 @derive(Copy, Eq, Show)
 pub struct ContainerId { priv index: u64 }
 
@@ -20,31 +21,31 @@ priv struct Container {
 @derive(Copy)
 priv struct Portion { slot: u64, amount: f64 }
 
-/// Adds a container that holds at most `capacity` and starts with `level`. The capacity can
-/// be infinite. It is a model error unless `capacity` is greater than 0 and `level` is
-/// between 0 and `capacity`.
+/// Adds a container for an amount of something, SimPy's `Container(env, capacity, init)`: it holds
+/// at most `capacity` and starts with `level`. The capacity can be infinite (`std.f64.INFINITY`).
+/// It is a model error unless `capacity` is greater than 0 and `level` is between 0 and
+/// `capacity`.
 pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId {
     if !(capacity > 0.0 && level >= 0.0 && level <= capacity) { fault(mut sim, .BadContainer) }
     sim.containers.push(Container { capacity, level, fills: new_fifo(), draws: new_fifo() })
     ContainerId { index: sim.containers.len() - 1 }
 }
 
-/// Puts `amount` into container `c` as soon as there is room, SimPy's `container.put`, for
-/// process `pid`, which must be the running process. It is woken with `Wake.Filled`. An
-/// amount that is not greater than 0, or that is infinite, is a model error.
+/// Puts `amount` into container `c` as soon as there is room, SimPy's `yield c.put(amount)`:
+/// process `pid`, which must be the running process, is woken with `Wake.Filled`. An amount that
+/// is not greater than 0, or that is infinite, is a model error.
 ///
-/// Fills are served in the order in which they were asked for. One that does not fit blocks
-/// all behind it, and one larger than the capacity does so for ever.
+/// Fills are served in the order in which they were asked for. One that does not fit blocks all
+/// behind it, and one larger than the capacity does so for ever.
 ///
 /// The level changes when the fill is served, which can be at once. The event that tells the
 /// process comes later, and serves the waiting draws before it wakes the process. A served
 /// operation cannot be undone: `sim.cancel` returns `false` and the wake still comes. If an
-/// interrupt or the end of a condition keeps the wake from the process, the level stays as
-/// it is.
+/// interrupt or the end of a condition keeps the wake from the process, the level stays as it is.
 ///
 /// Before it is served, `sim.cancel` withdraws the fill, and `sim.leave` does the same. As in
-/// SimPy, that serves nobody: if the fill blocked others that would fit, they wait for the
-/// next event or call that serves their queue.
+/// SimPy, that serves nobody: if the fill blocked others that would fit, they wait for the next
+/// event or call that serves their queue.
 pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Fill, c.index, pid)
@@ -53,10 +54,10 @@ pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     ticket
 }
 
-/// Takes `amount` out of container `c` as soon as there is that much, SimPy's
-/// `container.get`. The process is woken with `Wake.Drawn`. Otherwise like `Sim.fill`, with
-/// the two queues exchanged. In particular, what a process has drawn without hearing of it
-/// is gone.
+/// Takes `amount` out of container `c` as soon as there is that much, SimPy's `yield
+/// c.get(amount)`: process `pid`, which must be the running process, is woken with `Wake.Drawn`.
+/// Otherwise like `Sim.fill`, with the two queues exchanged. In particular, what a process has
+/// drawn without hearing of it is gone. Random numbers come from `RngStream.draw`.
 pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Draw, c.index, pid)
@@ -65,14 +66,17 @@ pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     ticket
 }
 
-/// What container `c` holds.
+/// What container `c` holds, SimPy's `c.level`. For its average over time, note it with
+/// `sim.observe` after each `sim.fill` and `sim.draw` and in each step that is woken with
+/// `Wake.Filled` or `Wake.Drawn`, and use `Report.time_weighted`.
 pub fn Sim.level(mut sim: Sim, c: ContainerId) -> f64 { if has_container(mut sim, c.index) { sim.containers[c.index].level } else { 0.0 } }
 
 /// The number of this container: how many the model had when it was added. For tables of a model, such
 /// as a series that says where each customer goes; `Sim.container_at` is the way back.
 pub fn ContainerId.number(c: ContainerId) -> u64 { c.index }
 
-/// The container with this number. If there is none, that is a model error.
+/// The container with this number, the way back from `ContainerId.number`. If there is none, that
+/// is a model error.
 pub fn Sim.container_at(mut sim: Sim, number: u64) -> ContainerId {
     let _ = has_container(mut sim, number)
     ContainerId { index: number }

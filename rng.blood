@@ -76,8 +76,8 @@ priv fn applied(a: [u64; 9], v: [u64; 3], m: u64) -> [u64; 3] {
     out
 }
 
-/// A state of the generator MRG32k3a, or a seed, which is the same thing: the last three terms
-/// of its two recurrences.
+/// A seed for random numbers, or a state of the generator MRG32k3a, which is the same thing: the
+/// last three terms of its two recurrences. `RngState.default()` will do.
 @derive(Copy, Eq, Show)
 pub struct RngState {
     // The oldest first. Less than M1, and not all zero.
@@ -127,17 +127,21 @@ priv enum RngSource {
     Variates,
 }
 
-/// A stream of random numbers, one for each source of randomness in a model: one for the times
-/// between arrivals, one for the service times, and so on. Every stream of a seed has 2^127
-/// numbers of its own, in substreams of 2^76. Before each replication the model moves all of
-/// its streams to the next substream, so that a replication starts at the same numbers however
-/// many the one before has used.
+/// A stream of random numbers, in place of Python's `random.Random(seed)`: `stream.draw(dist)`
+/// gives the next one. A model has one for each source of randomness, one for the times between
+/// arrivals, one for the service times, and so on, and keeps it in the state of the process that
+/// draws from it. `RngStreams` or `Replication.stream` makes them.
+///
+/// Every stream of a seed has 2^127 numbers of its own, in substreams of 2^76. Each replication
+/// starts all streams at a substream of its own, so that it gets the same numbers however many the
+/// one before has used. `Replication.stream` does that; without it use
+/// `RngStream.reset_next_substream` before each replication.
 ///
 /// Instead of the generator a stream can read a tape, numbers made beforehand; see
 /// `RngStream.from_variates`. A model does not see the difference.
 ///
-/// A stream is moved and not copied, because two copies would give the same numbers to two
-/// parts of a model. If that is what you want, write `.clone()`.
+/// A stream is moved and not copied, because two copies would give the same numbers to two parts
+/// of a model. If that is what you want, write `.clone()`.
 pub struct RngStream {
     // The states now, at the start of the substream and at the start of the stream.
     priv now: RngState,
@@ -164,7 +168,9 @@ pub fn RngStream.nth(seed: RngState, n: u64) -> RngStream { RngStream.new(seed.s
 /// A number passed to `RngStream.from_uniforms` does not lie between 0 and 1.
 @derive(Copy, Eq, Show)
 pub struct BadUniform {
+    /// The list in which it is, counted from 0.
     pub substream: u64,
+    /// Its place in that list, counted from 0.
     pub index: u64,
 }
 
@@ -195,8 +201,8 @@ priv fn on_tape(source: RngSource, move tape: Vec<Vec<f64>>) -> RngStream {
     RngStream { source, tape, ..RngStream.new(RngState.default()) }
 }
 
-/// The next number, strictly between 0 and 1. The generator's numbers are the multiples of
-/// 1/4294967088, so none is less than 2.3e-10.
+/// The next number, strictly between 0 and 1, Python's `random.random()`. The generator's numbers
+/// are the multiples of 1/4294967088, so none is less than 2.3e-10.
 pub fn RngStream.next(mut s: RngStream) -> f64 {
     if s.source != .Generator { return s.next_on_tape() }
     let now = s.now
@@ -265,19 +271,22 @@ pub fn RngStream.overrun(s: RngStream) -> u64 {
     if s.asked > len { s.asked - len } else { 0 }
 }
 
-/// Opens the streams of a seed one after another, so that no two of them share a number.
-/// Changing the seed of one source of randomness means opening that stream with
-/// `RngStream.new` or `RngStream.nth` and another seed; the others stay as they are.
+/// Opens the random streams of a model one after another, so that no two of them share a number:
+/// `let streams = simpulse.RngStreams.new()`, then `streams.open()` for each. Changing the seed of
+/// one source of randomness means opening that stream with `RngStream.new` or `RngStream.nth` and
+/// another seed; the others stay as they are.
 @derive(Copy, Eq, Show)
 pub struct RngStreams { priv next: RngState }
 
-/// The streams of the default seed.
+/// The streams of the default seed, the same numbers in every run of the program. For other
+/// numbers, move each stream to another substream (`RngStream.reset_to_substream`), which is what
+/// the replications of an `Experiment` do, or give another seed to `RngStreams.seeded`.
 pub fn RngStreams.new() -> RngStreams { RngStreams.seeded(RngState.default()) }
 
 /// The streams of a seed; the first one starts at the seed.
 pub fn RngStreams.seeded(seed: RngState) -> RngStreams { RngStreams { next: seed } }
 
-/// The next stream.
+/// The next stream, one that has not been opened before.
 pub fn RngStreams.open(mut streams: RngStreams) -> RngStream {
     let s = RngStream.new(streams.next)
     streams.next = streams.next.stream(1)

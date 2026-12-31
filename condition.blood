@@ -37,27 +37,28 @@ priv struct Group {
     home: u32,
 }
 
-/// Waits until one of the waits in `tickets` has happened, SimPy's `a | b`. They must be
-/// waits of process `pid`, the running process, and from now on they do not wake it
-/// themselves. When the condition is met it makes an event of its own, and that wakes the
-/// process with `Wake.Met`; `sim.happened` tells which of the waits have happened by then.
+/// Waits until one of the waits in `tickets` has happened, SimPy's `yield a | b` or
+/// `env.any_of([a, b])`: `sim.any_of(pid, [ask, limit])`. They must be waits of process `pid`, the
+/// running process, and from now on they do not wake it themselves. When the condition is met it
+/// makes an event of its own, and that wakes the process with `Wake.Met`; `sim.happened` tells
+/// which of the waits have happened by then.
 ///
 /// Nothing is cancelled: the other waits still happen. If a request is among them, it is the
-/// process's own again after the wake, and has to be given up with `sim.leave` if the
-/// process does not want the unit. If it was granted, `sim.collect_for` hands the unit over.
+/// process's own again after the wake, and has to be given up with `sim.leave` if the process does
+/// not want the unit. If it was granted, `sim.collect_for` hands the unit over in that step.
 ///
-/// A wait that is over when the condition is made counts at once. That includes one that was
-/// given up. A condition can be a member of another one, and a wait can be in several.
+/// A wait that is over when the condition is made counts at once. That includes one that was given
+/// up. A condition can be a member of another one, and a wait can be in several.
 pub fn Sim.any_of(mut sim: Sim, pid: u64, tickets: [Ticket]) -> Ticket { new_group(mut sim, pid, tickets, true) }
 
-/// Waits until all the waits in `tickets` have happened, SimPy's `a & b`. Otherwise like
-/// `Sim.any_of`. The units of requests that are granted early stay with their tickets until
-/// the condition is met.
+/// Waits until all the waits in `tickets` have happened, SimPy's `yield a & b` or `env.all_of([a,
+/// b])`. Otherwise like `Sim.any_of`. The units of requests that are granted early stay with their
+/// tickets until the condition is met.
 pub fn Sim.all_of(mut sim: Sim, pid: u64, tickets: [Ticket]) -> Ticket { new_group(mut sim, pid, tickets, false) }
 
-/// Whether a wait is over: it has happened or has been given up. A request has happened when
-/// the event of its grant has been executed, which can be later than the moment at which
-/// it got its unit.
+/// Whether a wait is over, SimPy's `event.processed` or `event in result`: it has happened or has
+/// been given up. A request has happened when the event of its grant has been executed, which can
+/// be later than the moment at which it got its unit.
 pub fn Sim.happened(sim: Sim, t: Ticket) -> bool { is_over(sim, t) }
 
 priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticket {

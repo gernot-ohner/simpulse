@@ -1,8 +1,12 @@
 namespace simpulse
 
-/// Names a signal of a model.
+/// Names a signal, as `sim.add_signal` returns it, where SimPy passes the `Event` object around.
+/// It can be copied, and made from its number: `simpulse.SignalId { index: n }`.
 @derive(Copy, Eq, Show)
-pub struct SignalId { pub index: u64 }
+pub struct SignalId {
+    /// How many signals the model had when this one was added.
+    pub index: u64,
+}
 
 @derive(Copy, Eq)
 priv enum SignalState {
@@ -58,8 +62,14 @@ priv struct Listener {
 
 priv const ALONE: u32 = std.u32.MAX
 
-/// Adds a signal, something that processes wait for until another one fires it. It is an
-/// `env.event()` of SimPy and happens once.
+/// Adds a signal, SimPy's `env.event()`: something that processes wait for with `sim.wait` until
+/// another one fires it with `sim.fire`.
+///
+/// It happens once. For something that happens again and again, add the next signal each time and
+/// tell the waiting processes of it with the value: `sim.fire(low, next.index.to_f64())`, and in
+/// the step that is woken `simpulse.SignalId { index: value.to_u64() }`. If one process waits, a
+/// store does it too: each `sim.put` is a message, and `sim.get` waits for the next one; the
+/// sender is woken too, with `Wake.Stored`.
 pub fn Sim.add_signal(mut sim: Sim) -> SignalId {
     let index = sim.signal_count
     if is_full(sim.signal_pages, index, sim.signals.len()) { sweep_signals(mut sim) }
@@ -112,9 +122,10 @@ priv fn values_of_page(signals: Vec<Signal>, start: u64) -> Vec<f64> {
     values
 }
 
-/// Fires signal `s`. All who wait for it are woken with `Wake.Signalled` by one normal event
-/// at the current time, in the order in which they began to wait and with nothing in
-/// between. Firing a signal twice is a model error.
+/// Fires signal `s`, SimPy's `event.succeed(value)`. All who wait for it are woken with
+/// `Wake.Signalled` by one normal event at the current time, in the order in which they began to
+/// wait and with nothing in between. Firing a signal twice is a model error. SimPy's
+/// `event.fail(..)` has no counterpart: fire with a value that means failure.
 pub fn Sim.fire(mut sim: Sim, s: SignalId, value: f64) {
     if s.index >= sim.signal_count {
         fault(mut sim, .UnknownSignal { signal: s.index })
@@ -130,9 +141,9 @@ pub fn Sim.fire(mut sim: Sim, s: SignalId, value: f64) {
     post(mut sim.cal, .Normal, 0, KIND_SIGNALLED + KINDS * s.index)
 }
 
-/// Makes process `pid`, which must be the running process, wait for signal `s`. If the
-/// signal has happened already, the process is stepped again as soon as this step returns,
-/// before anything else.
+/// Waits for signal `s`, SimPy's `yield event`: process `pid`, which must be the running process,
+/// is woken with `Wake.Signalled`. If the signal has happened already, the process is stepped
+/// again as soon as this step returns, before anything else.
 pub fn Sim.wait(mut sim: Sim, s: SignalId, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     if s.index >= sim.signal_count {
@@ -142,16 +153,18 @@ pub fn Sim.wait(mut sim: Sim, s: SignalId, pid: u64) -> Ticket {
     listen(mut sim, 2 * s.index, pid)
 }
 
-/// The value with which signal `s` was fired, or `.None` if it has not been fired.
+/// The value with which signal `s` was fired, SimPy's `event.value`, or `.None` if it has not been
+/// fired.
 pub fn Sim.signal_value(sim: Sim, s: SignalId) -> Option<f64> {
     if s.index >= sim.signal_count { return .None }
     let signal = signal_at(sim, 2 * s.index)
     if signal.state == SignalState.Idle { .None } else { .Some(signal.value) }
 }
 
-/// Makes process `pid`, which must be the running process, wait until process `target` ends
-/// (`sim.end`). It is woken with `Wake.Ended`. If the end has happened already, the process
-/// is stepped again as soon as this step returns.
+/// Waits until process `target` ends, SimPy's `yield process`. The second pid is the process that
+/// waits, which must be the running process. It is woken with `Wake.Ended`, which has the value
+/// given to `sim.end`; a target that never calls `sim.end` never ends. If the end has happened
+/// already, the process is stepped again as soon as this step returns.
 pub fn Sim.await_end(mut sim: Sim, target: u64, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     if target >= sim.spawned {
