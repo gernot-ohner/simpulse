@@ -274,3 +274,117 @@ test "a wait that nobody hears of cannot be given up once its signal is told" {
     ]))
     assert log == "0:cancel3=1.0 1:hold1@1.0 0:signal2@1.0 0:cancel1=0.0@1.0 "
 }
+
+// --- Signals
+
+// Adds `n` signals and lets each of them happen.
+priv fn burn(mut m: Model<Player>, n: u64, value: f64) {
+    for _ in 0..n {
+        m.sim.fire(m.sim.add_signal(), value)
+        m.run()
+    }
+}
+
+test "a signal whose record has been used again keeps its number, its state and its value" {
+    let m = bystanders(2)
+    // Signal 0 never happens and stays where it is.
+    m.sim.fire(SignalId { index: 1 }, 1.0)
+    for i in 4..3000u64 {
+        assert m.sim.add_signal() == SignalId { index: i }
+        // Pages with equal values, with others, and with one that is not a number.
+        m.sim.fire(SignalId { index: i }, if i < 1500 { 7.0 } else if i == 2000 { 0.0 / 0.0 } else { i.to_f64() })
+        m.run()
+    }
+    assert m.sim.signals.len() <= 3 * PER_PAGE
+    for i in 4..3000u64 {
+        let value = m.sim.signal_value(SignalId { index: i }) ?? -1.0
+        assert if i < 1500 { value == 7.0 } else if i == 2000 { value != value } else { value == i.to_f64() }
+    }
+    assert m.sim.signal_value(SignalId { index: 0 }) is .None && m.sim.signal_value(SignalId { index: 3000 }) is .None
+    assert m.sim.error is .None
+    m.sim.fire(SignalId { index: 700 }, 1.0)
+    assert fault_of(move m) == .Some(ModelError.FiredTwice { signal: 700 })
+}
+
+test "a process that waits for a signal whose record has been used again goes on at once" {
+    let m = bystanders(2)
+    burn(mut m, 1000, 3.0)
+    assert place_in(m.sim.signal_pages, 300) == NOTHING
+    let t = m.sim.wait(SignalId { index: 300 }, 0)
+    assert m.sim.happened(t)
+    let before = m.sim.executed
+    m.run()
+    assert m.sim.executed == before + 1 && m.sim.now() == 0.0
+    // It counts at once in a condition, too.
+    let any = m.sim.any_of(0, [m.sim.wait(SignalId { index: 301 }, 0), m.sim.wait(SignalId { index: 0 }, 0)])
+    m.run()
+    assert m.sim.happened(any)
+    assert fault_of(move m) == .None
+}
+
+test "the ticket of a wait is over when the record of its signal has been used again" {
+    let m = bystanders(2)
+    burn(mut m, PER_PAGE, 3.0)
+    let s = m.sim.add_signal()
+    let t = m.sim.wait(s, 0)
+    // It lapses, and then its signal happens and goes.
+    m.sim.interrupt(0, 0.0)
+    m.run()
+    churn(mut m.sim, 1)
+    assert place_of(m.sim, t) == NOTHING && !m.sim.happened(t)
+    m.sim.fire(s, 1.0)
+    burn(mut m, 1000, 3.0)
+    assert place_in(m.sim.signal_pages, s.index) == NOTHING
+    assert m.sim.happened(t) && !m.sim.cancel(t) && !m.sim.rejoin(t)
+    assert fault_of(move m) == .None
+}
+
+// The hazard of `execute_signal` again: the first process that is woken adds signals enough for
+// several pages, after it has left the line, which is empty then, by its other wait.
+@derive(Copy)
+priv enum Crowd { Adds { second: Option<Ticket> }, Listens }
+
+impl Process for Crowd {
+    fn step(move p: Crowd, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Crowd>) -> Crowd {
+        match move p {
+            .Adds { second } => {
+                if wake is .Start {
+                    sim.wait(SignalId { index: 0 }, pid)
+                    return Crowd.Adds { second: .Some(sim.wait(SignalId { index: 0 }, pid)) }
+                }
+                if second is .Some(t) { sim.cancel(t) }
+                for _ in 0..3 * PER_PAGE { sim.add_signal() }
+                Crowd.Adds { second: .None }
+            }
+            .Listens => {
+                if wake is .Start { sim.wait(SignalId { index: sim.signal_count - 1 - pid }, pid) }
+                if wake is .Signalled { value, .. } { sim.observe(pid, value) }
+                Crowd.Listens
+            }
+        }
+    }
+
+    fn close(move p: Crowd, pid: u64, mut sim: Sim) {}
+}
+
+test "the record of a signal is not used again while it is told" {
+    let m = Model.new<Crowd>()
+    for _ in 0..PER_PAGE { m.sim.add_signal() }
+    m.spawn(Crowd.Adds { second: .None })
+    m.run()
+    // The rest of the page is over when the turn of signal 0 comes.
+    for i in 1..PER_PAGE { m.sim.fire(SignalId { index: i }, 1.0) }
+    m.run()
+    m.sim.fire(SignalId { index: 0 }, 5.0)
+    m.run()
+    assert m.sim.executed == 2 && place_in(m.sim.signal_pages, 0) == 0
+    // One that had its place would wake these too early, or not at all.
+    for _ in 0..5 { m.spawn(Crowd.Listens) }
+    m.run()
+    let last = m.sim.signal_count
+    for pid in 1..6u64 { m.sim.fire(SignalId { index: last - 1 - pid }, pid.to_f64()) }
+    m.run()
+    assert m.sim.observations.len() == 5
+    for i in 0..5 { assert m.sim.observations[i].value == m.sim.observations[i].key.to_f64() }
+    assert fault_of(move m) == .None
+}

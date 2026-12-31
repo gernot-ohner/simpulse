@@ -202,20 +202,22 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
 
 // The signal that `line` names has been fired: tells everybody in its line.
 priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, line: u64) -> u64 {
-    let s = signal_at(m.sim, line)
+    // Its record does not go before everybody has been told.
+    m.sim.telling = line
+    let at = place_of_line(m.sim, line)
+    let s = signal_in(m.sim, line, at)
     s.state = .Over
-    put_signal(mut m.sim, line, s)
-    loop (n: u64 = 0) {
+    put_signal(mut m.sim, line, at, s)
+    let woken = loop (n: u64 = 0) {
         if m.sim.error.is_some() { break n }
         // Nobody joins the line any more, and a listener can leave it before its turn.
-        let s = signal_at(m.sim, line)
-        let slot = s.first
+        let slot = first_in(m.sim, line, at)
         if slot == NOTHING { break n }
         let l = m.sim.listeners[slot]
         let news = news_for(l, s.value)
-        s.first = l.next
-        if l.next == NOTHING { s.last = NOTHING } else { m.sim.listeners[l.next].prev = NOTHING }
-        put_signal(mut m.sim, line, s)
+        // The end of the line stays as it is, because that matters only to those who join.
+        put_first(mut m.sim, line, at, l.next)
+        if l.next != NOTHING { m.sim.listeners[l.next].prev = NOTHING }
         free_listener(mut m.sim, slot)
         if l.link % 2 == 1 {
             tell_conditions(mut m.sim, l.link)
@@ -225,6 +227,8 @@ priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<
         if l.link != link_to(m.sim, l.owner) { continue(n) }
         continue(n + m.wake(e, l.owner, news))
     }
+    m.sim.telling = NOTHING
+    woken
 }
 
 // The condition in slot `index` is met.
@@ -451,7 +455,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, gone } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, signal_count, signal_pages, telling, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, gone } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

@@ -166,6 +166,11 @@ pub linear struct Sim {
     // NOTHING.
     priv delivered: u64,
     priv signals: Vec<Signal>,
+    // How many there are, and where in `signals` they are; see pages.blood.
+    priv signal_count: u64,
+    priv signal_pages: Pages,
+    // The line of the signal that is being told, or NOTHING.
+    priv telling: u64,
     // The ends of the processes that have ended or are waited for; see `Life.end`.
     priv ends: Vec<Signal>,
     // The running process has ended, and the event for that is made after its step.
@@ -211,7 +216,7 @@ priv fn need_gone(mut sim: Sim) {
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, gone: [] }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], signal_count: 0, signal_pages: no_pages(), telling: NOTHING, ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, gone: [] }
 }
 
 /// The current simulated time.

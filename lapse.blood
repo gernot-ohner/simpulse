@@ -162,7 +162,8 @@ priv fn revive(mut sim: Sim, t: Ticket, link: u64) {
     let slot = if kind_of(t) == ON_SIGNAL { free_listener_slot(mut sim) } else { free_group_slot(mut sim) }
     if kind_of(t) == ON_SIGNAL {
         sim.listeners[slot] = Listener { serial: t.serial, owner: t.owner, line: object_of(t), link, state: .Waiting, leads: true, prev: NOTHING, next: NOTHING, home, more: ALONE }
-        line_up(mut sim, slot)
+        let at = place_of_line(sim, object_of(t))
+        line_up(mut sim, slot, at)
     } else {
         if is_hopeless(sim, t) { sim.lives[t.owner].hopeless -= 1u32 }
         recall_kept(mut sim, t.owner)
