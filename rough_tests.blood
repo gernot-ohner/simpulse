@@ -113,5 +113,12 @@ priv fn looks_alike(scripts: Vec<Vec<Do>>) -> bool {
 }
 
 test "nobody can tell whether records are used again" {
-    for seed in 0..4000 { assert looks_alike(rough_scripts(seed)) }
+    for seed in 0..10 { assert looks_alike(rough_scripts(seed)) }
+    // In this one a process goes back to a condition inside one that is over.
+    assert looks_alike(rough_scripts(62119))
+}
+
+@tag("slow")
+test "nobody can tell in thousands of scripts whether records are used again" {
+    for seed in 10..4000 { assert looks_alike(rough_scripts(seed)) }
 }
