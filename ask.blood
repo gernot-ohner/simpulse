@@ -29,7 +29,7 @@ priv enum AskState {
     // The event has been executed, and a preemption has taken the unit away. It stays until the
     // process gives the request up, which makes a release event, or collects a unit that
     // is no longer good. SimPy has both. If it does neither, the next sweep takes the record and
-    // leaves a mark in `Sim.lost`.
+    // leaves a mark in `Gone.lost`.
     Spent,
     // Given up, while a queue or an event still names its slot.
     Cancelled,
@@ -109,9 +109,10 @@ priv fn sweep_asks(mut sim: Sim) {
     }
     for slot in 0..sim.asks.len() {
         if sim.asks[slot].state == AskState.Spent && slot != sim.delivered {
+            need_gone(mut sim)
             // Marks tell these from the asks that are simply over, of which nobody makes a note.
-            note(mut sim.lost, sim.asks[slot].serial, false)
-            note(mut sim.lost, sim.asks[slot].serial, true)
+            note(mut sim.gone[0].lost, sim.asks[slot].serial, false, sim.serials)
+            note(mut sim.gone[0].lost, sim.asks[slot].serial, true, sim.serials)
             sim.asks[slot].serial = 0
             free_ask(mut sim, slot)
         }
@@ -139,11 +140,12 @@ priv fn sweep_line<T: Placed + std.Copy + std.Storable>(mut sim: Sim, mut line: 
     }
 }
 
-// Whether the ticket is for a request that a preemption took away, whose record has gone, and that the
+// Whether the ticket, whose record has gone, is for a request that a preemption took away and that the
 // process has not given up yet. It has given it up then.
+@inline(never)
 priv fn settle_lost(mut sim: Sim, t: Ticket) -> bool {
-    if kind_of(t) != ON_ASK || sim.asks[t.slot].serial == t.serial || !is_marked(sim.lost, t.serial) { return false }
-    note(mut sim.lost, t.serial, false)
+    if sim.gone.is_empty() || !is_marked(sim.gone[0].lost, t.serial) { return false }
+    note(mut sim.gone[0].lost, t.serial, false, sim.serials)
     true
 }
 

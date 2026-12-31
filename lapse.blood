@@ -1,0 +1,198 @@
+namespace simpulse
+
+// Waits that can bring nothing any more, although they are not over. The place in the line of a signal
+// is such a wait when an interrupt has taken the process away or its conditions are over, and a
+// condition is one when it has no members left. The process can keep their tickets, ask about them
+// and come back to them, so SimPy keeps the events as long as the program refers to them. Here the
+// record goes when its list is full, and the wait has lapsed. A mark tells its ticket from those of
+// waits that are over (marks.blood), and the ticket itself says which signal it was for. That is
+// enough to make a new record if the process comes back.
+
+// A slot for a new listener or condition when none is free; see `more_asks`. The limit of each list
+// allows for the length of the other one, because a sweep looks through both.
+@inline(never)
+priv fn more_listeners(mut sim: Sim) -> u64 {
+    if sim.listeners.len() >= sim.listener_limit {
+        sweep_waits(mut sim)
+        if !sim.free_listeners.is_empty() { return sim.free_listeners.pop() catch { NotFound { .. } => NOTHING } }
+    }
+    sim.listeners.push(Listener { serial: 0, owner: 0, line: 0, link: NO_LINK, state: .Over, leads: false, prev: NOTHING, next: NOTHING, home: 0u32, more: ALONE })
+    sim.listeners.len() - 1
+}
+
+@inline(never)
+priv fn more_groups(mut sim: Sim) -> u64 {
+    if sim.groups.len() >= sim.group_limit {
+        sweep_waits(mut sim)
+        if !sim.free_groups.is_empty() { return sim.free_groups.pop() catch { NotFound { .. } => NOTHING } }
+    }
+    sim.groups.push(Group { serial: 0, owner: 0, need: 0, members: 0, link: NO_LINK, state: .Free, dead: false, home: 0u32 })
+    sim.groups.len() - 1
+}
+
+priv fn sweep_waits(mut sim: Sim) {
+    if !sim.gone.is_empty() && !sim.gone[0].moved.is_empty() { forget_moved(mut sim) }
+    for slot in 0..sim.listeners.len() { if sim.listeners[slot].leads && is_idle(sim, slot) { lapse_wait(mut sim, slot) } }
+    for slot in 0..sim.groups.len() { lapse_group(mut sim, slot) }
+    let listeners = sim.listeners.len() - sim.free_listeners.len()
+    let groups = sim.groups.len() - sim.free_groups.len()
+    sim.listener_limit = 2 * listeners + groups + FEW
+    sim.group_limit = 2 * groups + listeners + FEW
+}
+
+// Takes the tickets whose records have gone or are over out of `Gone.moved`.
+priv fn forget_moved(mut sim: Sim) {
+    let kept = Map.new<u64, u64>()
+    for serial in sim.gone[0].moved.keys_view() {
+        let slot = sim.gone[0].moved.lookup(serial) ?? NOTHING
+        let waits = slot < sim.listeners.len() && sim.listeners[slot].serial == serial && sim.listeners[slot].leads && sim.listeners[slot].state != ListenState.Over
+        let collects = slot < sim.groups.len() && sim.groups[slot].serial == serial && sim.groups[slot].state != GroupState.Free
+        if waits || collects { kept.insert(serial, slot) }
+    }
+    sim.gone[0].moved = kept
+}
+
+// Whether nobody can hear any more of the wait whose first listener is in `slot`. Those whose signal
+// is being told are left to that.
+priv fn is_idle(sim: Sim, slot: u64) -> bool {
+    let first = sim.listeners[slot]
+    first.state == ListenState.Waiting && signal_at(sim, first.line).state != SignalState.Over && !is_heard(sim, slot)
+}
+
+// Whether somebody can still hear of the wait whose first listener is in `slot`.
+priv fn is_heard(sim: Sim, slot: u64) -> bool {
+    let first = sim.listeners[slot]
+    let at = slot
+    while at != NOTHING {
+        let link = sim.listeners[at].link
+        if link == link_to(sim, first.owner) || leads_to(sim, link, .Telling) { return true }
+        at = next_listener(sim, first.serial, at)
+    }
+    false
+}
+
+priv fn lapse_wait(mut sim: Sim, first: u64) {
+    let serial = sim.listeners[first].serial
+    let slot = first
+    while slot != NOTHING {
+        let next = next_listener(sim, serial, slot)
+        step_out(mut sim, slot)
+        free_listener(mut sim, slot)
+        leave_conditions(mut sim, sim.listeners[slot].link)
+        slot = next
+    }
+    sim.listeners[first].leads = false
+    need_gone(mut sim)
+    note(mut sim.gone[0].waits, serial, true, sim.serials)
+}
+
+// Lets the condition in `slot` lapse if it can never be met because it has no members left. If the
+// process waits for it, that is noted, because `Report.unfinished` counts such a process. One that
+// the process has come back to since its last interrupt has to stay, or it could not be told from
+// one that it has left.
+priv fn lapse_group(mut sim: Sim, slot: u64) {
+    let g = sim.groups[slot]
+    if g.state != GroupState.Open || g.members > 0 || g.need == 0 { return }
+    if g.link % 2 == 1 {
+        if leads_to(sim, g.link, .Telling) { return }
+        g.link = leave_conditions(mut sim, g.link)
+        sim.groups[slot].link = g.link
+    }
+    let awaited = g.link == link_to(sim, g.owner)
+    if awaited {
+        if g.serial < sim.lives[g.owner].epoch { return }
+        sim.lives[g.owner].hopeless += 1u32
+    }
+    free_group(mut sim, slot)
+    sim.groups[slot].serial = 0
+    need_gone(mut sim)
+    note(mut sim.gone[0].groups, g.serial, true, sim.serials)
+    note(mut sim.gone[0].awaited, g.serial, awaited, sim.serials)
+}
+
+// Where the record of a wait for a signal or of a condition is, or NOTHING if it has gone.
+priv fn place_of(sim: Sim, t: Ticket) -> u64 {
+    if is_in(sim, t, t.slot) { return t.slot }
+    if sim.gone.is_empty() { NOTHING } else { moved_to(sim, t) }
+}
+
+// Whether the record in `slot` is that of the ticket.
+priv fn is_in(sim: Sim, t: Ticket, slot: u64) -> bool {
+    if kind_of(t) == ON_SIGNAL {
+        slot < sim.listeners.len() && sim.listeners[slot].serial == t.serial && sim.listeners[slot].leads
+    } else {
+        slot < sim.groups.len() && sim.groups[slot].serial == t.serial
+    }
+}
+
+// Notes that a wait whose record goes is over.
+@inline(never)
+priv fn note_over(mut sim: Sim, kind: u64, serial: u64) {
+    if kind == ON_SIGNAL {
+        note(mut sim.gone[0].waits, serial, false, sim.serials)
+    } else {
+        note(mut sim.gone[0].groups, serial, false, sim.serials)
+    }
+}
+
+@inline(never)
+priv fn moved_to(sim: Sim, t: Ticket) -> u64 {
+    let slot = sim.gone[0].moved.lookup(t.serial) ?? NOTHING
+    if is_in(sim, t, slot) { slot } else { NOTHING }
+}
+
+// Whether the ticket, whose record has gone, is for a wait that is not over.
+@inline(never)
+priv fn has_lapsed(sim: Sim, t: Ticket) -> bool {
+    if sim.gone.is_empty() { return false }
+    match kind_of(t) {
+        ON_SIGNAL => is_marked(sim.gone[0].waits, t.serial) && signal_at(sim, object_of(t)).state != SignalState.Over,
+        ON_GROUP => is_marked(sim.gone[0].groups, t.serial),
+        _ => false
+    }
+}
+
+// Whether the process waits for the condition of the ticket, which has lapsed.
+priv fn is_hopeless(sim: Sim, t: Ticket) -> bool { is_marked(sim.gone[0].awaited, t.serial) && t.serial > sim.lives[t.owner].epoch }
+
+// Makes a new record for a wait that has lapsed, and `link` hears of it.
+@inline(never)
+priv fn revive(mut sim: Sim, t: Ticket, link: u64) {
+    let home = t.slot.to_u32()
+    let slot = if kind_of(t) == ON_SIGNAL { free_listener_slot(mut sim) } else { free_group_slot(mut sim) }
+    if kind_of(t) == ON_SIGNAL {
+        sim.listeners[slot] = Listener { serial: t.serial, owner: t.owner, line: object_of(t), link, state: .Waiting, leads: true, prev: NOTHING, next: NOTHING, home, more: ALONE }
+        line_up(mut sim, slot)
+    } else {
+        if is_hopeless(sim, t) { sim.lives[t.owner].hopeless -= 1u32 }
+        recall_kept(mut sim, t.owner)
+        sim.groups[slot] = Group { serial: t.serial, owner: t.owner, need: 1, members: 0, link, state: .Open, dead: false, home }
+    }
+    if slot != t.slot { sim.gone[0].moved.insert(t.serial, slot) }
+}
+
+// See `Sim.cancel`. The record has gone.
+@inline(never)
+priv fn cancel_lapsed(mut sim: Sim, t: Ticket) -> bool {
+    if sim.gone.is_empty() { return false }
+    if kind_of(t) == ON_SIGNAL {
+        if !has_lapsed(sim, t) { return false }
+        note(mut sim.gone[0].waits, t.serial, false, sim.serials)
+        return true
+    }
+    if !has_lapsed(sim, t) { return false }
+    if is_hopeless(sim, t) { sim.lives[t.owner].hopeless -= 1u32 }
+    note(mut sim.gone[0].groups, t.serial, false, sim.serials)
+    note(mut sim.gone[0].awaited, t.serial, false, sim.serials)
+    recall_kept(mut sim, t.owner)
+    true
+}
+
+// See `Sim.rejoin`. The record has gone.
+@inline(never)
+priv fn rejoin_lapsed(mut sim: Sim, t: Ticket) -> bool {
+    if !has_lapsed(sim, t) { return false }
+    if kind_of(t) == ON_GROUP && is_hopeless(sim, t) { return true }
+    revive(mut sim, t, link_to(sim, t.owner))
+    true
+}

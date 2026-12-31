@@ -13,9 +13,9 @@ priv struct Marks {
 }
 
 priv const PAGE: u64 = 4096
-// The words of a block, and how many blocks there is room for at first.
+// The words of a block, and how many pages and blocks there is room for at first.
 priv const WORDS: u64 = 64
-priv const FIRST_ROOM: u64 = 16
+priv const FIRST_ROOM: u64 = 32
 
 // Nothing has been noted yet.
 priv const BLANK: u32 = 0
@@ -37,17 +37,24 @@ priv fn is_marked(m: Marks, serial: u64) -> bool {
     (word >> (serial % 64)) & 1 == 1
 }
 
-// Notes that `serial` has a mark, or that it has none.
-priv fn note(mut m: Marks, serial: u64, mark: bool) {
+// Notes that `serial` has a mark, or that it has none. `latest` is the latest serial number. Nothing
+// is written down before the first mark, so that a model without any does not pay for this.
+@inline
+priv fn note(mut m: Marks, serial: u64, mark: bool, latest: u64) {
+    if m.pages.is_empty() && !mark { return }
     let at = serial / PAGE
     let same = if mark { ALL_MARKED } else { NONE_MARKED }
     if at < m.pages.len() && m.pages[at] == same { return }
-    note_other(mut m, serial, mark)
+    note_other(mut m, serial, mark, latest)
 }
 
 @inline(never)
-priv fn note_other(mut m: Marks, serial: u64, mark: bool) {
+priv fn note_other(mut m: Marks, serial: u64, mark: bool, latest: u64) {
     let at = serial / PAGE
+    if m.pages.is_empty() {
+        m.pages = Vec.with_capacity(latest / PAGE + FIRST_ROOM)
+        for _ in 0..latest / PAGE + 1 { m.pages.push(NONE_MARKED) }
+    }
     for _ in m.pages.len()..at + 1 { m.pages.push(BLANK) }
     let page = m.pages[at]
     if page == BLANK {

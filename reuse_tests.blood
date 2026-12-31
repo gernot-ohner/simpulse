@@ -130,3 +130,147 @@ test "the ticket of another process is a model error after its record has been u
     m.sim.running = NOBODY
     assert fault_of(move m) == .Some(ModelError.NotYourTicket { pid: 0, owner: 1 })
 }
+
+// --- Waits for a signal, and conditions
+
+// Makes the kernel use every record again that it can, as often as it can.
+priv fn churn(mut sim: Sim, pid: u64) {
+    for _ in 0..100 {
+        sim.cancel(sim.wait(SignalId { index: 3 }, pid))
+        sim.cancel(sim.any_of(pid, [sim.wait(SignalId { index: 3 }, pid)]))
+        // An empty condition is over at once, so this one has a member until it is taken away.
+        let h = sim.hold(pid, 1.0)
+        sim.any_of(pid, [h])
+        sim.cancel(h)
+    }
+}
+
+// A process that waits for signal 0 by itself, for signal 1 in a condition and for one that nothing
+// is left in. Then it is interrupted, and all three lapse.
+priv fn lapsed_waits() -> (Model<Player>, Ticket, Ticket, Ticket) {
+    let m = bystanders(2)
+    let alone = m.sim.wait(SignalId { index: 0 }, 0)
+    let h = m.sim.hold(0, 1.0)
+    let hollow = m.sim.any_of(0, [h])
+    m.sim.cancel(h)
+    let member = m.sim.wait(SignalId { index: 1 }, 0)
+    let outer = m.sim.any_of(0, [member])
+    assert m.sim.cancel(outer)
+    m.sim.interrupt(0, 0.0)
+    m.run()
+    churn(mut m.sim, 1)
+    // The records have other owners by now.
+    assert place_of(m.sim, alone) == NOTHING && place_of(m.sim, member) == NOTHING && place_of(m.sim, hollow) == NOTHING
+    assert m.sim.listeners.len() < 20 && m.sim.groups.len() < 20
+    (move m, alone, member, hollow)
+}
+
+test "a wait whose record has been used again is still to come" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] { assert !m.sim.happened(t) }
+    // It is over when the signal is, and not earlier.
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    assert !m.sim.happened(alone)
+    m.run()
+    assert m.sim.happened(alone) && !m.sim.cancel(alone) && !m.sim.rejoin(alone)
+    assert !m.sim.happened(member) && !m.sim.happened(hollow)
+    let _ = fault_of(move m)
+}
+
+test "a wait whose record has been used again can be given up once" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] {
+        assert m.sim.cancel(t) && m.sim.happened(t)
+        assert !m.sim.cancel(t) && !m.sim.rejoin(t)
+    }
+    assert fault_of(move m) == .None
+}
+
+test "a process can go back to a wait whose record has been used again" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    for t in [alone, member, hollow] { assert m.sim.rejoin(t) && !m.sim.happened(t) }
+    churn(mut m.sim, 1)
+    assert place_of(m.sim, alone) != NOTHING && place_of(m.sim, alone) != alone.slot
+    // The wake has the ticket that the process has.
+    let slot = place_of(m.sim, alone)
+    assert news_for(m.sim.listeners[slot], 2.0) == Wake.Signalled { signal: SignalId { index: 0 }, value: 2.0, ticket: alone }
+    let before = m.sim.executed
+    m.sim.fire(SignalId { index: 0 }, 2.0)
+    m.sim.fire(SignalId { index: 1 }, 2.0)
+    m.run()
+    assert m.sim.executed == before + 2 && m.sim.happened(alone) && m.sim.happened(member) && !m.sim.happened(hollow)
+    // The condition can never be met, so process 0 still waits, and so does process 1.
+    let report = Model.finish(move m)?
+    assert report.unfinished == 2
+}
+
+test "a wait whose record has been used again can join a condition" {
+    let (m, alone, member, hollow) = lapsed_waits()
+    let all = m.sim.all_of(0, [alone, member])
+    let any = m.sim.any_of(0, [hollow, member])
+    churn(mut m.sim, 1)
+    m.sim.fire(SignalId { index: 1 }, 1.0)
+    m.run()
+    assert !m.sim.happened(all) && m.sim.happened(any)
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    m.run()
+    assert m.sim.happened(all)
+    assert fault_of(move m) == .None
+}
+
+test "a process that waits for a condition that nothing is left in counts as unfinished" {
+    for churns in 0..2 {
+        let m = bystanders(3)
+        for pid in 0..3 {
+            let h = m.sim.hold(pid, 1.0)
+            m.sim.any_of(pid, [h])
+            m.sim.cancel(h)
+        }
+        if churns == 1 { churn(mut m.sim, 2) }
+        // It does not wait any more, and it does not live any more.
+        m.sim.interrupt(0, 0.0)
+        m.run()
+        m.sim.end(1, 0.0)
+        let report = Model.finish(move m)?
+        assert report.unfinished == 1
+    }
+}
+
+// The hazard of `execute_signal`: it goes on with the line after each process that it wakes, and
+// the first of them makes the kernel look for records of no use, and new signals.
+test "a signal reaches all who wait for it while the first of them uses records again" {
+    let greedy: Vec<Do> = [.Wait { s: 0, to: 1 }, .Sleep]
+    for _ in 0..60 {
+        greedy.push(.Wait { s: 1, to: 2 })
+        greedy.push(.Cancel { t: 2 })
+        greedy.push(.Hold { d: 1.0, to: 3 })
+        greedy.push(.AnyOf { of: 3, to: 4 })
+        greedy.push(.Cancel { t: 3 })
+    }
+    let m = play_model([greedy.clone(), [.Wait { s: 0, to: 1 }, .Sleep], [.Wait { s: 0, to: 5 }, .AnyOf { of: 5, to: 6 }, .Sleep], [.Wait { s: 0, to: 7 }]])
+    m.run()
+    m.sim.fire(SignalId { index: 0 }, 1.0)
+    m.run()
+    assert m.sim.listeners.len() < 20
+    let log = play_log(move m)
+    assert log.contains("0:signal1 ") && log.contains("1:signal1 ") && log.contains("3:signal7 ") && log.contains("2:met6 ")
+}
+
+// Two answers that depended on records that are now used again. Nothing in SimPy corresponds.
+test "a condition that is over or given up does not listen for the process" {
+    // Ticket 2 is given up, and 3 is met because 2 is over. Its member 1 tells neither.
+    let log = play(play_model([
+        [.Wait { s: 0, to: 1 }, .AnyOf { of: 1, to: 2 }, .Cancel { t: 2 }, .AnyOf { of: 2, to: 3 }, .Rejoin { t: 1 }, .Sleep, .Sleep, .End],
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ]))
+    assert log == "0:cancel2=1.0 0:rejoin1=1.0 0:met3 1:hold1@1.0 0:signal1@1.0 "
+}
+
+test "a wait that nobody hears of cannot be given up once its signal is told" {
+    let log = play(play_model([
+        // The turn of ticket 1 is still to come when that of 2 has come.
+        [.Wait { s: 0, to: 2 }, .Wait { s: 0, to: 1 }, .AnyOf { of: 1, to: 3 }, .Cancel { t: 3 }, .Sleep, .Cancel { t: 1 }],
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ]))
+    assert log == "0:cancel3=1.0 1:hold1@1.0 0:signal2@1.0 0:cancel1=0.0@1.0 "
+}

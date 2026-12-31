@@ -106,16 +106,20 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
         if m.sim.lives[e.target].ended { return 0 }
         return m.wake(e, e.target, .Start)
     }
-    if kind == KIND_INTERRUPTED {
-        // Every interrupt has an entry, so there is one here.
-        let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
-        if m.sim.lives[e.target].ended { return 0 }
-        detach(mut m.sim, e.target)
-        return m.wake(e, e.target, wake_of(blow))
-    }
+    if kind == KIND_INTERRUPTED { return m.execute_blow(e) }
     if kind == KIND_SIGNALLED { return m.execute_signal(e, 2 * index) }
     if kind == KIND_ENDED { return m.execute_signal(e, 2 * e.target + 1) }
     m.execute_met(e, index)
+}
+
+// An interrupt or a preemption arrives. Out of line for the same reason as `execute_result`.
+@inline(never)
+priv fn Model.execute_blow<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) -> u64 {
+    // Every interrupt has an entry, so there is one here.
+    let .Some(blow) = m.sim.blows.pop_front() else { return 0 }
+    if m.sim.lives[e.target].ended { return 0 }
+    detach(mut m.sim, e.target)
+    m.wake(e, e.target, wake_of(blow))
 }
 
 // The ask in slot `index` has got what it wanted.
@@ -234,7 +238,7 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
     if told { stop_listening(mut m.sim, index) }
     settle(mut m.sim, index)
     if !told { return 0 }
-    m.wake(e, g.owner, .Met { ticket: Ticket { what: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
+    m.wake(e, g.owner, .Met { ticket: Ticket { what: ON_GROUP, owner: g.owner, serial: g.serial, slot: g.home.to_u64() } })
 }
 
 // Wakes process `pid`, and then again for each signal it waits for that is over already.
@@ -404,6 +408,7 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     }
     // An ended process is never woken again, whatever it left behind.
     for i in 0..sim.lives.len() {
+        if sim.lives[i].hopeless > 0 { waiting[i] = true }
         if sim.lives[i].ended { waiting[i] = false }
     }
     waiting
@@ -446,7 +451,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, ask_limit, lost, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, gone } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

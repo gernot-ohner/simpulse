@@ -5,12 +5,14 @@ namespace simpulse
 // and `of` names several of them by their digits, 21 for tickets 2 and 1. Every wake and
 // every answer is an observation; `play` prints them.
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 priv enum Do {
     // Ends the step. The script goes on with the next wake.
     Sleep,
     Hold { d: f64, to: u64 },
     Ask { r: u64, to: u64 },
+    // Asks for the unit of resource 2, in `play_rough` only, and may take it from another process.
+    Push { priority: i64, to: u64 },
     Get { s: u64, to: u64 },
     Put { s: u64, handle: u64, to: u64 },
     Fill { amount: f64, to: u64 },
@@ -43,10 +45,12 @@ priv linear struct Player {
     tickets: Vec<Ticket>,
     units: Vec<Unit>,
     script: Vec<Do>,
+    // Whether it looks for records of no use before every call, as if every list were full.
+    sweeps: bool,
 }
 
 priv fn player(move script: Vec<Do>) -> Player {
-    Player { next: 0, tickets: Vec.filled(10, void_ticket(NOBODY)), units: Vec.new_linear<Unit>(), script }
+    Player { next: 0, tickets: Vec.filled(10, void_ticket(NOBODY)), units: Vec.new_linear<Unit>(), script, sweeps: false }
 }
 
 // What an observation of a player is about: the first letter of the word in the log. The key
@@ -97,14 +101,19 @@ priv fn play_tickets(tickets: Vec<Ticket>, of: u64) -> Vec<Ticket> {
 
 impl Process for Player {
     fn step(move p: Player, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Player>) -> Player {
-        let Player { next, tickets, units, script } = move p
+        let Player { next, tickets, units, script, sweeps } = move p
         play_note_wake(tickets, wake, pid, mut sim)
         while next < script.len() {
             next += 1
+            if sweeps {
+                sweep_asks(mut sim)
+                sweep_waits(mut sim)
+            }
             match script[next - 1] {
-                .Sleep => { return Player { next, tickets, units, script } }
+                .Sleep => { return Player { next, tickets, units, script, sweeps } }
                 .Hold { d, to } => { tickets[to] = sim.hold(pid, d) }
                 .Ask { r, to } => { tickets[to] = sim.request(ResourceId { index: r }, pid) }
+                .Push { priority, to } => { tickets[to] = sim.request_with(ResourceId { index: 2 }, pid, priority, true) }
                 .Get { s, to } => { tickets[to] = sim.get(StoreId { index: s }, pid) }
                 .Put { s, handle, to } => { tickets[to] = sim.put(StoreId { index: s }, Item { key: 0.0, handle }, pid) }
                 .Fill { amount, to } => { tickets[to] = sim.fill(ContainerId { index: 0 }, amount, pid) }
@@ -147,11 +156,11 @@ impl Process for Player {
                 }
             }
         }
-        Player { next, tickets, units, script }
+        Player { next, tickets, units, script, sweeps }
     }
 
     fn close(move p: Player, pid: u64, mut sim: Sim) {
-        let Player { next: _, tickets: _, units, script: _ } = move p
+        let Player { next: _, tickets: _, units, script: _, sweeps: _ } = move p
         for unit in move units { sim.release(move unit) }
     }
 }

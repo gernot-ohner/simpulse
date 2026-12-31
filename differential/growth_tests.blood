@@ -16,6 +16,10 @@ priv enum Loop {
     CancelledHold,
     // A condition whose member is cancelled, and not the condition. 2,949,152.
     Hollow,
+    // `(wait(s) & wait(s)) | timeout`: the inner condition can never be met once the outer one is over.
+    // 13,762,624. One bit remains for each serial number, because some of the conditions are over
+    // and others are not; there is room for the first 131,072 from the start.
+    Dead,
     // A signal for each round, with the same value or with a value of its own. 1,966,112.
     Signals { distinct: bool },
     // A child for each round, which ends. 7,372,896.
@@ -53,6 +57,7 @@ priv fn round(loop_of: Loop, s: simpulse.SignalId, peer: u64, pid: u64, mut sim:
             sim.cancel(h)
             sim.hold(pid, 1.0)
         }
+        .Dead => { sim.any_of(pid, [sim.all_of(pid, [sim.wait(s, pid), sim.wait(s, pid)]), sim.hold(pid, 1.0)]) }
         .Signals { distinct } => {
             let next = sim.add_signal()
             sim.fire(next, if distinct { sim.now() } else { 1.0 })
@@ -153,6 +158,21 @@ priv const SLACK: u64 = 4096
 
 @tag("native-only")
 test "a long hold that is cancelled leaves nothing behind" { assert growth(.CancelledHold)? <= SLACK }
+
+@tag("native-only")
+test "a wait for a signal that never comes leaves nothing behind when its condition is over" {
+    assert growth(.LostWait)? <= SLACK
+    assert growth(.Dead)? <= SLACK
+}
+
+@tag("native-only")
+test "a wait that is interrupted leaves nothing behind" {
+    assert growth(.BrokenWait)? <= SLACK
+    assert growth(.BrokenAwait)? <= SLACK
+}
+
+@tag("native-only")
+test "a condition whose members are cancelled leaves nothing behind" { assert growth(.Hollow)? <= SLACK }
 
 @tag("native-only")
 test "an operation that is cancelled in a line that does not move leaves nothing behind" {
