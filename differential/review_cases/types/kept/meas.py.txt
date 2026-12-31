@@ -1,0 +1,31 @@
+import sys, simpy, resource, time
+what, n, k = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+env = simpy.Environment(); t = time.time()
+if what == "seekers":
+    s = simpy.FilterStore(env)
+    def seek(): yield s.get(lambda i: i == 1.0)
+    for _ in range(n): env.process(seek())
+elif what == "victims":
+    r = simpy.PreemptiveResource(env, 1)
+    def victim():
+        for _ in range(n):
+            q = r.request(priority=9)
+            try: yield q
+            except simpy.Interrupt: pass
+            yield env.timeout(1)
+    def boss():
+        for _ in range(n):
+            q = r.request(priority=0); yield q; yield env.timeout(.5); r.release(q); yield env.timeout(.5)
+    env.process(victim()); env.process(boss())
+elif what == "renege":
+    r = simpy.PriorityResource(env, 1)
+    def regular():
+        for _ in range(n):
+            q = r.request(priority=0); yield q; yield env.timeout(1); r.release(q)
+    def reneger():
+        for _ in range(n):
+            q = r.request(priority=5, preempt=False); yield env.timeout(1); q.cancel()
+    for _ in range(3): env.process(regular())
+    env.process(reneger())
+env.run()
+print(what, n, k, f"{time.time()-t:.2f}s {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1048576:.1f} MB (SimPy)")
