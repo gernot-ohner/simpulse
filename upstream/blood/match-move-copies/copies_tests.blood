@@ -1,0 +1,56 @@
+namespace match_move_copies
+
+priv fn copies_plain_first(n: u64) -> u64 {
+    let s = Plain.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    let before = std.perf.buffer_copies()
+    for i in 0..n { s = plain_list_first(move s) }
+    std.perf.buffer_copies() - before
+}
+
+priv fn copies_plain_last(n: u64) -> u64 {
+    let s = Plain.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    let before = std.perf.buffer_copies()
+    for i in 0..n { s = plain_list_last(move s) }
+    std.perf.buffer_copies() - before
+}
+
+priv fn copies_two(n: u64) -> u64 {
+    let s = Two.Waiting { a: Vec.filled(1000, 1.0), b: Vec.filled(1000, 2.0) }
+    let before = std.perf.buffer_copies()
+    for i in 0..n { s = two_lists(move s) }
+    std.perf.buffer_copies() - before
+}
+
+priv fn copies_rec(n: u64) -> u64 {
+    let r = Rec { list: Vec.filled(1000, 1.0), count: 0 }
+    let before = std.perf.buffer_copies()
+    for i in 0..n { r = rec_step(move r) }
+    std.perf.buffer_copies() - before
+}
+
+test "an ordinary enum, two lists, and a struct are moved without a copy" {
+    assert copies_plain_first(100) == 0
+    assert copies_plain_last(100) == 0
+    assert copies_two(100) == 0
+    assert copies_rec(100) == 0
+}
+
+priv fn copies_lin(n: u64, first: bool) -> u64 {
+    let s = Lin.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    let before = std.perf.buffer_copies()
+    for i in 0..n { s = if first { lin_list_first(move s) } else { lin_list_last(move s) } }
+    let made = std.perf.buffer_copies() - before
+    lin_done(move s)
+    made
+}
+
+test "a linear enum: the list is moved when it is bound last" {
+    assert copies_lin(100, false) == 0
+}
+
+// The finding. With Blood 0.0.28 this test passes: one copy of the 1,000-element list for
+// every step. If the compiler moves the list, the count is 0 and this test fails, which is
+// the signal to delete it.
+test "a linear enum: the list is copied on every step when it is not bound last" {
+    assert copies_lin(100, true) == 100
+}

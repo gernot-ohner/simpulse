@@ -1,0 +1,70 @@
+namespace match_move_copies
+
+pub enum Plain {
+    Waiting { list: Vec<f64>, count: u64 },
+    Idle,
+}
+
+pub fn plain_list_first(move s: Plain) -> Plain {
+    match move s {
+        .Waiting { list, count } => Plain.Waiting { list, count: count + 1 },
+        .Idle => Plain.Idle
+    }
+}
+
+pub fn plain_list_last(move s: Plain) -> Plain {
+    match move s {
+        .Waiting { count, list } => Plain.Waiting { list, count: count + 1 },
+        .Idle => Plain.Idle
+    }
+}
+
+pub enum Two {
+    Waiting { a: Vec<f64>, b: Vec<f64> },
+    Idle,
+}
+
+pub fn two_lists(move s: Two) -> Two {
+    match move s {
+        .Waiting { a, b } => Two.Waiting { a, b },
+        .Idle => Two.Idle
+    }
+}
+
+pub struct Rec { list: Vec<f64>, count: u64 }
+
+pub fn rec_step(move r: Rec) -> Rec {
+    let Rec { list, count } = move r
+    Rec { list, count: count + 1 }
+}
+
+pub linear struct Token {}
+
+pub fn spend(move t: Token) { let Token {} = move t }
+
+pub linear enum Lin {
+    Waiting { list: Vec<f64>, count: u64 },
+    Holding { token: Token },
+}
+
+pub fn lin_list_first(move s: Lin) -> Lin {
+    match move s {
+        .Waiting { list, count } => Lin.Waiting { list, count: count + 1 },
+        .Holding { token } => Lin.Holding { token }
+    }
+}
+
+pub fn lin_list_last(move s: Lin) -> Lin {
+    match move s {
+        .Waiting { count, list } => Lin.Waiting { list, count: count + 1 },
+        .Holding { token } => Lin.Holding { token }
+    }
+}
+
+pub fn lin_done(move s: Lin) {
+    match move s {
+        .Waiting { .. } => {}
+        .Holding { token } => spend(move token)
+    }
+}
+
