@@ -201,4 +201,5 @@ if (opensAtLab(location.search) || LAB_HASHES.has(location.hash)) {
   document.documentElement.classList.remove('opening');
   connectReplay();
   connectCommand();
+  document.documentElement.dataset.ready = 'true';
 }

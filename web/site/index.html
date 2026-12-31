@@ -81,7 +81,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     <section class="evidence" aria-labelledby="fast-heading">
       <div>
         <h2 id="fast-heading">A million customers in 0.13&nbsp;s.</h2>
-        <p>Both libraries ran the same single-server queue and gave identical results. The simpulse event loop was over 40×&nbsp;faster.</p>
+        <p>Same single-server queue, identical results, over 40×&nbsp;faster than SimPy.</p>
         <dl class="race">
           <div><dt>simpulse</dt><dd>0.13&nbsp;s</dd></div>
           <div><dt>SimPy</dt><dd>5.5&nbsp;s</dd></div>
@@ -89,17 +89,15 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
       </div>
       <div>
         <h2>Same events, same order.</h2>
-        <p>We ran 5,000 random models in simpulse and SimPy 4.1.2 and compared the logs event by event. The logs showed <strong>0 differences</strong>.</p>
-        <p>124 recorded SimPy programs pin down edge cases like tie-breaking at equal timestamps. All seven SimPy tutorial ports print the exact same output as their Python originals.</p>
+        <p>Tested event by event against SimPy across 5,000 random models with <strong>0 differences</strong>. All seven SimPy tutorial ports print the exact same output as their Python originals.</p>
       </div>
     </section>
 
     <section id="port" tabindex="-1" aria-labelledby="port-heading">
       <div>
         <h2 id="port-heading">From SimPy to simpulse</h2>
-        <p>Turn each <code>yield</code> in your Python generator into a state in a Blood enum, carrying the local variables needed after that wait.</p>
-        <p>When an event fires, <code>step</code> receives the state and a <code>Wake</code>, schedules the next wait, and returns the next state. For a resource request, collect the granted <code>Unit</code> in that step.</p>
-        <p><strong>Compile-time resource safety comes built in.</strong> A granted <code>Unit</code> is a linear value, so Blood checks that every resource is released. Run models to completion or to a chosen time, and inspect model errors cleanly through <code>Model.finish</code>.</p>
+        <p>Each <code>yield</code> in a SimPy generator becomes a variant of a Blood enum, and <code>step</code> advances it when the wait finishes.</p>
+        <p><strong>Compile-time resource safety comes built in.</strong> Every granted <code>Unit</code> is a linear value, so Blood catches forgotten releases before your simulation runs.</p>
       </div>
       <table class="mapping">
         <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
@@ -124,23 +122,20 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
         <!-- part: guides -->
         <p>The full SimPy-to-simpulse table, porting guide and examples will be available with the first release.</p>
         <!-- end of part -->
-        <p>Once you’ve added simpulse, list every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
-        <p><a href="lab.html">Open the live queue lab</a></p>
+        <p>List every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
       </div>
       <div class="notes">
         <details>
           <summary>Resources, interrupts and conditions</summary>
-          <p>Use <code>Resource</code>, <code>PriorityResource</code> or <code>PreemptiveResource</code> for limited capacity, <code>Container</code> for quantities, and <code>Store</code>, <code>FilterStore</code> or <code>PriorityStore</code> for individual items.</p>
-          <p>Processes can interrupt each other, combine waits with <code>any_of</code> or <code>all_of</code>, and end waits early with <code>sim.cancel</code> or <code>sim.leave</code>.</p>
+          <p>All seven SimPy resource types (<code>Resource</code>, <code>PriorityResource</code>, <code>PreemptiveResource</code>, <code>Container</code>, <code>Store</code>, <code>FilterStore</code>, <code>PriorityStore</code>), process interrupts, and <code>any_of</code> / <code>all_of</code> conditions.</p>
         </details>
         <details>
           <summary>Random streams and statistics</summary>
-          <p>Give arrivals and service times separate random-number streams, with a dedicated substream per replication. Choose from eleven distributions and record observations for counts, sample means or time-weighted means.</p>
+          <p>Independent random-number streams per replication, eleven distributions, and collectors for counts, sample means and time-weighted means.</p>
         </details>
         <details>
           <summary>Experiments and confidence intervals</summary>
-          <p>The experiment runner repeats your model across worker tasks and computes a confidence interval for each measure. Results are identical bit for bit across worker counts.</p>
-          <p>To cross-check a ported model against SimPy event for event, feed both runs the same recorded random draws and compare their traces.</p>
+          <p>Run replications in parallel across worker tasks with confidence intervals for each measure, identical bit for bit across worker counts.</p>
         </details>
       </div>
     </section>

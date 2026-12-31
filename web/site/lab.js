@@ -294,11 +294,7 @@ function showLoad() {
   setText('load', load < 10 ? `${Math.round(load * 100)}%` : 'over 1,000%');
   byId('load-bar').style.width = `${Math.min(100, load * 100)}%`;
   byId('load-bar').classList.toggle('over', !steady);
-  setText(
-    'load-about',
-    `The work that arrives, as a share of what ${serverCount(settings.servers)} can handle. ` +
-      `Queueing theory calls the load traffic intensity, ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}.`,
-  );
+  setText('load-about', `ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}`);
 
   byId('overload').hidden = steady;
   if (steady) return;
@@ -552,7 +548,7 @@ const earlierHeading = () => (pinned ? 'Pinned run' : 'Run before');
 const inBrackets = (difference) => (difference === OTHER_SETTINGS ? '' : ` (${difference})`);
 
 function showComparison(before, difference) {
-  let text = 'Change a setting to compare with this run, or pin it to keep comparing with it.';
+  let text = '';
   if (pinned && !before) {
     text = 'This run is pinned. Every change is now compared with it.';
   } else if (before) {
@@ -562,6 +558,7 @@ function showComparison(before, difference) {
       ? `The average wait is ${size} ${word === 'less' ? 'shorter' : 'longer'} than ${source}.`
       : `The average wait is the same as ${source}.`;
   }
+  byId('difference').hidden = !text;
   setText('difference', text);
   byId('pin').disabled = pinned && !before;
   byId('clear-baseline').hidden = !pinned && !before;
@@ -640,9 +637,8 @@ function showStaffing() {
   setSentence(
     'staffing-about',
     rows.length
-      ? `For a customer every ${everyText(settings.arrivalRate)}, with a mean service time of ${everyText(settings.serviceRate)}` +
-          `${keepsUp ? '' : `, ${serverCount(settings.servers)} cannot keep up`}. Choose a row to simulate it.`
-      : `More than ${LIMITS.servers.max}. The note under “Load” says why.`,
+      ? `${keepsUp ? '' : `${serverCount(settings.servers)} cannot keep up. `}Choose a row to simulate it.`
+      : `More than ${LIMITS.servers.max} servers required.`,
   );
   byId('staffing').classList.toggle('not-run', !keepsUp);
   byId('staffing').hidden = rows.length === 0;
@@ -671,11 +667,9 @@ function showNumbers(result, theory, before) {
     ['Server utilisation', 'utilisation', formatPercent, theory.utilisation],
     ['Longest wait for a server', 'maxWait', duration],
   ];
-  setText(
-    'numbers-about',
-    'Both averages include the customers who did not have to wait. ' +
-      (theory.steady ? 'Theory sets no limit to the longest wait.' : 'An overloaded queue never settles, so theory has no values for it.'),
-  );
+  const about = byId('numbers-about');
+  about.hidden = theory.steady;
+  setText('numbers-about', theory.steady ? '' : 'An overloaded queue never settles, so theory has no values for it.');
   setText('numbers-earlier', earlierHeading());
   byId('numbers-table').classList.toggle('alone', !before);
   byId('numbers').replaceChildren(...rows.map(([name, field, format, expected]) =>

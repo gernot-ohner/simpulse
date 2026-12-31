@@ -377,8 +377,8 @@ test('every number in the introduction is checked against the example, the bench
   const story = textOf('<div class="wrap story"', '</div>\n</main>');
   const hero = textOf('<section class="first wrap"', '</section>');
   const combined = hero + ' ' + story;
-  const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /40× faster/, /SimPy 4\.1\.2/,
-    /0 differences/, /124 recorded SimPy programs/, /[2345] servers/, /3\.34 h/, /31\.0 min/, /376 h/];
+  const facts = [/5,000 random models/, /a million customers/i, /0\.13 s/, /5\.5 s/, /40× faster/,
+    /0 differences/, /[2345] servers/, /3\.34 h/, /31\.0 min/, /376 h/];
   for (const fact of facts) assert.match(combined, fact);
   // Every row of the migration table is independently checked against compiled code below.
   const prose = story.replace(textOf('<table class="mapping"', '</table>'), '');
@@ -387,18 +387,15 @@ test('every number in the introduction is checked against the example, the bench
   assert.match(textOf('<p class="what">', '</p>'), /simpulse is written in Blood\. It keeps SimPy’s event order/);
   assert.match(hero, /40× faster than SimPy/);
   const status = await readFile(join(SITE, '../../docs/status.md'), 'utf8');
-  assert.match(status, /SimPy 4\.1\.2/);
   assert.match(status, /5,000 random models on both sides, and none differs/);
-  assert.match(status, /124 small SimPy programs/);
   assert.match(status, /eleven distributions/);
   for (const name of ['Resource', 'PriorityResource', 'PreemptiveResource', 'Container', 'Store', 'FilterStore', 'PriorityStore', 'any_of', 'all_of']) {
     assert.ok(status.includes('`' + name + '`') && html.includes('<code>' + name + '</code>'), name);
   }
   assert.match(story, /Compile-time resource safety comes built in/);
-  assert.match(story, /Model\.finish/);
   assert.match(story, /seven SimPy tutorial ports/);
   assert.match(story, /eleven distributions/);
-  assert.match(story, /confidence interval for each measure/);
+  assert.match(story, /confidence intervals for each measure/);
   assert.match(status, /an interval for each measure/);
   assert.match(story, /blood map --sig 'simpulse\.\*'/);
   const guide = await readFile(join(SITE, '../../docs/porting-from-simpy.md'), 'utf8');
@@ -425,7 +422,6 @@ test('the speed, the comparison and the experiments are as the README has them',
   assert.ok(css.includes(`calc(100% * ${own} / ${other})`), 'the bars are not to scale');
 
   assert.match(readme, new RegExp(`runs ${/([\d,]+) random models/.exec(story)[1]} random models on both sides[^.]*none differs`));
-  assert.ok(readme.includes(`has ${/(\d+) recorded SimPy programs/.exec(story)[1]} small SimPy programs with their recorded logs, which the design follows`));
   assert.match(story, /all seven of SimPy’s resource types/);
   assert.match(readme, /SimPy's seven resource types/);
   assert.match(story, /identical bit for bit across worker counts/);
@@ -500,7 +496,7 @@ test('the version to install is the same on the page, in the README and in the p
   assert.ok(shown.endsWith(`@v${version}`), shown);
   assert.deepEqual([...new Set(readme.match(command))], [shown]);
   assert.match(await read('web/when-public/status.html'), new RegExp(`Version ${version.replaceAll('.', '\\.')} `));
-  assert.ok(install.includes(`needs Blood ${toolchain}.`));
+  assert.ok(install.includes(`Needs Blood ${toolchain}.`));
   // How to release moved from the README to docs/maintaining.md. It has the install command for a commit only.
   const maintaining = await read('docs/maintaining.md');
   assert.ok(maintaining.includes(`git tag v${version} && git push origin v${version}`));
@@ -979,7 +975,7 @@ async function withPage(path, options, run) {
   }
 }
 
-const HOME_READY = `document.querySelector('.first h1')?.offsetHeight > 0 && !document.documentElement.classList.contains('opening')`;
+const HOME_READY = `document.documentElement.dataset.ready === 'true'`;
 /** Opens the lab page and waits for the first simulation to settle. */
 const withLab = (path, options, run) =>
   withPage(path, options, async (page) => {
@@ -1015,7 +1011,7 @@ browserTest('the page loads, runs and shows every result without errors or outsi
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .line').length`), 1);
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .reference').length`), 1);
     assert.equal(await page.evaluate(`document.getElementById('running-mean-summary').previousElementSibling.textContent`), 'Cumulative average wait');
-    for (const id of ['waits-summary', 'in-system-summary', 'running-mean-summary', 'staffing-about']) {
+    for (const id of ['waits-summary', 'in-system-summary', 'running-mean-summary']) {
       const text = await page.text(id);
       assert.match(text, /\d\u00a0(s|min|h)\b/, id);
       assert.doesNotMatch(text, /\d (s|min|h)\b/, `${id}: a number can lose its unit at the end of a line`);
@@ -1060,7 +1056,7 @@ browserTest('an overloaded queue: how fast the line grows, a way out, no theory'
     assert.equal(await page.evaluate(`document.querySelector('#numbers tr td:nth-of-type(2)').textContent`), '–');
     assert.equal(await page.evaluate(`document.querySelectorAll('.reference').length`), 0);
     assert.match(await page.text('numbers-about'), /An overloaded queue never settles, so theory has no values for it\.$/);
-    assert.match(await page.text('staffing-about'), /, 1 server cannot keep up\. /);
+    assert.match(await page.text('staffing-about'), /^1 server cannot keep up\. /);
     assert.equal(await page.evaluate(`document.querySelector('#staffing thead th:nth-child(4)').offsetParent`), null, 'no empty column for a run that no row has');
     assert.match(await page.text('moment-caption'), /more than fit in the picture/);
     assert.equal(await page.text('overload-fix'), 'Use 2 servers');
@@ -2044,7 +2040,7 @@ browserTest('there is one h1 and no heading level is skipped on both pages', asy
       const install = state === 'public' ? ['copy-command'] : [];
       const guides = state === 'public' ? ['SimPy-to-simpulse table', 'Porting guide', 'Concepts', 'Experiments', 'Examples', 'Differential tests'] : [];
       const expected = ['brand', 'Overview', 'Queue lab', ...links, 'try', '#port', '2', '4', '5', 'rerun-replay', 'play-replay', ...install,
-        ...guides, 'Open the live queue lab', 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
+        ...guides, 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
         'Queue lab'];
       await page.evaluate('scrollTo(0,0)');
       const stops = [];
@@ -2104,7 +2100,6 @@ browserTest('without JavaScript the home page reads as it should, with no contro
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.site-header a, .first a, .first button, .story a, .story button')].filter((e) => e.getClientRects().length).map((e) => e.textContent)`), [
       'simpulse', 'Overview', 'Queue lab', ...(isPublic ? ['GitHub'] : []), 'Run the queue lab', 'Port a model',
       ...(isPublic ? ['SimPy-to-simpulse table', 'Porting guide', 'Concepts', 'Experiments', 'Examples', 'Differential tests'] : []),
-      'Open the live queue lab',
     ]);
     const text = await page.evaluate(`document.querySelector('.first').innerText + document.querySelector('.story').innerText`);
     for (const part of [/simpulse/, /5,000 random models/, /3 servers/, /3\.34\sh/]) assert.match(text, part);

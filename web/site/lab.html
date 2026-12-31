@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Queue lab | simpulse</title>
-<meta name="description" content="Run simpulse in your browser with 97 KB of WebAssembly. Vary servers, arrival rates and service times and compare every wait with queueing theory.">
+<meta name="description" content="Simulate a multi-server queue with simpulse live in your browser. Vary servers, arrival rates and service times and compare every wait with queueing theory.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c0c14" media="(prefers-color-scheme: dark)">
@@ -32,7 +32,7 @@
   <div class="wrap">
     <div class="intro">
       <h1 id="lab-heading">Live queue lab</h1>
-      <p>Run simpulse in your browser with 97&nbsp;KB of WebAssembly. Adjust the arrival rate or add a server. The lab checks every wait against an independent calculation.</p>
+      <p>Adjust servers, arrivals, or service times and compare runs live.</p>
       <button type="button" class="copy needs-script" id="copy-link">Copy link</button>
     </div>
     <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
@@ -126,10 +126,9 @@
     <div class="field inline">
       <label for="seed">Random seed</label>
       <div class="seed">
-        <input type="number" id="seed" step="1" inputmode="numeric" aria-describedby="seed-hint seed-error">
+        <input type="number" id="seed" step="1" inputmode="numeric" aria-describedby="seed-error">
         <button type="button" id="new-seed">New seed</button>
       </div>
-      <p class="hint" id="seed-hint">Use the same seed to repeat arrivals and service times.</p>
       <p class="field-error" id="seed-error" hidden></p>
     </div>
   </form>
@@ -153,11 +152,6 @@
       <section class="proof" aria-labelledby="verdict">
         <h2 class="verdict" id="verdict"></h2>
         <p class="speed" id="speed"></p>
-        <details>
-          <summary>How are the waiting times checked?</summary>
-          <p>Each customer arrives, joins the queue, gets service and leaves. The Kiefer-Wolfowitz recursion uses the same arrival gaps and service times to calculate each wait independently. The lab compares the waits one by one and reports any difference.</p>
-          <p>A step is a process activation, for example on arrival or departure. simpulse calls it a wake.</p>
-        </details>
       </section>
 
       <section class="staffing" aria-labelledby="staffing-heading">
@@ -169,14 +163,10 @@
           </thead>
           <tbody></tbody>
         </table>
-        <details>
-          <summary>What does “in theory” mean?</summary>
-          <p>Erlang C gives the values a stable queue approaches over time. Each run here starts empty and ends after the last customer leaves. Try a longer run to see how close it gets.</p>
-        </details>
       </section>
 
       <figure class="chart" id="in-system-figure">
-        <figcaption><h2>The queue during the run</h2><p class="about-figure">A small square is a customer waiting, a large one a server. A filled square marks a busy server.</p></figcaption>
+        <figcaption><h2>The queue during the run</h2></figcaption>
         <div id="lane" class="lane"></div>
         <p class="moment-caption" id="moment-caption">Running the first simulation…</p>
         <div class="scrub">
