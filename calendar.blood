@@ -75,6 +75,9 @@ priv struct Packed<T: Time + std.Copy + std.Storable> {
     slot: u64,
 }
 
+// Below this many records that are of no use any more, nobody looks for them.
+priv const FEW: u64 = 4
+
 priv fn order_of(priority: Priority, seq: u64, stop: bool) -> u64 {
     let last: u64 = if stop { 1 } else { 0 }
     (priority.rank().to_u64() << 63) | (seq << 1) | last
@@ -106,8 +109,9 @@ priv struct Post { seq: u64, target: u64, tag: u64 }
 
 /// The future event list and the clock.
 ///
-/// Cancelling is lazy: a cancelled event stays in the heap and is dropped when it reaches
-/// the top. Whether an entry is still pending is recorded outside the heap, in `slots`.
+/// Cancelling is lazy: a cancelled event stays in the heap until it reaches the top, or until
+/// more of the heap is cancelled than not. Whether an entry is still pending is recorded outside
+/// the heap, in `slots`.
 pub struct Calendar<T: Time + std.Copy + std.Storable> {
     /// The current simulated time.
     pub now: T,
@@ -187,7 +191,26 @@ priv fn Calendar.insert<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, t
 pub fn Calendar.cancel<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>, id: EventId) -> bool {
     if id.slot >= c.slots.len() || c.slots[id.slot] != id.seq + 1 { return false }
     c.release(id.slot, id.stop)
+    if c.heap.len() > 2 * c.pending + FEW { drop_stale(mut c) }
     true
+}
+
+// Takes the cancelled entries out of the heap. The work is a small multiple of the number of events
+// that were cancelled since the last time. The order of the others cannot change: no two entries
+// compare as equal, so the top of the heap depends only on which entries are in it.
+@inline(never)
+priv fn drop_stale<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) {
+    let all = std.BinaryHeap.into_vec(std.mem.replace(mut c.heap, std.BinaryHeap.new()))
+    let kept: u64 = 0
+    for i in 0..all.len() {
+        let entry = all[i].clone()
+        if c.is_pending(entry) {
+            all[kept] = entry
+            kept += 1
+        }
+    }
+    all.truncate(kept)
+    c.heap = std.BinaryHeap.from_vec(move all)
 }
 
 // Inline, because every event that comes out of the heap is released.

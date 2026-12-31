@@ -206,3 +206,27 @@ test "a list of posts that is never empty stays short and in order" {
         assert c.normal.list.len() < 100
     }
 }
+
+// The reference kernel removes a cancelled event at once, the calendar when there are many.
+test "cancelling most of many events changes the place of no other" {
+    verify.property(seed: 4110, trials: 100) { mut t =>
+        let c = Calendar.new<f64>()
+        let r = Reference.new<f64>()
+        let ids: Vec<EventId> = []
+        let same = true
+        for i in 0..300 {
+            let delay = t.pick(30)
+            ids.push(c.schedule(delay.to_f64(), .Normal, i, 0) catch { BadDelay { .. } => { return false } })
+            r.schedule(delay.to_f64(), .Normal, i, 0) catch { BadDelay { .. } => { return false } }
+            if t.pick(10) < 8 {
+                let id = ids[t.pick(ids.len())]
+                same = same && c.cancel(id) == r.cancel(id)
+            }
+            if t.pick(20) == 0 { same = same && c.step() == r.step() }
+            // A few besides those that are pending.
+            same = same && c.heap.len() <= 2 * c.pending + FEW + 1
+        }
+        while c.len() > 0 { same = same && c.step() == r.step() }
+        same && r.len() == 0
+    }
+}

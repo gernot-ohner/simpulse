@@ -1,0 +1,101 @@
+namespace differential
+
+// The memory of long runs. Each model does the same thing in every time unit with only a few
+// things alive at once, and the test counts the bytes that the kernel asks for in 20,000 rounds
+// after a warm-up. OPEN-18 of docs/spec.md lists what these loops cost before records were used
+// again.
+
+@derive(Copy)
+priv enum Loop {
+    // `wait(s) | timeout`, where nobody fires the signal.
+    LostWait,
+    // Waits for a signal that nobody fires, and is interrupted.
+    BrokenWait,
+    // The same with the end of a process.
+    BrokenAwait,
+    // A long hold that is cancelled at once.
+    CancelledHold,
+    // A condition whose member is cancelled, and not the condition.
+    Hollow,
+    // A signal for each round, with the same value or with a value of its own.
+    Signals { distinct: bool },
+    // A child for each round, which ends.
+    Children,
+}
+
+@derive(Copy)
+priv enum Member {
+    Looping { loop_of: Loop, s: simpulse.SignalId, peer: u64 },
+    // Interrupts process `victim` in every round.
+    Pest { victim: u64 },
+    Child,
+    Idle,
+}
+
+impl simpulse.Process for Member {
+    fn step(move p: Member, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Member>) -> Member {
+        match p {
+            .Looping { loop_of, s, peer } => {
+                match loop_of {
+                    .LostWait => { sim.any_of(pid, [sim.wait(s, pid), sim.hold(pid, 1.0)]) }
+                    .BrokenWait => { sim.wait(s, pid) }
+                    .BrokenAwait => { sim.await_end(peer, pid) }
+                    .CancelledHold => {
+                        sim.cancel(sim.hold(pid, 1000000000.0))
+                        sim.hold(pid, 1.0)
+                    }
+                    .Hollow => {
+                        let h = sim.hold(pid, 2.0)
+                        sim.any_of(pid, [h])
+                        sim.cancel(h)
+                        sim.hold(pid, 1.0)
+                    }
+                    .Signals { distinct } => {
+                        let next = sim.add_signal()
+                        sim.fire(next, if distinct { sim.now() } else { 1.0 })
+                        sim.hold(pid, 1.0)
+                    }
+                    .Children => {
+                        sim.spawn(mut born, Member.Child)
+                        sim.hold(pid, 1.0)
+                    }
+                }
+                p
+            }
+            .Pest { victim } => {
+                if wake is .Held { .. } { sim.interrupt(victim, 0.0) }
+                sim.hold(pid, 1.0)
+                p
+            }
+            .Child => {
+                sim.end(pid, 0.0)
+                p
+            }
+            .Idle => p
+        }
+    }
+
+    fn close(move p: Member, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+// How many bytes the heap has given out in rounds 2,001 to 22,000.
+priv fn growth(loop_of: Loop) -> u64 fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Member>()
+    let s = m.sim.add_signal()
+    let peer = m.spawn(Member.Idle)
+    let me = m.spawn(Member.Looping { loop_of, s, peer })
+    if loop_of is .BrokenWait || loop_of is .BrokenAwait { m.spawn(Member.Pest { victim: me }) }
+    m.run_until(2000.5)
+    let before = std.perf.heap_bytes()
+    let n = m.run_until(22000.5)
+    let bytes = std.perf.heap_bytes() - before
+    assert n >= 20000
+    simpulse.Model.finish(move m)?
+    bytes
+}
+
+// What a list may still take when it reaches its greatest length after the warm-up.
+priv const SLACK: u64 = 4096
+
+@tag("native-only")
+test "a long hold that is cancelled leaves nothing behind" { assert growth(.CancelledHold)? <= SLACK }
