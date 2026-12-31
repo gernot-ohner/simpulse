@@ -1,0 +1,129 @@
+"""Tests of ci/check_docs.py. Each check has to notice a planted fault. Needs no Blood."""
+import unittest
+
+import check_docs as docs
+
+CODE = 'namespace shop\n\nfn f(mut sim: simpulse.Sim, pid: u64) {\n    sim.hold(pid, d) // sim.only_in_a_comment()\n    match w { .Held { .. } => {} }\n}\n'
+
+MAP = '''sim.blood:
+  impl Eq for simpulse.Wake
+  pub enum simpulse.Wake
+  pub enum simpulse.Priority
+  pub linear struct simpulse.Sim
+  pub linear struct simpulse.Model<P>
+  pub fn simpulse.Model.new<P: ?Discard>() -> Model<P>
+  pub fn simpulse.Sim.hold(mut sim: Sim, pid: u64, delay: f64) -> Ticket
+  pub fn simpulse.replicate(count: u64, one: |u64| -> f64 fails E) -> Replications fails E
+'''
+
+SHOW = '''// simpulse.Wake  sim.blood
+1 | namespace simpulse;
+2 | /// Why.
+3 | pub enum Wake {
+4 |     /// Spawned.
+5 |     Start,
+6 |     Held { ticket: Ticket },
+7 | }
+
+// simpulse.Model  model.blood
+1 | namespace simpulse;
+2 | pub linear struct Model<P> {
+3 |     pub sim: Sim,
+4 |     priv procs: Vec<Option<P>>,
+5 | }
+
+// simpulse.Priority  calendar.blood
+1 | namespace simpulse;
+2 | pub enum Priority { Urgent, Normal }
+'''
+
+
+def page(simpulse='`sim.hold(pid, d)`', notes='Wakes with `Wake.Held`'):
+    return f'# T\n\n| SimPy | simpulse | Notes |\n| --- | --- | --- |\n| `a \\| b.nonsense()` | {simpulse} | {notes} |\n'
+
+
+class Embeds(unittest.TestCase):
+    files = {'docs/code/main.blood': CODE}
+
+    def problems(self, text, output='42\n'):
+        return docs.embed_problems('README.md', text, self.files.__getitem__, lambda entry: output)
+
+    def test_equal(self):
+        self.assertEqual(self.problems(f'x\n\n<!-- code: docs/code/main.blood -->\n```blood\n{CODE}```\n'), [])
+
+    def test_changed_block(self):
+        [problem] = self.problems(f'<!-- code: docs/code/main.blood -->\n```blood\n{CODE.replace("hold", "wait")}```\n')
+        self.assertIn('docs/code/main.blood', problem)
+        self.assertIn('sim.wait', problem)
+
+    def test_another_namespace_has_to_be_named(self):
+        block = CODE.replace('namespace shop', 'namespace app')
+        self.assertEqual(self.problems(f'<!-- code: docs/code/main.blood as app -->\n```blood\n{block}```\n'), [])
+        self.assertEqual(len(self.problems(f'<!-- code: docs/code/main.blood -->\n```blood\n{block}```\n')), 1)
+
+    def test_part_of_a_file(self):
+        self.assertEqual(self.problems('<!-- part of: docs/code/main.blood -->\n```blood\nmatch w { .Held { .. } => {} }\n```\n'), [])
+        self.assertEqual(len(self.problems('<!-- part of: docs/code/main.blood -->\n```blood\nmatch w { .Met { .. } => {} }\n```\n')), 1)
+
+    def test_output(self):
+        self.assertEqual(self.problems('<!-- output of: shop.main -->\n```\n42\n```\n'), [])
+        self.assertEqual(len(self.problems('<!-- output of: shop.main -->\n```\n43\n```\n')), 1)
+
+    def test_a_marker_without_a_block_is_a_problem(self):
+        self.assertEqual(len(self.problems('<!-- code: docs/code/main.blood -->\n\ntext\n')), 1)
+        self.assertEqual(len(self.problems('<!-- kode: docs/code/main.blood -->\n```\n```\n')), 1)
+
+    def test_the_markers_cannot_be_dropped(self):
+        self.assertEqual(docs.missing_markers('README.md', '<!-- code: a -->', ['code: a']), [])
+        self.assertEqual(len(docs.missing_markers('README.md', 'text', ['code: a'])), 1)
+
+
+class Names(unittest.TestCase):
+    library = docs.Library(MAP, SHOW)
+
+    def problems(self, text):
+        return docs.name_problems('t.md', text, self.library)
+
+    def test_right_names(self):
+        self.assertEqual(self.problems(page()), [])
+        self.assertEqual(self.problems(page('`simpulse.Model.new<Guest>()`', '`m.sim.hold`, `simpulse.replicate`, `simpulse.Wake`, `f(.Normal)`')), [])
+
+    def test_wrong_names(self):
+        for wrong in ['`sim.wait_for(pid)`', '`simpulse.Model.make<Guest>()`', '`simpulse.repeat(20)`', '`m.procs`', '`.Holding { .. }`', '`simpulse.Wake.Holding`', '`m.sim.holds`']:
+            self.assertEqual(len(self.problems(page(simpulse=wrong))), 1, wrong)
+            self.assertEqual(len(self.problems(page(notes='see ' + wrong))), 1, wrong)
+        self.assertEqual(len(self.problems(page(notes='`Wake.Holding`'))), 1)
+
+    def test_names_in_blocks_and_prose(self):
+        self.assertEqual(len(self.problems('Call `sim.nap(d)`.\n')), 1)
+        self.assertEqual(len(self.problems('```blood\nsim.nap(d)\n```\n')), 1)
+        self.assertEqual(self.problems('```python\nsim.nap(d)\n```\n'), [])
+
+    def test_the_simpy_column_is_not_looked_at(self):
+        self.assertEqual(self.problems(page().replace('a \\| b.nonsense()', 'sim.nonsense()')), [])
+
+    def test_an_empty_library_is_a_problem(self):
+        with self.assertRaises(SystemExit):
+            docs.Library('', '')
+
+
+class Compiled(unittest.TestCase):
+    def problems(self, text):
+        return docs.compiled_problems('t.md', text, [CODE])
+
+    def test_code_that_is_compiled(self):
+        self.assertEqual(self.problems(page('`sim.hold(pid, d)`, `.Held { .. }`')), [])
+
+    def test_code_that_is_not(self):
+        for wrong in ['`sim.hold(d, pid)`', '`sim.hol`', '`sim.only_in_a_comment()`']:
+            self.assertEqual(len(self.problems(page(simpulse=wrong))), 1, wrong)
+
+    def test_a_page_without_a_table_is_a_problem(self):
+        self.assertEqual(len(self.problems('no table\n')), 1)
+
+    def test_an_or_in_a_cell(self):
+        self.assertEqual(docs.cells('| `a \\| b` | c |'), ['`a | b`', 'c'])
+
+
+if __name__ == '__main__':
+    unittest.main()
