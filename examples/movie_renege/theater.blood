@@ -59,6 +59,7 @@ impl simpulse.Process for Actor {
                 let .Some(counter) = sim.collect_for(my_turn) else {
                     board.set(mut sim, RENEGERS + movie, board.get(sim, RENEGERS + movie) + 1.0)
                     sim.leave(my_turn)
+                    sim.end(pid, 0.0)
                     return Actor.Gone
                 }
                 let left = board.get(sim, AVAILABLE + movie) - tickets
@@ -77,6 +78,7 @@ impl simpulse.Process for Actor {
             }
             .AtCounter { counter } => {
                 sim.release(move counter)
+                sim.end(pid, 0.0)
                 Actor.Gone
             }
             .Gone => Actor.Gone
@@ -92,6 +94,10 @@ impl simpulse.Process for Actor {
             .Gone => {}
         }
     }
+
+    // A process ends only in the step that makes it `Gone`, and `close` does nothing with that. So the
+    // kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 /// Runs the model on the draws of a SimPy run and returns what SimPy printed. A movie that

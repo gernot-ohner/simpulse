@@ -29,7 +29,10 @@ impl simpulse.Process for Actor {
     fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
         match move a {
             .Source { bank, next } => {
-                if next == bank.customers { return Actor.Gone }
+                if next == bank.customers {
+                    sim.end(pid, 0.0)
+                    return Actor.Gone
+                }
                 sim.spawn(mut born, Actor.Arriving { bank, id: next })
                 sim.hold(pid, bank.tape.draw(mut sim))
                 Actor.Source { bank, next: next + 1 }
@@ -52,6 +55,7 @@ impl simpulse.Process for Actor {
                     .None => {
                         sim.observe(CALLS * id + RENEGED, wait)
                         sim.leave(request)
+                        sim.end(pid, 0.0)
                         Actor.Gone
                     }
                 }
@@ -59,6 +63,7 @@ impl simpulse.Process for Actor {
             .AtCounter { id, unit } => {
                 sim.observe(CALLS * id + FINISHED, 0.0)
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Actor.Gone
             }
             .Gone => Actor.Gone
@@ -74,6 +79,10 @@ impl simpulse.Process for Actor {
             .Gone => {}
         }
     }
+
+    // A process ends only in the step that makes it `Gone`, and `close` does nothing with that. So the
+    // kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 /// Runs the model on the draws of a SimPy run and returns what SimPy printed.
