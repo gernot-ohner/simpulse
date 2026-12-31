@@ -41,6 +41,29 @@ pub const EITHER: u64 = 800
 pub const BOTH: u64 = 900
 /// Request a unit of the resource and one of the next resource, and wait for both.
 pub const PAIR: u64 = 1000
+/// Put an amount into the container and wait for it. The amount stands in place of the
+/// resource, here and in the other steps for the container. An interrupt with cause 2 cancels
+/// the operation, one with cause 0 leaves it in its queue.
+pub const FILL: u64 = 2000
+/// Take an amount out of the container.
+pub const DRAW: u64 = 2100
+/// The same, and hold for the duration, both at once. A duration of 4 or more stands for one
+/// of 4 less, and the hold is made first, so that the operation can have been served when
+/// patience ends. Then it is too late to cancel, and the process waits for the operation.
+pub const FILL_RACE: u64 = 2200
+pub const DRAW_RACE: u64 = 2300
+/// As a condition: `put | timeout` and `get | timeout`. If the operation has not happened, the
+/// process cancels it, and does not wait if that is too late.
+pub const FILL_EITHER: u64 = 2400
+pub const DRAW_EITHER: u64 = 2500
+/// Put an amount in and take out the one that stands in place of the duration, and wait for
+/// both.
+pub const SWAP: u64 = 2600
+
+/// The container has room for 5 and starts with 2.
+pub const TANK_LEVEL: u64 = 2
+priv fn tank() -> simpulse.ContainerId { simpulse.ContainerId { index: 0 } }
+priv fn tank_level(sim: simpulse.Sim) -> u64 { sim.level(tank()).to_u64() }
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
@@ -71,8 +94,19 @@ priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
         let signal = g.pick(3)
         program.push(BOTH + 10 * signal + g.pick(8))
     }
+    if g.pick(4) == 0 { g.pour(mut program) }
     let d = g.pick(6)
     if d < 4 { program.push(HOLD + d) }
+}
+
+// An operation on the container, of 1 to 4: a fill or a draw, on its own, against a time limit
+// in one of the two ways, or both at once.
+priv fn Gen.pour(mut g: Gen, mut program: Vec<u64>) {
+    let way = g.pick(7)
+    let amount = 1 + g.pick(4)
+    let digit: u64 = 0
+    if way == 6 { digit = 1 + g.pick(4) } else { if way > 1 { digit = g.pick(8) } }
+    program.push(FILL + 100 * way + 10 * amount + digit)
 }
 
 // Takes a unit of `resource`: one time in two with limited patience.
@@ -119,7 +153,7 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
     program
 }
 
-/// The model of `seed`: three resources with one or two units, three signals, and two to five
+/// The model of `seed`: three resources with one or two units, three signals, a container, and two to five
 /// processes, and one that fires at time 9 what has not been fired by then.
 pub fn generate(seed: u64) -> Blueprint {
     let g = Gen { state: seed, count: 0 }
@@ -160,6 +194,12 @@ pub enum Pending {
     /// The inner condition, after the outer one was met without it.
     Inner { on: simpulse.Ticket },
     Pair { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    /// An operation on the container or the end of a time limit, whichever comes first.
+    PourRace { ask: simpulse.Ticket, limit: simpulse.Ticket },
+    /// An operation that it was too late to cancel.
+    Late { ask: simpulse.Ticket },
+    PourEither { ask: simpulse.Ticket, limit: simpulse.Ticket, on: simpulse.Ticket },
+    Swap { fill: simpulse.Ticket, draw: simpulse.Ticket, on: simpulse.Ticket },
 }
 
 // Gives up the request `ask`. Returns whether its unit is still going to arrive.
@@ -250,9 +290,38 @@ priv const RETURNED: u64 = 5
 priv const SIGNALLED: u64 = 6
 priv const ENDED: u64 = 7
 priv const MET: u64 = 8
-priv const MARKS: [str; 9] = ["=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?"]
+// Operations on the container. Here the second digit is the amount, or which members of the
+// condition have happened, and the last one is the level.
+priv const FILLED: u64 = 9
+priv const DRAWN: u64 = 10
+priv const POUR_GAVE_UP: u64 = 11
+// An operation that was served too late to be cancelled.
+priv const POUR_LATE: u64 = 12
+priv const POUR_MET: u64 = 13
+priv const MARKS: [str; 14] = ["=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "+c", "-c", "~c", "^c", "?c"]
 
 priv fn entry(mark: u64, which: u64, digit: u64) -> f64 { (mark * 100 + which * 10 + digit).to_f64() }
+
+// Asks the container for what a step of kind `kind` wants.
+priv fn pour(kind: u64, amount: u64, pid: u64, mut sim: simpulse.Sim) -> simpulse.Ticket {
+    if kind / 100 % 2 == 0 { sim.fill(tank(), amount.to_f64(), pid) } else { sim.draw(tank(), amount.to_f64(), pid) }
+}
+
+// The same, and the hold that limits it.
+priv fn pour_within(kind: u64, amount: u64, digit: u64, pid: u64, mut sim: simpulse.Sim) -> (simpulse.Ticket, simpulse.Ticket) {
+    let patience = (digit % 4).to_f64()
+    if digit < 4 {
+        let ask = pour(kind, amount, pid, mut sim)
+        return (ask, sim.hold(pid, patience))
+    }
+    let limit = sim.hold(pid, patience)
+    (pour(kind, amount, pid, mut sim), limit)
+}
+
+// Gives up an operation on the container, which `leave` does like `cancel`. Returns whether that was in time.
+priv fn stop_pouring(ask: simpulse.Ticket, by_leave: bool, mut sim: simpulse.Sim) -> bool {
+    if by_leave { sim.leave(ask) } else { sim.cancel(ask) }
+}
 
 priv fn flag(t: simpulse.Ticket, weight: u64, sim: simpulse.Sim) -> u64 { if sim.happened(t) { weight } else { 0 } }
 
@@ -272,9 +341,20 @@ impl simpulse.Process for Runner {
                     unwanted = give_up(ask, code % 10 >= 4, mut sim)
                     sim.observe(last, entry(GAVE_UP, code / 10 % 10, 0))
                 } else {
-                    sim.observe(last, entry(HELD, 0, 0))
+                    if pending is .PourRace { ask, limit } {
+                        assert ticket == limit
+                        let code = sim.series_value(program, next - 1).to_u64()
+                        sim.observe(last, entry(POUR_GAVE_UP, code / 10 % 10, tank_level(sim)))
+                        if !stop_pouring(ask, code % 10 >= 4, mut sim) {
+                            return Runner { program, next, pending: .Late { ask }, hands }
+                        }
+                    } else {
+                        sim.observe(last, entry(HELD, 0, 0))
+                    }
                 }
             }
+            .Filled { ticket, .. } => { note_poured(last, FILLED, pending, ticket, program, next, mut sim) }
+            .Drawn { ticket, .. } => { note_poured(last, DRAWN, pending, ticket, program, next, mut sim) }
             .Granted { resource, ticket } => {
                 let mark = GRANTED
                 match pending {
@@ -298,6 +378,10 @@ impl simpulse.Process for Runner {
             .Interrupted { cause, .. } => {
                 sim.observe(last, entry(STRUCK, 0, cause.to_u64()))
                 if pending is .Unwanted { return Runner { program, next, pending, hands } }
+                if pending is .Late { ask } {
+                    assert sim.rejoin(ask)
+                    return Runner { program, next, pending, hands }
+                }
                 if cause == 1.0 || cause == 3.0 {
                     match pending {
                         .One { wait } => { assert sim.rejoin(wait) }
@@ -309,6 +393,12 @@ impl simpulse.Process for Runner {
                         .Both { on, .. } => { assert sim.rejoin(on) }
                         .Inner { on } => { assert sim.rejoin(on) }
                         .Pair { on, .. } => { assert sim.rejoin(on) }
+                        .PourRace { ask, limit } => {
+                            assert sim.rejoin(ask)
+                            assert sim.rejoin(limit)
+                        }
+                        .PourEither { on, .. } => { assert sim.rejoin(on) }
+                        .Swap { on, .. } => { assert sim.rejoin(on) }
                         _ => { assert false }
                     }
                     return Runner { program, next, pending, hands }
@@ -317,9 +407,10 @@ impl simpulse.Process for Runner {
                     .One { wait } => {
                         let code = sim.series_value(program, next - 1).to_u64()
                         let on_ask = code / 100 * 100 == REQUEST
+                        let on_tank = code >= FILL
                         // Anything else is left to happen unheard if the cause is 0.
                         if on_ask { unwanted = give_up(wait, cause == 2.0, mut sim) }
-                        if !on_ask && cause == 2.0 { assert sim.cancel(wait) }
+                        if !on_ask && cause == 2.0 { assert sim.cancel(wait) || on_tank }
                     }
                     .Either { ask, .. } => { unwanted = give_up(ask, cause == 2.0, mut sim) }
                     .Both { on, .. } => { if cause == 2.0 { assert sim.cancel(on) } }
@@ -329,6 +420,14 @@ impl simpulse.Process for Runner {
                         assert sim.leave(second)
                     }
                     .Race { ask, limit } => { unwanted = give_up(ask, cause == 2.0, mut sim) }
+                    .PourRace { ask, .. } => { if cause == 2.0 { let _ = sim.cancel(ask) } }
+                    .PourEither { ask, .. } => { if cause == 2.0 { let _ = sim.cancel(ask) } }
+                    .Swap { fill, draw, .. } => {
+                        if cause == 2.0 {
+                            let _ = sim.cancel(fill)
+                            let _ = sim.cancel(draw)
+                        }
+                    }
                     _ => { assert false }
                 }
             }
@@ -376,6 +475,16 @@ impl simpulse.Process for Runner {
                         if sim.collect_for(second) is .Some(unit) {
                             hands = Hands.take_up(move hands, Held { resource: (resource + 1) % 3, unit }, mut sim)
                         }
+                    }
+                    .PourEither { ask, limit, on } => {
+                        assert ticket == on
+                        let first = sim.happened(ask)
+                        sim.observe(last, entry(POUR_MET, flag(ask, 1, sim) + flag(limit, 2, sim), tank_level(sim)))
+                        if !first { let _ = stop_pouring(ask, code % 10 >= 4, mut sim) }
+                    }
+                    .Swap { fill, draw, on } => {
+                        assert ticket == on
+                        sim.observe(last, entry(POUR_MET, flag(fill, 1, sim) + flag(draw, 2, sim), tank_level(sim)))
                     }
                     _ => { assert false }
                 }
@@ -446,6 +555,26 @@ impl simpulse.Process for Runner {
                 pending = .Race { ask, limit: sim.hold(pid, (code % 10 % 4).to_f64()) }
                 return Runner { program, next, pending, hands }
             }
+            if kind == FILL || kind == DRAW {
+                pending = .One { wait: pour(kind, resource, pid, mut sim) }
+                return Runner { program, next, pending, hands }
+            }
+            if kind == FILL_RACE || kind == DRAW_RACE {
+                let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
+                pending = .PourRace { ask, limit }
+                return Runner { program, next, pending, hands }
+            }
+            if kind == FILL_EITHER || kind == DRAW_EITHER {
+                let (ask, limit) = pour_within(kind, resource, code % 10, pid, mut sim)
+                pending = .PourEither { ask, limit, on: sim.any_of(pid, [ask, limit]) }
+                return Runner { program, next, pending, hands }
+            }
+            if kind == SWAP {
+                let fill = pour(FILL, resource, pid, mut sim)
+                let draw = pour(DRAW, code % 10, pid, mut sim)
+                pending = .Swap { fill, draw, on: sim.all_of(pid, [fill, draw]) }
+                return Runner { program, next, pending, hands }
+            }
             // A process that ran out of patience has no unit to give back.
             if hands.has(resource) {
                 sim.observe(pid * STEPS + next - 1, entry(RELEASED, resource, 0))
@@ -469,17 +598,41 @@ impl simpulse.Process for Runner {
     }
 }
 
+// Notes that an operation on the container has reached the process.
+priv fn note_poured(key: u64, mark: u64, pending: Pending, ticket: simpulse.Ticket, program: simpulse.SeriesId, next: u64, mut sim: simpulse.Sim) {
+    let kind = mark
+    match pending {
+        .One { wait } => { assert ticket == wait }
+        .PourRace { ask, limit } => {
+            assert ticket == ask
+            assert sim.cancel(limit)
+        }
+        .Late { ask } => {
+            assert ticket == ask
+            kind = POUR_LATE
+        }
+        _ => { assert false }
+    }
+    let amount = sim.series_value(program, next - 1).to_u64() / 10 % 10
+    sim.observe(key, entry(kind, amount, tank_level(sim)))
+}
+
 /// Runs a model and returns its log: every wake of a process after its start and every
 /// release, in the order they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit
 /// of resource 2 at time 7. The marks are `=` the end of a hold, `+` a grant, `-` a release,
 /// `~` patience that ran out, `^` a unit that came all the same and went back, `!` an
 /// interrupt, followed by its cause, `*s1=3` signal 1 with value 3, `%p1=3` the end of
 /// process 1 with value 3, and `?` a condition, followed by the sum of 1, 2 and 4 for its
-/// members that have happened, or by 9 for an inner condition. A model whose processes block one another ends early, and
-/// so does its log.
+/// members that have happened, or by 9 for an inner condition. `+c3=4` says that 3 have gone
+/// into the container and the level is 4 when the process hears of it, `-c` the same of a
+/// draw, `~c` that patience ran out, `^c` that the operation happened all the same, and `?c` is
+/// a condition with the container in it. If the level is not at its first value in the end,
+/// the last entry is `c=` and the level. A model whose processes block one another ends early,
+/// and so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
     for _ in 0..3 { m.sim.add_signal() }
+    let _ = m.sim.add_container(5.0, TANK_LEVEL.to_f64())
     for units in b.capacities {
         let _ = m.sim.add_resource(units)
     }
@@ -490,6 +643,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let _ = m.spawn(Runner { program, next: 0, pending: .Nothing, hands: Hands.Empty })
     }
     m.run()
+    let level = tank_level(m.sim)
     let report = simpulse.Model.finish(move m)?
     let log = ""
     for o in report.observations {
@@ -505,10 +659,12 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
             MET => "$digit",
             SIGNALLED => "$which=$digit",
             ENDED => "$which=$digit",
+            c if c >= FILLED => "$which=$digit",
             _ => "$which"
         }
         let time = o.time
         log.push(" p$pid.$at$mark$what@$time")
     }
+    if level != TANK_LEVEL { log.push(" c=$level") }
     log
 }
