@@ -223,3 +223,44 @@ test "a condition that is over brings its unit to a new one" {
     for d in [Do.Hold { d: 1.0, to: 5 }, Do.Sleep, Do.Collect { t: 1 }, Do.Release] { waits.push(d) }
     assert play_of_one(pulled_away(waits)) == "1:hit0@1.0 1:hold5@10.0 1:met7@12.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
 }
+
+// Each round process 0 is interrupted in a condition, gets the unit while it is away, and loses it
+// to process 1. The records go from the list of what is kept to that of what is lost.
+test "a unit that waits for its process can be lost to a preemption" {
+    let m = play_model([[], []])
+    let r = m.sim.add_preemptive_resource(1)
+    m.run()
+    let asks: Vec<Ticket> = []
+    let both: Vec<Ticket> = []
+    for i in 0..12 {
+        let t = m.sim.request_with(r, 0, 5, true)
+        both.push(m.sim.all_of(0, [t, m.sim.hold(0, 0.5)]))
+        asks.push(t)
+        m.sim.interrupt(0, 1.0)
+        m.run_until(i.to_f64() + 0.25)
+        assert m.sim.lives[0].kept == t.slot && m.sim.asks[t.slot].state == AskState.Parked
+        let u = m.sim.request_with(r, 1, 0, true)
+        m.sim.all_of(1, [u, m.sim.hold(1, 0.6)])
+        assert m.sim.lives[0].kept == NOTHING && m.sim.lives[0].lost == t.slot
+        m.run_until(i.to_f64() + 0.75)
+        assert m.sim.leave(u)
+        m.run_until(i.to_f64() + 1.0)
+    }
+    // As in SimPy the grant counted for the condition, and its unit is still there, though no good.
+    assert m.sim.happened(both[11]) && !m.sim.rejoin(both[11])
+    for i in 0..12 {
+        let got = match move m.sim.collect_for(asks[i]) {
+            .Some(unit) => {
+                m.sim.release(move unit)
+                true
+            }
+            .None => false
+        }
+        // The latest 8 at the last request, and the one that was lost after it.
+        assert got == (i >= 3)
+    }
+    assert m.sim.in_use(r) == 0
+    assert m.sim.lives[0].lost == NOTHING && m.sim.lives[0].parked == NOTHING
+    assert m.sim.free_asks.len() == m.sim.asks.len()
+    assert fault_of(move m) == .None
+}

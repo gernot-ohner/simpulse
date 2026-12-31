@@ -72,6 +72,12 @@ pub enum ModelError {
     FiredTwice { signal: u64 },
     /// `signal` is the index of a signal that the model does not have.
     UnknownSignal { signal: u64 },
+    /// `resource` is the index of a resource that the model does not have.
+    UnknownResource { resource: u64 },
+    /// `container` is the index of a container that the model does not have.
+    UnknownContainer { container: u64 },
+    /// `store` is the index of a store that the model does not have.
+    UnknownStore { store: u64 },
     /// `Sim.get_where` was given a filter for store `store`, which is not a filter store.
     NoFilters { store: u64 },
     /// `Sim.request_with` named a resource without priorities.
@@ -79,7 +85,7 @@ pub enum ModelError {
     /// `Sim.add_container` was given a capacity that is not positive, or a level that is
     /// negative or above the capacity.
     BadContainer,
-    /// Process `pid` wanted to put or get an amount that is not positive.
+    /// Process `pid` wanted to put or get an amount that is not positive or not finite.
     BadAmount { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
@@ -239,7 +245,7 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, kept: NOTHING })
+    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, kept: NOTHING, lost: NOTHING })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
 }

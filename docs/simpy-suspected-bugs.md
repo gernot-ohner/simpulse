@@ -2,10 +2,11 @@
 
 While recording SimPy's behaviour for the parity work ([simpy-semantics.md](simpy-semantics.md)), some of it looked accidental: a side effect of the implementation that no model author would ask for. This note lists those places and what SimPy's own tracker says about each.
 
-**Status (30 December 2026).** Every entry is reproduced: its cases in [differential/simpy_cases/](../differential/simpy_cases/) give their recorded logs on SimPy 4.1.2 with Python 3.11. Every entry was then compared with SimPy's issue tracker (all publicly listed issues and merge requests at gitlab.com/team-simpy/simpy, with comments), its 4.1.2 documentation, changelog and tests, its mailing list and Stack Overflow. Nothing has been reported upstream from here. 4.1.2 is the newest release, and the tracker's main branch has no later fix.
+**Status (30 December 2026).** Every entry is reproduced: its cases in [differential/simpy_cases/](../differential/simpy_cases/) give their recorded logs on SimPy 4.1.2 with Python 3.11. Every entry except 19, which was added later, was then compared with SimPy's issue tracker (all publicly listed issues and merge requests at gitlab.com/team-simpy/simpy, with comments), its 4.1.2 documentation, changelog and tests, its mailing list and Stack Overflow. Nothing has been reported upstream from here. 4.1.2 is the newest release, and the tracker's main branch has no later fix.
 
 | Upstream | Entries |
 | --- | --- |
+| Not searched for | 19 |
 | Not found anywhere | 3, 5, 8, 9, 10, 13, 14, 15, 18, and half of 1 and of 4 |
 | Known, still open | 2, 6, 17 |
 | Known, closed without a change | 7, 11 |
@@ -13,7 +14,7 @@ While recording SimPy's behaviour for the parity work ([simpy-semantics.md](simp
 
 The rule numbers refer to simpy-semantics.md, which gives SimPy's source lines. Not checked: commit messages (GitLab's rate limit) and the pull requests of SimPy's former Bitbucket home. Issues 154, 162 and 179 are not publicly listed. A search that finds nothing is weak evidence that nothing exists.
 
-simpulse's position (decided 30 December 2026): where simpulse has the construct, it copies SimPy's order of events exactly, so that the differential tests stay strict. Where SimPy silently loses a unit or an item, simpulse cannot do so, because a unit is a linear value: the loss is reported (`Report.units_reclaimed`, or a model error). The M3 design note records the details per construct.
+simpulse's position (decided 30 December 2026): where simpulse has the construct, it copies SimPy's order of events exactly, so that the differential tests stay strict. Where SimPy silently loses a unit of a resource, simpulse cannot do so, because a unit is a linear value: the loss is reported (`Report.units_reclaimed`, or a model error). Items of a store and amounts of a container are not linear; where SimPy loses them (entry 7), simpulse loses them too, and nothing reports it. The M3 design note records the details per construct.
 
 ## Likely bugs
 
@@ -43,6 +44,7 @@ These follow from the design, and each can be argued to be the caller's mistake.
 | 13 | 8.10 | `Container`: a put larger than the capacity is accepted and blocks the put queue for ever. | `08_container_put_larger_than_capacity` | Not found. |
 | 14 | 1.4 | A second `cancel()` of a pending request raises Python's `ValueError` from `list.remove`. | `01_leave_cancel_twice` | Not found. |
 | 15 | 9.10 | `FilterStore`: the chosen item is removed by equality, so the first item *equal* to it goes, which need not be the one the filter chose. | `09_filterstore_removes_by_equality` | Not found. |
+| 19 | 8.11 | `Container`: infinite and NaN amounts are accepted. After `put(inf)` and `get(inf)` in a container without a limit the level is NaN, and no later put or get is served. A NaN amount never is, and blocks its queue. simpulse refuses both (`BadAmount`). | `08_container_infinite_amount` | Not searched for. |
 
 ## Documentation that disagrees with the code, or with itself
 

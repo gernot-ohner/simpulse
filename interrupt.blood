@@ -14,6 +14,8 @@ priv struct Life {
     parked: u64,
     // The same for those that wait until it comes back for them; see `fate_of`.
     kept: u64,
+    // The latest of its asks that are Spent, or NOTHING; see `Ask.next`.
+    lost: u64,
 }
 
 // An interrupt or a preemption on its way. Interrupts are urgent events at the current time, so they are

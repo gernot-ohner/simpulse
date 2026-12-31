@@ -124,7 +124,8 @@ test "an operation on a container or a store wakes its process with its own wake
     let kinds: Vec<(AskKind, u64)> = [(AskKind.Fill, 9), (AskKind.Draw, 10), (AskKind.Store, 11), (AskKind.Get, 12)]
     for (kind, line) in kinds {
         let r = staged(.Served, kind)?
-        assert r.trace.lines()[1] == "0000000000000000 N 1 $line 0 0 0"
+        let detail = if kind == AskKind.Get { 7 ^ std.f64.to_bits(2.5) } else { 0 }
+        assert r.trace.lines()[1] == "0000000000000000 N 1 $line 0 0 $detail"
         assert moments(r) == if kind == AskKind.Get { "3@0.0 " } else { "2@0.0 " }
     }
 }

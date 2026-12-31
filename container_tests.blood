@@ -176,9 +176,24 @@ test "the trace names the operation and the container" {
     let r = Model.finish(move m)?
     let lines = r.trace.lines()
     assert lines.len() == 3
-    assert lines[1] == "0000000000000000 N 1 9 0 1 0"
-    assert lines[2] == "0000000000000000 N 2 10 0 1 0"
+    // The last word is the level that the process finds, as the bits of the number.
+    let two = std.f64.to_bits(2.0)
+    let one = std.f64.to_bits(1.0)
+    assert lines[1] == "0000000000000000 N 1 9 0 1 $two"
+    assert lines[2] == "0000000000000000 N 2 10 0 1 $one"
     assert r.events == 3
+}
+
+priv fn traced_tank(chores: Vec<Chore>) -> str fails { ModelError } {
+    let m = tank_model(9.0, 5.0, [chores.clone()])
+    m.sim.trace.start()
+    m.run()
+    Model.finish(move m)?.trace
+}
+
+test "runs that move different amounts have different traces" {
+    assert traced_tank([.Fill { amount: 2.0 }])? != traced_tank([.Fill { amount: 3.0 }])?
+    assert traced_tank([.Draw { amount: 2.0 }])? != traced_tank([.Draw { amount: 3.0 }])?
 }
 
 // Rule 8.4, case large_get_blocks.
@@ -523,4 +538,160 @@ priv fn bucket_chain_within_copy_budget() -> u64 {
 test "the kernel copies no buffer while processes fill and draw" {
     // 200 starts, 1,000 fills and 1,000 draws.
     assert bucket_chain_within_copy_budget() == 2200
+}
+
+// In SimPy an infinite amount can leave the level not a number, and then the container never serves
+// anybody again. Here the amount is refused before that.
+test "an infinite amount is a model error and does not change the level" {
+    let inf = std.f64.INFINITY
+    let crews: Vec<Vec<Chore>> = [[.Fill { amount: inf }], [.Draw { amount: inf }], [.Fill { amount: inf }, .Draw { amount: inf }]]
+    for chores in crews {
+        for level in [2.0f64, inf] {
+            let m = tank_model(inf, level, [chores.clone(), [.Rest { time: 1.0 }, .Look]])
+            m.run()
+            assert m.sim.level(ContainerId { index: 0 }) == level
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.BadAmount { pid: 0 })
+        }
+    }
+}
+
+// The level can be infinite from the start or by adding up, and stays so. SimPy computes the room
+// for another fill as inf - inf, which is not a number, and lets it wait; so does this.
+test "an infinite level serves every draw and no fill" {
+    let inf = std.f64.INFINITY
+    assert tank_log(inf, inf, [[.Fill { amount: 1.0 }], [.Draw { amount: 1e308 }]])? == "p1 drew inf@0.0; "
+    let most = std.f64.MAX
+    assert tank_log(inf, 0.0, [[.Fill { amount: most }, .Fill { amount: most }, .Draw { amount: most }, .Fill { amount: 1.0 }]])? == "p0 filled 1.7976931348623157e308@0.0; p0 filled inf@0.0; p0 drew inf@0.0; "
+}
+
+test "the smallest amount there is can be moved" {
+    assert tank_log(1.0, 0.0, [[.Fill { amount: 5e-324 }, .Draw { amount: 5e-324 }]])? == "p0 filled 5e-324@0.0; p0 drew 0.0@0.0; "
+}
+
+// Rules 8.2 and 8.5 for a container that is not the first.
+test "the event of an operation serves the queue of its own container" {
+    let crew: Vec<(f64, Vec<Chore>)> = [
+        (0.0, [.Draw { amount: 1.0 }]),
+        (0.0, [.Fill { amount: 1.0 }]),
+        (5.0, [.Fill { amount: 1.0 }]),
+        (5.0, [.Draw { amount: 1.0 }]),
+    ]
+    for i in [0u64, 2] {
+        let m = Model.new<Tanker>()
+        m.sim.add_container(5.0, 3.0)
+        let (level, _) = crew[i]
+        let tank = m.sim.add_container(5.0, level)
+        for j in i..i + 2 {
+            let (_, chores) = crew[j]
+            m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: chores.clone() })
+        }
+        m.run()
+        assert Model.finish(move m)?.unfinished == 0
+    }
+}
+
+// Rules 8.2 and 8.7. Process 0 makes an operation that is served and one that blocks its queue,
+// and process 2 makes it cancel the second one before the event of the first. Process 1 then is at
+// the head of the queue and would be served, but that event looks at the other queue only.
+test "the event of an operation does not serve its own queue" {
+    let calls: Vec<Vec<Chore>> = [
+        [.AskFill { amount: 1.0 }, .AskFill { amount: 9.0 }, .Await, .Cancel],
+        [.Fill { amount: 1.0 }],
+        [.AskDraw { amount: 1.0 }, .AskDraw { amount: 9.0 }, .Await, .Cancel],
+        [.Draw { amount: 1.0 }],
+    ]
+    for i in [0u64, 2] {
+        let m = tank_model(5.0, 2.5, [calls[i].clone(), calls[i + 1].clone(), [.Strike { target: 0 }]])
+        m.run()
+        let level = m.sim.level(ContainerId { index: 0 })
+        let r = Model.finish(move m)?
+        assert level == if i == 0 { 3.5 } else { 1.5 }
+        assert sights(r) == "p0 struck $level@0.0; p0 gave-up 1.0@0.0; "
+        assert r.unfinished == 1
+    }
+}
+
+test "a container that the model does not have is a model error" {
+    for index in [1u64, std.u64.MAX] {
+        for call in 0..3 {
+            let m = idlers(1)
+            m.sim.add_container(5.0, 2.0)
+            let c = ContainerId { index }
+            match call {
+                0 => { assert m.sim.happened(m.sim.fill(c, 1.0, 0)) }
+                1 => { assert m.sim.happened(m.sim.draw(c, 1.0, 0)) }
+                _ => { assert m.sim.level(c) == 0.0 }
+            }
+            m.run()
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.UnknownContainer { container: index })
+        }
+    }
+}
+
+// How much the operations of `queue` want that wait in it, and whether the first of them can be
+// served now.
+priv fn wanted(sim: Sim, filling: bool) -> (f64, bool) {
+    let c = sim.containers[0]
+    let total = 0.0
+    let ready = false
+    let n = if filling { c.fills.len() } else { c.draws.len() }
+    for i in 0..n {
+        let .Some(p) = (if filling { c.fills.get(i) } else { c.draws.get(i) }) else { continue }
+        if i == 0 { ready = if filling { c.capacity - c.level >= p.amount } else { c.level >= p.amount } }
+        total += p.amount
+    }
+    (total, ready)
+}
+
+// The container invariants of spec 4.1. Processes fill and draw at random, and the run is
+// stopped at a random time. The level is never negative, and nobody waits first in line for
+// something that is possible. With whole amounts the level is what went in less what went out
+// and never above the capacity. With tenths it can be the next number after the capacity, and
+// no more: a fill needs capacity - level >= amount, which is off by half a unit in the last
+// place at most.
+@tag("slow")
+test "a container never holds less than nothing or more than its capacity, but for rounding" {
+    verify.property(seed: 5405, trials: 2000) { mut t =>
+        let whole = t.pick(2) == 0
+        let unit = if whole { 1.0f64 } else { 0.1 }
+        let capacity = (5 + t.pick(20)).to_f64() * unit
+        let start = std.num.min((t.pick(25)).to_f64() * unit, capacity)
+        let crew: Vec<Vec<Chore>> = []
+        for _ in 0..2 + t.pick(8) {
+            let chores: Vec<Chore> = []
+            for _ in 0..1 + t.pick(10) {
+                let amount = (1 + t.pick(6)).to_f64() * unit
+                match t.pick(4) {
+                    0 => chores.push(.Rest { time: t.pick(5).to_f64() }),
+                    1 => chores.push(.Draw { amount }),
+                    _ => chores.push(.Fill { amount })
+                }
+            }
+            crew.push(chores)
+        }
+        let m = tank_model(capacity, start, crew)
+        // Between two instants, when every event of the first one is over.
+        m.run_until(t.pick(20).to_f64() + 0.5)
+        let level = m.sim.containers[0].level
+        let (fills, fill_ready) = wanted(m.sim, true)
+        let (draws, draw_ready) = wanted(m.sim, false)
+        let ok = level >= 0.0 && !fill_ready && !draw_ready
+        if whole {
+            let moved = start - fills + draws
+            for i in 0..crew.len() {
+                let .Some(p) = m.procs[i] else { continue }
+                for chore in p.chores.slice(0, p.next) {
+                    if chore is .Fill { amount } { moved += amount }
+                    if chore is .Draw { amount } { moved -= amount }
+                }
+            }
+            if level != moved || level > capacity { ok = false }
+        } else if level > std.f64.from_bits(std.f64.to_bits(capacity) + 1) {
+            ok = false
+        }
+        let done: Result<Report, ModelError> = try Model.finish(move m)
+        ok && done.is_ok()
+    }
 }

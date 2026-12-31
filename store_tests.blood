@@ -399,13 +399,28 @@ test "a process that waits for a store is unfinished" {
 test "the trace has a line for a put and for a get" {
     let m = Model.new<Trader>()
     m.sim.add_store(1)
-    let s = m.sim.add_store(1)
+    let s = m.sim.add_store(2)
     m.sim.trace.start()
-    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Take])
+    trade(mut m, s, [.Put { key: 0.0, handle: 7 }, .Put { key: 0.0, handle: 8 }, .Take])
     m.run()
     let lines = Model.finish(move m)?.trace.lines()
-    assert lines[1] == "0000000000000000 N 1 11 0 1 0"
-    assert lines[2] == "0000000000000000 N 2 12 0 1 0"
+    // The last word is the number of items after a put, and the item after a get.
+    assert lines[1] == "0000000000000000 N 1 11 0 1 1"
+    assert lines[3] == "0000000000000000 N 3 12 0 1 7"
+}
+
+test "runs that hand over different items have different traces" {
+    let traces: Vec<str> = []
+    for item in [Item { key: 1.0, handle: 1 }, Item { key: 1.0, handle: 2 }, Item { key: 2.0, handle: 1 }, Item { key: 2.0, handle: 2 }] {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(1)
+        m.sim.trace.start()
+        trade(mut m, s, [.Put { key: item.key, handle: item.handle }, .Take])
+        m.run()
+        let trace = Model.finish(move m)?.trace
+        assert !traces.contains(trace)
+        traces.push(trace)
+    }
 }
 
 // Makers put `left` items one after the other and eaters take them, with states that hold
@@ -480,5 +495,46 @@ test "a store copies no buffer while thousands of items go through it" {
         let (events, seen) = haul_within_copy_budget(which, 4000)
         assert events == 8002
         assert seen == expected
+    }
+}
+
+// Rules 9.2 and 9.3. The put of process 1 waits for room, and process 2 makes some. The event of
+// the put of process 0 comes first and lets nobody in, so the hold that process 0 begins then is
+// over before process 1 hears of its put.
+test "the event of a put does not let in another one" {
+    for kind in 0..3 {
+        let m = Model.new<Trader>()
+        let s = match kind { 0 => m.sim.add_store(1), 1 => m.sim.add_filter_store(1), _ => m.sim.add_priority_store(1) }
+        trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Pause { delay: 0.0 }])
+        trade(mut m, s, [.Put { key: 0.0, handle: 2 }])
+        trade(mut m, s, [.Take])
+        assert trades(move m)? == "0.0: p0.put p2.got1/0.0 p0.held p1.put "
+    }
+}
+
+// The slot of the put had an item in it before.
+test "a put in a condition brings no item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Put { key: 5.0, handle: 9 }, .Take, .Rest, .Rest, .Put { key: 3.0, handle: 1 }, .Pause { delay: 1.0 }, .Any { n: 2, or: 3 }, .Rest, .Collect { n: 2 }])
+    assert trades(move m)? == "0.0: p0.put p0.got9/5.0 p0.met p0.nothing "
+}
+
+test "a store that the model does not have is a model error" {
+    for index in [1u64, std.u64.MAX] {
+        for call in 0..4 {
+            let m = idlers(1)
+            m.sim.add_filter_store(5)
+            let s = StoreId { index }
+            match call {
+                0 => { assert m.sim.happened(m.sim.put(s, Item { key: 0.0, handle: 0 }, 0)) }
+                1 => { assert m.sim.happened(m.sim.get(s, 0)) }
+                2 => { assert m.sim.happened(m.sim.get_where(s, .KeyIs { key: 0.0 }, 0)) }
+                _ => { assert m.sim.stored(s) == 0 }
+            }
+            m.run()
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.UnknownStore { store: index })
+        }
     }
 }

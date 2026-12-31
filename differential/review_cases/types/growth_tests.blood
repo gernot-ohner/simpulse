@@ -1,10 +1,10 @@
 namespace differential
 
-// Findings 1 and 2 of docs/reviews/m3-resource-types.md: records that a long run never gives
+// Findings 1 and 2 of docs/reviews/m3-resource-types.md: records that a long run never gave
 // back. A test counts the heap allocations of a run of 20,000 rounds. A model in a steady state
 // needs a fixed number of them, whatever its length; a list that grows needs another one each
-// time it doubles. Each skipped test stands beside one that passes, which differs only in what
-// the process does with its request. preempted_request_growth.py and
+// time it doubles. Both findings are fixed. The test of each stands beside one that always
+// passed, which differs only in what the process does with its request. preempted_request_growth.py and
 // cancelled_request_growth.py are the same models in SimPy, which keeps nothing.
 
 @derive(Copy)
@@ -114,7 +114,6 @@ test "a victim that leaves its lost request needs no memory for it" {
     assert preempted_within_budget(true) > 20000
 }
 
-@skip("1: the request of a victim that heard of no grant is kept for ever")
 @tag("native-only")
 test "a victim that forgets its lost request needs no memory for it" {
     assert preempted_within_budget(false) > 20000
@@ -125,7 +124,6 @@ test "cancelled requests of a plain resource do not pile up" {
     assert cancelled_within_budget(false) > 20000
 }
 
-@skip("2: a cancelled request that is never the best in line is kept for ever")
 @tag("native-only")
 test "cancelled requests of a priority resource do not pile up" {
     assert cancelled_within_budget(true) > 20000

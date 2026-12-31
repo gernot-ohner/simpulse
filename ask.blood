@@ -28,7 +28,8 @@ priv enum AskState {
     Struck,
     // The event has been executed, and a preemption has taken the unit away. It stays until the
     // process gives the request up, which makes a release event, or collects a unit that
-    // is no longer good. SimPy has both.
+    // is no longer good. SimPy has both. A process that does neither has only its latest ones;
+    // see `forget_lost`.
     Spent,
     // Given up, while a queue or an event still names its slot.
     Cancelled,
@@ -50,7 +51,8 @@ priv struct Ask {
     refused: bool,
     // Who hears of it; see link.blood.
     link: u64,
-    // The neighbours in the same list of the process, `Life.parked` or `Life.kept`, or NOTHING.
+    // The neighbours in the same list of the process: `Life.parked` or `Life.kept` if it is Parked,
+    // `Life.lost` if it is Spent, which has no use for `prev`. NOTHING if there is none.
     prev: u64,
     next: u64,
 }
@@ -148,7 +150,7 @@ priv fn waits_for_return(sim: Sim, ask: Ask) -> bool { !ask.refused && leads_to(
 // The unit or the item of a parked or spent ask has gone, and with it the ask.
 priv fn unpark(mut sim: Sim, slot: u64) {
     if sim.delivered == slot { sim.delivered = NOTHING }
-    if sim.asks[slot].state != AskState.Spent { unlink_parked(mut sim, slot) }
+    if sim.asks[slot].state == AskState.Spent { unlink_lost(mut sim, slot) } else { unlink_parked(mut sim, slot) }
     free_ask(mut sim, slot)
 }
 
@@ -170,6 +172,7 @@ priv fn spend(mut sim: Sim, slot: u64) {
     let link = sim.asks[slot].link
     sim.asks[slot].state = .Spent
     sim.asks[slot].link = NO_LINK
+    link_lost(mut sim, slot)
     let _ = leave_conditions(mut sim, link)
 }
 

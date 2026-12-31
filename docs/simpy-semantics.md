@@ -360,7 +360,7 @@ Not every event has to exist in a reimplementation. One that, when it is process
 
 8.10. A put that exceeds the capacity is accepted and blocks the put queue for ever. Source: resources/container.py:30-35, 113. Case: `08_container_put_larger_than_capacity`.
 
-8.11. An amount must be greater than 0, the capacity must be greater than 0, and `0 <= init <= capacity`; otherwise the call raises and nothing is queued. The default capacity is infinite and the default `init` is 0. Source: resources/container.py:30, 47, 72-83. Cases: `08_container_invalid_arguments`, `08_container_one_put_serves_many` (defaults).
+8.11. An amount must be greater than 0, the capacity must be greater than 0, and `0 <= init <= capacity`; otherwise the call raises and nothing is queued. The default capacity is infinite and the default `init` is 0. NaN and infinity pass the check on the amount: NaN is never served, and `put(inf)` followed by `get(inf)` in a container without a limit leaves a level of NaN, with which nothing is served any more. Source: resources/container.py:30, 47, 72-83, 113, 121. Cases: `08_container_invalid_arguments`, `08_container_one_put_serves_many` (defaults), `08_container_infinite_amount`.
 
 **Traps**
 
