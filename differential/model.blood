@@ -79,7 +79,7 @@ pub const SWAP: u64 = 2600
 /// The container has room for 5 and starts with 2.
 pub const TANK_LEVEL: u64 = 2
 priv fn tank() -> simpulse.ContainerId { simpulse.ContainerId { index: 0 } }
-priv fn tank_level(sim: simpulse.Sim) -> u64 { sim.level(tank()).to_u64() }
+priv fn tank_level(mut sim: simpulse.Sim) -> u64 { sim.level(tank()).to_u64() }
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
@@ -431,7 +431,7 @@ impl simpulse.Process for Runner {
                     if pending is .PourRace { ask, limit } {
                         assert ticket == limit
                         let code = sim.series_value(program, next - 1).to_u64()
-                        sim.observe(last, entry(POUR_GAVE_UP, code / 10 % 10, tank_level(sim)))
+                        sim.observe(last, entry(POUR_GAVE_UP, code / 10 % 10, tank_level(mut sim)))
                         if !stop_pouring(ask, code % 10 >= 4, mut sim) {
                             return Runner { program, next, pending: .Late { ask }, hands }
                         }
@@ -523,12 +523,12 @@ impl simpulse.Process for Runner {
                     .PourEither { ask, limit, on } => {
                         assert ticket == on
                         let first = sim.happened(ask)
-                        sim.observe(last, entry(POUR_MET, flag(ask, 1, sim) + flag(limit, 2, sim), tank_level(sim)))
+                        sim.observe(last, entry(POUR_MET, flag(ask, 1, sim) + flag(limit, 2, sim), tank_level(mut sim)))
                         if !first { let _ = stop_pouring(ask, code % 10 >= 4, mut sim) }
                     }
                     .Swap { fill, draw, on } => {
                         assert ticket == on
-                        sim.observe(last, entry(POUR_MET, flag(fill, 1, sim) + flag(draw, 2, sim), tank_level(sim)))
+                        sim.observe(last, entry(POUR_MET, flag(fill, 1, sim) + flag(draw, 2, sim), tank_level(mut sim)))
                     }
                     _ => { assert false }
                 }
@@ -727,7 +727,7 @@ priv fn note_poured(key: u64, mark: u64, pending: Pending, ticket: simpulse.Tick
         _ => { assert false }
     }
     let amount = sim.series_value(program, next - 1).to_u64() / 10 % 10
-    sim.observe(key, entry(kind, amount, tank_level(sim)))
+    sim.observe(key, entry(kind, amount, tank_level(mut sim)))
 }
 
 /// Runs a model and returns its log: every wake of a process after its start and every
@@ -767,7 +767,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let _ = m.spawn(Runner { program, next: 0, pending: .Nothing, hands: Hands.Empty })
     }
     m.run()
-    let level = tank_level(m.sim)
+    let level = tank_level(mut m.sim)
     let report = simpulse.Model.finish(move m)?
     let log = ""
     for o in report.observations {
