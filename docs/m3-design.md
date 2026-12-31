@@ -1,8 +1,8 @@
 # M3 design: waits, interrupts, signals, conditions, and the types built on them
 
-30 December 2026. Base: M2 (`m3-parity`, d03c5b9). Compared with SimPy 4.1.2; line numbers are those of the installed source (`events.py`, `core.py`, `resources/*.py`).
+30 December 2026. Base: M2. Compared with SimPy 4.1.2.
 
-Letters in brackets, as in (f), name a check in `spike/simpy/waits.py`, which runs SimPy and asserts the behaviour. "Read" marks a rule taken from SimPy's source and not run on its own.
+Numbers in brackets, as in (1.5), are the rules of `docs/simpy-semantics.md`, each of which has source lines and a case that runs in SimPy. The policy for M3 is to match SimPy event for event, accidental behaviour included, wherever simpulse has the construct. Where it has none, section 6 says so.
 
 ## 1. The idea
 
@@ -14,7 +14,8 @@ In simpulse a process asks for things in a step and is woken for each. M3 keeps 
 pub struct Ticket { .. }                      // Copy, Eq
 pub fn Sim.hold(mut sim, pid: u64, delay: f64) -> Ticket
 pub fn Sim.request(mut sim, r: ResourceId, pid: u64) -> Ticket
-pub fn Sim.cancel(mut sim, t: Ticket) -> bool      // give the wait up; false if it was over
+pub fn Sim.cancel(mut sim, t: Ticket) -> bool      // withdraw the wait; false if it is too late
+pub fn Sim.leave(mut sim, t: Ticket) -> bool       // give a request up in any state
 pub fn Sim.rejoin(mut sim, t: Ticket) -> bool      // wait for it again; false if it is over
 pub fn Sim.happened(sim, t: Ticket) -> bool        // SimPy's `processed`
 pub fn Sim.collect_for(mut sim, t: Ticket) -> Option<Unit>
@@ -24,28 +25,37 @@ pub fn Sim.collect_for(mut sim, t: Ticket) -> Option<Unit>
 
 ## 2. Mapping
 
-| SimPy | simpulse | Wake | Checked |
-| --- | --- | --- | --- |
-| `yield env.timeout(d)` | `sim.hold(pid, d)` | `Held { ticket }` | M2 |
-| `yield res.request()` | `sim.request(r, pid)` | `Granted { resource, ticket }` | M2 |
-| leaving `with res.request()` | `sim.cancel(t)` or `sim.release(move unit)` | | (a), (b) |
-| `p.interrupt(cause)` | `sim.interrupt(p, cause)` | `Interrupted { cause, by }` | (d), (e) |
-| `yield` the same event again | `sim.rejoin(t)` | as before | (c), (d) |
-| `env.event()`, `e.succeed(v)`, `yield e` | `sim.add_signal()`, `sim.fire(s, v)`, `sim.wait(s, pid)` | `Signalled { signal, value, ticket }` | (f), (g) |
-| `return v`, `yield p` | `sim.end(pid, v)`, `sim.await_end(p, pid)` | `Ended { process, value, ticket }` | (i) |
-| `a \| b`, `a & b` | `sim.any_of(pid, [a, b])`, `sim.all_of(pid, [a, b])` | `Met { ticket }` | (h) |
+| SimPy | simpulse | Wake |
+| --- | --- | --- |
+| `yield env.timeout(d)` | `sim.hold(pid, d)` | `Held { ticket }` |
+| `yield res.request()` | `sim.request(r, pid)` | `Granted { resource, ticket }` |
+| `req.cancel()` | `sim.cancel(t)` | |
+| leaving `with res.request()` | `sim.leave(t)`, or `sim.release(move unit)` once collected | |
+| `p.interrupt(cause)` | `sim.interrupt(p, cause)` | `Interrupted { cause, by }` |
+| `yield` the same event again | `sim.rejoin(t)` | as before |
+| `env.event()`, `e.succeed(v)`, `yield e` | `sim.add_signal()`, `sim.fire(s, v)`, `sim.wait(s, pid)` | `Signalled { signal, value, ticket }` |
+| `return v`, `yield p` | `sim.end(pid, v)`, `sim.await_end(p, pid)` | `Ended { process, value, ticket }` |
+| `a \| b`, `a & b` | `sim.any_of(pid, [a, b])`, `sim.all_of(pid, [a, b])` | `Met { ticket }` |
+| `e.processed`, `e in result` | `sim.happened(t)` | |
 
-### Cancelling
+### Giving a wait up
 
-`sim.cancel(hold)` removes the event. It keeps the sequence number it took when it was made, so the order of all other events is untouched, as in SimPy. One thing differs, deliberately: in SimPy an abandoned timeout still happens and moves the clock (d), so `env.now` after a run that drains may be the time of a timer nobody waited for. A cancelled hold never moves the clock. A hold that is merely detached, by an interrupt or because its condition is over, does happen, as in SimPy.
+**A hold.** SimPy cannot withdraw a timeout; an abandoned one happens and moves the clock (1.1). A hold that is merely left behind, by an interrupt or because its condition is over, does the same here. `sim.cancel(hold)` goes beyond SimPy: it takes the event off the list, so `Report.now` is not the time of a timer that nobody waited for. The sequence number the hold took stays taken, so no other event changes its place. A model that must end at SimPy's time does not call it.
 
-`sim.cancel(request)` does what leaving SimPy's `with` block does (`resource.py` 85-96: `cancel()`, then `release()`), not what `cancel()` alone does:
+**A request.** SimPy has two ways to give one up, and both exist:
 
-- Still queued: the process leaves the queue, and a release event is made that serves the queue once. The extra event is visible: a unit given back later in the same instant reaches the next in line earlier (a).
-- Granted, but the grant not delivered: the unit goes back by a release event and the process is not woken. `cancel()` alone does nothing here (`base.py` 80) and the unit is lost unless the program also releases it (b).
-- Delivered or cancelled before: nothing, and `cancel` returns `false`.
+| The request is | `sim.cancel` = `cancel()` | `sim.leave` = leaving `with` (1.5) |
+| --- | --- | --- |
+| queued | leaves the queue, no event (1.2) | leaves the queue; a release event serves the queue once (1.6) |
+| granted, the process not told yet | `false`, nothing happens (1.3) | the unit is free at once, a release event serves the next, the wake never comes |
+| delivered, not collected | `false` | as above |
+| collected or given up | `false` | `false` |
 
-A ticket carries its owner. Cancelling, rejoining or collecting on another process's ticket is the model error `NotYourTicket`. A ticket whose wait is over is not an error, since a process with two waits cannot always know which is over; the call returns `false`.
+When patience ends at the instant of a release, the request can be granted without the process knowing (1.9). In SimPy `cancel()` then loses the unit. Here a unit is linear and must reach somebody: after `cancel` has returned `false`, the `Granted` wake still comes, and the process collects the unit and gives it back. A SimPy program that does the right thing yields the request once more and releases it; the differential test compares exactly that. With `leave` there is nothing to think about, so models should prefer it.
+
+A second `cancel()` of a queued request is a Python error in SimPy (1.4) and `false` here. No program that runs through can tell the difference.
+
+A ticket carries its owner. Using another process's ticket is the model error `NotYourTicket`.
 
 ### Who names the process (OPEN-13)
 
@@ -53,54 +63,50 @@ The parameter stays, and it is checked: inside a step, a pid other than that of 
 
 ### Interrupts
 
-`sim.interrupt(target, cause: f64)` makes an urgent event at the current time (`events.py` 282-298). When it is processed the target is detached from what it waits for and woken with `Interrupted { cause, by }`; `by` is `.None` for an interrupt from outside a step. Several interrupts arrive in the order they were made, and one that finds its target ended is dropped (e). Interrupting an ended process or oneself is an error in SimPy (e) and here: `EndedProcess`, `SelfInterrupt`.
+`sim.interrupt(target, cause: f64)` makes an urgent event (2.1). When it is processed, not before, the target is taken away from what it waits for at that moment and woken (2.2). `by` is `.None` for an interrupt from outside a step. Several interrupts arrive in the order they were sent (2.6), and one that finds its target ended is dropped (2.7). Interrupting an ended process or oneself is an error (2.10): `EndedProcess`, `SelfInterrupt`.
 
 What becomes of the target's waits:
 
-- Holds, signals, ends of processes and conditions are **detached**, as in SimPy. They happen later and wake nobody. `sim.rejoin(t)` is SimPy's second `yield t`: if the event is over it returns `false`, and the process goes on in the same step, as SimPy does (d). `sim.cancel(t)` removes it.
-- A **request stays in the queue and stays the process's own**. In SimPy it also stays queued; a process that neither leaves the `with` block nor yields the request again is granted a unit that nobody gives back (c). Here the grant still arrives as `Granted`. So a model cancels the request (SimPy's `with`) or simply goes on waiting (SimPy's second `yield req`), and one that forgets gets `UncollectedGrant` where SimPy leaks. A unit is linear, so a grant without a receiver must not pass in silence. The one visible difference: a process that waits for something else in between hears of the grant then, not when it yields the request again.
+- Holds, signals, ends of processes and conditions are **detached** (2.3). They happen later and wake nobody. `sim.rejoin(t)` is SimPy's second `yield t`; if the event is over it returns `false`, and the process goes on in the same step (3.4).
+- A **request stays in the queue and stays the process's own**. In SimPy it stays queued too, and a process that neither leaves the `with` block nor yields it again is granted a unit that nobody gives back (2.4). Here the grant arrives as `Granted` all the same. So a model leaves the request (`with`) or simply goes on waiting (a second `yield req`), and one that forgets gets `UncollectedGrant` where SimPy leaks. There is one visible difference: a process that waits for something else in between hears of the grant then, not when it yields the request again.
 
 A held unit is in the process's state, so the compiler makes the arm that handles the interrupt say what happens to it.
 
 ### Signals
 
-`Event.succeed` makes one normal event, and all waiters are resumed while it is processed, in the order they began to wait; nothing comes between them, not even an urgent event the first one causes (f). So `fire` makes one event and the kernel steps all waiters from it, where the task description expected an event for each. A process that rejoins goes to the end of the line (read: 435, `callbacks.append`).
-
-A process that waits for an event that is over continues at once and without an event (`events.py` 429-436; (d), (g)). `sim.wait` on such a signal therefore steps the process again as soon as its step returns. "Over" means that the event has been processed: a signal fired in this instant and not yet processed still wakes its waiters by its event.
-
-Firing twice is the model error `FiredTwice` (`events.py` 178). `Event.fail` has no counterpart; a model passes a value that means failure.
+`fire` makes one normal event (3.1), and the kernel steps all waiters while it processes that event, in the order they began to wait, with nothing in between (3.2). One that rejoins goes to the end of the line (3.3). `sim.wait` on a signal whose event has been processed steps the process again as soon as its step returns, without an event (3.4); if the signal has only been fired, the process waits for the event like everybody else. Firing twice is the model error `FiredTwice` (3.6).
 
 ### The end of a process
 
-A SimPy process is an event that happens when its generator returns. A state machine does not return, so it says `sim.end(pid, value)` in its last step. The end is a normal event made after that step, as in SimPy (`events.py` 411-417). An ended process is never woken again: its waits are detached, a request it left behind is an `UncollectedGrant` when granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it. A process that never calls `end` is alive for `await_end` and for `interrupt`; M2 models need no change.
+A SimPy process is an event that happens when its generator returns. A state machine says `sim.end(pid, value)` in its last step instead. The process counts as ended from then on (2.10), and its end is a normal event that the kernel makes after that step, whether or not anybody waits (4.1, 4.3). An ended process is never woken again; a request it left behind is an `UncollectedGrant` when it is granted, and asking for a wait is `EndedProcess`. Its last state stays until `Model.finish` closes it. A process that never calls `end` is alive for `await_end` and `interrupt`; M2 models need no change.
 
 ### Conditions
 
-`any_of` and `all_of` take tickets and return a ticket. The members now report to the condition and no longer wake the process. When the condition is met it makes a normal event of its own (`events.py` 591-606), so the process is woken one event later than the member, and whatever happens in between counts too (h). On `Met` the process asks `sim.happened(t)` for each member, which is SimPy's `t in result`. Nothing is cancelled. A member that has happened already counts at once; an empty list is met at once (530-533). Conditions nest.
+`any_of` and `all_of` take tickets and return a ticket. The members then report to the condition and no longer wake the process. When the condition is decided it makes a normal event of its own, so the process is woken one event later than the member that decided it, and what happens in between counts (5.1, 5.3). On `Met` the process asks `sim.happened(t)` about each member; that is SimPy's `t in result`, and false for a request that is granted but not processed (5.4). Nothing is cancelled (5.8). Members that have happened already count at once, and the condition still costs its event (5.6); one without members is met at once (5.7). A ticket given twice counts twice (5.5).
 
-A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`. After a step, a unit on a ticket that belongs to no condition the process still waits for is an `UncollectedGrant`. A request that lost an `any_of` is again the process's own, as after an interrupt: cancel it or be woken by it. Reneging is then
+Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. An interrupt detaches the process and leaves the condition alone (5.14).
+
+A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`. After every step, a unit on a ticket of the process that is in no condition the process still waits for is an `UncollectedGrant`. A request that lost an `any_of` is again the process's own, as after an interrupt: leave it or be woken by it. Reneging is then
 
 ```
 .Asking { .. } => { let ask = sim.request(r, pid); let limit = sim.hold(pid, patience)
                     sim.any_of(pid, [ask, limit]); State.Waiting { ask, limit } }
 .Waiting { ask, limit } => match sim.collect_for(ask) {
     .Some(unit) => { sim.cancel(limit); .. }
-    .None => { sim.cancel(ask); .. } }
+    .None => { sim.leave(ask); .. } }
 ```
 
-Without `any_of`, a process may hold both tickets itself and cancel the other when one wake comes. That is one event faster than SimPy's `req | timeout` and orders simultaneous events differently. The differential test has both forms; for the direct one the SimPy side uses a small event class that resumes the process from the first callback.
-
-A ticket has one link, so it can be in one live condition at a time (`TicketInUse` otherwise). SimPy allows `(a & b) | (a & c)`; here a model waits for the signal `a` twice, and for a hold or request there is no counterpart.
+Without `any_of`, a process may keep both tickets itself and give the other up when one wake comes. That is one event faster than SimPy's `req | timeout` and orders simultaneous events differently. The differential test has both forms; for the direct one the SimPy side uses a small event class that resumes the process from the first callback.
 
 ## 3. What the traces show
 
-The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `any`, `all`. An interrupted process abandons its wait or goes back to it, depending on the cause.
+The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `any`, `all`. An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
 
 ## 4. The later types
 
 **One record for everything a process can be granted.** Requests, container and store operations share the table of asks: serial, owner, link, state (queued, granted, parked on the ticket, withdrawn) and which object they belong to. Tickets, cancelling, rejoining, conditions and the collection rule then work for all of them. What only one type needs (amount, item, priority) lives in the queue of that type, in its own file. The shared files call these functions, which are stubs that record `NotBuilt` until the type exists.
 
-**PriorityResource and PreemptiveResource (`priority.blood`).** Both are a `Resource` with a discipline, as in SimPy, where they are subclasses; `ResourceId`, `Unit`, `release`, `cancel` and `Granted` stay the same. `sim.request_with(r, pid, priority: i64, preempt: bool)` queues by (priority, time, not preempt), then arrival (`resource.py` 135, 165). A preemptive request that finds no free unit compares itself with the user whose key is greatest (278-290). If it wins, the user is struck off the list of users at once and gets an urgent `Preempted { resource, by, since }`, delivered by the machinery of interrupts. The user still has a linear `Unit` in its state and must hand it to `release`. A `Unit` carries the serial of its ask; `release` finds that serial is no longer a user, so it frees nothing and only makes the release event, which is exactly what leaving `with` does in SimPy after a preemption (219-224).
+**PriorityResource and PreemptiveResource (`priority.blood`).** Both are a `Resource` with a discipline, as in SimPy, where they are subclasses; `ResourceId`, `Unit`, `release`, `cancel`, `leave` and `Granted` stay the same. `sim.request_with(r, pid, priority: i64, preempt: bool)` queues by (priority, time, not preempt), then arrival (`resource.py` 135, 165). A preemptive request that finds no free unit compares itself with the user whose key is greatest (278-290). If it wins, the user is struck off the list of users at once and gets an urgent `Preempted { resource, by, since }`, delivered by the machinery of interrupts. The user still has a linear `Unit` in its state and must hand it to `release`. A `Unit` carries the serial of its ask; `release` finds that serial is no longer a user, so it frees nothing and only makes the release event, which is what leaving `with` does in SimPy after a preemption (7.8, 1.6).
 
 **Container (`container.blood`).** Two queues with amounts. A put or get that can be served is served in the call; its event first serves the opposite queue and then wakes its process (`base.py` 53-55, 104-106: the trigger is the first callback). Unlike `Resource`, a trigger goes on serving until one request cannot be met (`container.py`, `_do_put` returns `True`). Cancelling a queued operation makes no event, and one already served is not undone (`base.py` 80, 131).
 
@@ -123,12 +129,17 @@ Per type, what the agent who builds it owes:
 
 Section 5 lists the functions, once the skeleton exists.
 
-Two traps for those agents. `PriorityStore` keeps its items with `heappush` and `heappop`, which are not stable, so items with equal keys come out in an order that only a port of `heapq` reproduces. And `FilterStore._do_get` returns `True`: a get that cannot be served does not block the ones behind it.
-
 ## 5. Functions the skeleton leaves to be written
 
 To be filled in at Stage 4.
 
-## 6. Verified and only read
+## 6. Gaps
 
-Run in SimPy: everything with a letter above. Read only: a rejoining process goes to the end of the line; conditions with an empty list; everything in section 4. Read rules that a stage builds on are checked by its differential test, and this list shrinks accordingly.
+Constructs of SimPy that simpulse does not have:
+
+- **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
+- **One ticket in two live conditions**, as in `(a & b) | (a & c)`. A ticket reports to one place. For a signal or the end of a process the model waits twice, which gives two tickets; for a hold or a request it is the model error `TicketInUse`.
+- **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
+- `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
+
+Beyond SimPy: cancelling a hold, and waiting for several things without a condition.

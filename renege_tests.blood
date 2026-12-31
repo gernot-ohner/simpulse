@@ -1,13 +1,15 @@
 namespace simpulse
 
 // Customers with limited patience: each asks for a unit and holds for its patience at the
-// same time, and whichever wake comes first cancels the other wait.
+// same time, and whichever wake comes first gives the other wait up. The rules in brackets are
+// those of docs/simpy-semantics.md.
 
 // Observation keys, added to the pid.
 priv const SERVED: u64 = 100
 priv const LEFT: u64 = 200
 priv const QUEUE_THEN: u64 = 300
 priv const PASSED: u64 = 400
+priv const CANCELLED: u64 = 500
 
 @derive(Copy)
 priv struct Plan { r: ResourceId, at: f64, patience: f64, service: f64 }
@@ -26,6 +28,12 @@ priv linear enum Guest {
     // Asks for a unit and cancels the request when it is granted, without collecting.
     Shy { r: ResourceId },
     Declining { ask: Ticket },
+    // Asks for a unit and withdraws the request `after` that, with SimPy's
+    // `cancel()`. Notes under CANCELLED whether that was in time; if not, gives the unit back
+    // when it comes, and notes the moment under PASSED.
+    Hasty { r: ResourceId, after: f64 },
+    Regretting { ask: Ticket },
+    Unwilling,
     Done,
 }
 
@@ -49,7 +57,7 @@ impl Process for Guest {
                     Guest.Serving { unit }
                 }
                 .None => {
-                    sim.cancel(ask)
+                    sim.leave(ask)
                     sim.observe(LEFT + pid, sim.now())
                     sim.observe(QUEUE_THEN + pid, sim.queue_len(plan.r).to_f64())
                     Guest.Done
@@ -62,14 +70,14 @@ impl Process for Guest {
             .Whim { r, after } => {
                 let ask = sim.request(r, pid)
                 if after < 0.0 {
-                    sim.cancel(ask)
+                    sim.leave(ask)
                     return Guest.Done
                 }
                 sim.hold(pid, after)
                 Guest.Doubting { ask }
             }
             .Doubting { ask } => {
-                sim.cancel(ask)
+                sim.leave(ask)
                 Guest.Done
             }
             .Passing { delay, left } => {
@@ -82,13 +90,30 @@ impl Process for Guest {
             }
             .Shy { r } => Guest.Declining { ask: sim.request(r, pid) },
             .Declining { ask } => {
-                assert sim.cancel(ask)
+                assert sim.leave(ask)
                 if sim.collect() is .Some(unit) {
                     // Must not happen: the observation would show in the test.
                     sim.observe(PASSED + pid, sim.now())
                     sim.release(move unit)
                 }
-                assert !sim.cancel(ask)
+                assert !sim.leave(ask)
+                Guest.Done
+            }
+            .Hasty { r, after } => {
+                // The hold is made first, so that it ends before a grant of the same time.
+                sim.hold(pid, after)
+                Guest.Regretting { ask: sim.request(r, pid) }
+            }
+            .Regretting { ask } => {
+                let in_time = sim.cancel(ask)
+                sim.observe(CANCELLED + pid, if in_time { 1.0 } else { 0.0 })
+                if in_time { Guest.Done } else { Guest.Unwilling }
+            }
+            .Unwilling => {
+                if sim.collect() is .Some(unit) {
+                    sim.observe(PASSED + pid, sim.now())
+                    sim.release(move unit)
+                }
                 Guest.Done
             }
             .Done => Guest.Done
@@ -106,6 +131,9 @@ impl Process for Guest {
             .Passing { .. } => {}
             .Shy { .. } => {}
             .Declining { .. } => {}
+            .Hasty { .. } => {}
+            .Regretting { .. } => {}
+            .Unwilling => {}
             .Done => {}
         }
     }
@@ -164,7 +192,7 @@ test "a cancelled request leaves the line and the next one moves up" {
     assert moments(Model.finish(move m)?) == "100@0.0 102@5.0 "
 }
 
-// Check (a) of spike/simpy/waits.py. At 5 process 1 gives up its place, process 2 starts the
+// Rule 1.6. At 5 process 1 gives up its place, process 2 starts the
 // first of two zero holds, and process 0 gives the unit back, in this order. Giving up makes
 // a release event, as leaving `with` does in SimPy. That event comes before the event of the
 // release and grants the unit that is free by then, so process 3 is served before process 2
@@ -188,6 +216,35 @@ test "a request can be cancelled when it is granted, in place of collecting the 
     m.run()
     assert m.sim.in_use(r) == 0
     assert moments(Model.finish(move m)?) == "101@0.0 "
+}
+
+// Rules 1.3 and 1.9. In SimPy the unit is lost here unless the program also releases the
+// request.
+test "a request cannot be cancelled once it is granted, and its unit still arrives" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Hasty { r, after: 0.0 })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 1.0 } })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    let rep = Model.finish(move m)?
+    assert moments(rep) == "500@0.0 400@0.0 101@0.0 "
+    assert same(noted(rep, CANCELLED), [0.0])
+}
+
+// Rule 1.2: like the test on giving up a place, but `cancel` makes no release event, so
+// process 3 is served after process 2 has passed.
+test "cancelling a request in the queue serves nobody" {
+    let m = Model.new<Guest>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 5.0 } })
+    m.spawn(Guest.Hasty { r, after: 5.0 })
+    m.spawn(Guest.Passing { delay: 5.0, left: 3 })
+    m.spawn(Guest.Arriving { plan: Plan { r, at: 0.0, patience: 9.0, service: 1.0 } })
+    m.run()
+    let rep = Model.finish(move m)?
+    assert moments(rep) == "100@0.0 501@5.0 402@5.0 103@5.0 "
+    assert same(noted(rep, CANCELLED + 1), [1.0])
 }
 
 // A queue of 300 customers of whom two in three give up, under a budget of no buffer copies.

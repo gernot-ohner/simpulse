@@ -29,7 +29,7 @@ class Gen:
 
     def take(self, program, resource):
         if self.pick(3) == 0:
-            patience = self.pick(4)
+            patience = self.pick(8)
             program.append(RACE + 10 * resource + patience)
         else:
             program.append(REQUEST + 10 * resource)
@@ -100,16 +100,35 @@ def run(capacities, programs):
             def note(what):
                 log.append(f" p{pid}.{at}{what}@{float(env.now)}")
 
+            struck = None
+
             def wait(event):
                 """Yields `event`, again after an interrupt with an odd cause. Returns its
                 value, or None after an interrupt with an even cause."""
+                nonlocal struck
                 while True:
                     try:
                         return (yield event)
                     except simpy.Interrupt as interrupt:
                         note(f"!{interrupt.cause}")
-                        if interrupt.cause % 2 == 0:
+                        struck = interrupt.cause
+                        if struck % 2 == 0:
                             return None
+
+            def give_up(request, by_cancel):
+                """Leaves the `with` block of the request, or only cancels it. If it is too late
+                for that, waits for the unit and gives it back."""
+                if not by_cancel:
+                    leave(resources[r], request)
+                    return
+                request.cancel()
+                while request.triggered and not request.processed:
+                    try:
+                        yield request
+                        note(f"^r{r}")
+                        resources[r].release(request)
+                    except simpy.Interrupt as interrupt:
+                        note(f"!{interrupt.cause}")
 
             if kind == HOLD:
                 if (yield from wait(env.timeout(duration, "over"))):
@@ -122,17 +141,18 @@ def run(capacities, programs):
                     held[r] = request
                     note(f"+r{r}")
                 else:
-                    leave(resources[r], request)
+                    yield from give_up(request, struck == 2)
             elif kind == RACE:
                 request = resources[r].request()
-                winner = yield from wait(First(env, [request, env.timeout(duration)]))
+                winner = yield from wait(First(env, [request, env.timeout(duration % 4)]))
                 if winner is request:
                     held[r] = request
                     note(f"+r{r}")
+                elif winner is None:
+                    yield from give_up(request, struck == 2)
                 else:
-                    leave(resources[r], request)
-                    if winner is not None:
-                        note(f"~r{r}")
+                    note(f"~r{r}")
+                    yield from give_up(request, duration >= 4)
             elif kind == INTERRUPT:
                 if r != pid and processes[r].is_alive:
                     processes[r].interrupt(duration)

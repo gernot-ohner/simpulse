@@ -23,18 +23,32 @@ priv fn void_ticket(owner: u64) -> Ticket {
     Ticket { kind: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
 }
 
-/// Gives up a wait: it will not wake the process. Returns `false` if there was nothing to
-/// give up, because the wait is over or was given up before. The ticket of another process
-/// is a model error.
+/// Withdraws a wait: it will not wake the process. Returns `false` if it is too late for
+/// that, and then nothing changes. The ticket of another process is a model error.
 ///
-/// A hold is taken off the event list. A request leaves the queue; if it has been granted
-/// already and the process has not heard of it, the unit goes back. For a request this is
-/// what leaving the `with` block of a SimPy request does, down to the release event, which
-/// serves the queue once.
+/// A hold can be withdrawn until it is over, and leaves the event list. SimPy has no such
+/// call: there an abandoned timeout still happens and moves the clock.
+///
+/// A request can be withdrawn until it is granted; this is `request.cancel()` in SimPy. Once
+/// it is granted, even if the process has not heard of it yet, the unit is the process's
+/// own: the wake will come, and the process has to collect the unit and give it back. In
+/// SimPy such a unit is lost unless the program releases the request as well.
 pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) { return false }
-    if t.kind == ON_ASK { return withdraw(mut sim, t) }
+    if t.kind == ON_ASK { return cancel_ask(mut sim, t) }
     sim.cal.cancel(EventId { seq: t.serial, slot: t.slot, stop: false })
+}
+
+/// Gives up a request whatever its state, as leaving the `with` block of a SimPy request
+/// does: `sim.cancel`, and if it is too late for that, the unit goes back, provided that the
+/// process has not collected it. In either case there is a release event, which serves the
+/// queue once, even if nothing was given back. The process is not woken for the request any
+/// more. Returns `false` if the unit has been collected or the request was given up before.
+/// For a hold this is `sim.cancel`.
+pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
+    if t.kind != ON_ASK { return sim.cancel(t) }
+    if !owns(mut sim, t) { return false }
+    leave_ask(mut sim, t)
 }
 
 /// Waits again for something the process was taken away from by an interrupt. Returns `false`

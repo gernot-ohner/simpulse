@@ -58,7 +58,7 @@ pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
 /// Asks for one unit of `r` for process `pid`, which must be the running process. The
 /// process is woken with `Wake.Granted` when its turn comes, and collects the unit then. The
 /// grant is a normal event at the time a unit becomes free, so it never arrives within the
-/// step that asked for it. The ticket withdraws the request (`sim.cancel`).
+/// step that asked for it. The ticket withdraws the request (`sim.cancel`, `sim.leave`).
 pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     let serial = sim.next_ask
@@ -136,18 +136,27 @@ priv fn free_ask(mut sim: Sim, slot: u64) {
     sim.free_asks.push(slot)
 }
 
-// Cancels a request; see `Sim.cancel`.
-priv fn withdraw(mut sim: Sim, t: Ticket) -> bool {
+// See `Sim.cancel`. As in SimPy, no event is made and nobody else is served.
+priv fn cancel_ask(mut sim: Sim, t: Ticket) -> bool {
+    let ask = sim.asks[t.slot]
+    if ask.serial != t.serial || ask.state != AskState.Queued { return false }
+    sim.asks[t.slot].state = .Cancelled
+    sim.resources[ask.resource].waiting -= 1
+    true
+}
+
+// See `Sim.leave`.
+priv fn leave_ask(mut sim: Sim, t: Ticket) -> bool {
     let ask = sim.asks[t.slot]
     if ask.serial != t.serial { return false }
     match ask.state {
         .Queued => {
-            sim.asks[t.slot].state = .Cancelled
-            sim.resources[ask.resource].waiting -= 1
+            cancel_ask(mut sim, t)
             announce_release(mut sim, ask.resource)
             true
         }
         .Granted => {
+            // The event of the grant still names the slot, and frees it.
             sim.asks[t.slot].state = .Cancelled
             give_back(mut sim, ask.resource)
             true
