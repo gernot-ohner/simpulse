@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "examples/queue", "differential", "spike/tasks", "spike/process", "spike/services", "spike/copies", "web/lab"]
+    members: [".", "examples/queue", "bench", "differential", "spike/tasks", "spike/process", "spike/services", "spike/copies", "web/lab"]
     toolchain: "0.0.28"
 }

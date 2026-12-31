@@ -76,7 +76,7 @@ pub fn Sim.fire(mut sim: Sim, s: SignalId, value: f64) {
     }
     sim.signals[s.index].state = .Fired
     sim.signals[s.index].value = value
-    let _ = sim.cal.schedule_now(.Normal, 0, KIND_SIGNALLED + KINDS * s.index)
+    post(mut sim.cal, .Normal, 0, KIND_SIGNALLED + KINDS * s.index)
 }
 
 /// Makes process `pid`, which must be the running process, wait for signal `s`. If the
@@ -253,10 +253,9 @@ priv fn cancel_listeners(mut sim: Sim, t: Ticket) -> bool {
     true
 }
 
-// The wake for a listener whose signal has happened.
-priv fn news_for(sim: Sim, l: Listener) -> Wake {
+// The wake for a listener whose signal has happened with `value`.
+priv fn news_for(l: Listener, value: f64) -> Wake {
     let ticket = Ticket { kind: ON_SIGNAL, owner: l.owner, serial: l.serial, slot: l.home.to_u64() }
-    let value = signal_at(sim, l.line).value
     if l.line % 2 == 0 {
         Wake.Signalled { signal: SignalId { index: l.line / 2 }, value, ticket }
     } else {
