@@ -1,0 +1,130 @@
+namespace simpulse
+
+// Tickets: which wait ended, and giving a wait up. SimPy's side of each rule is in
+// spike/simpy/waits.py.
+
+// Observation keys of `Dozer`.
+priv const FIRST: u64 = 1
+priv const SECOND: u64 = 2
+priv const GAVE_UP: u64 = 3
+
+// A process with two holds at once, which it tells apart by their tickets.
+@derive(Copy)
+priv enum Dozer {
+    // Asks for a hold of `first` and one of `second`. With `drop_second` it cancels the
+    // second when the first ends, and notes under GAVE_UP whether there was one to cancel.
+    Coming { first: f64, second: f64, drop_second: bool },
+    Dozing { first: Ticket, second: Ticket, drop_second: bool },
+    // Asks for a hold and cancels it twice in the same step.
+    Fickle,
+    // Cancels a ticket that the test hands it.
+    Thief { stolen: Ticket },
+    // Asks for a hold in the name of another process.
+    Impostor { other: u64 },
+    Done,
+}
+
+impl Process for Dozer {
+    fn step(move d: Dozer, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Dozer>) -> Dozer {
+        match d {
+            .Coming { first, second, drop_second } => {
+                let a = sim.hold(pid, first)
+                let b = sim.hold(pid, second)
+                Dozer.Dozing { first: a, second: b, drop_second }
+            }
+            .Dozing { first, second, drop_second } => {
+                if wake is .Held { ticket } {
+                    if ticket == first { sim.observe(FIRST, sim.now()) }
+                    if ticket == second { sim.observe(SECOND, sim.now()) }
+                    if ticket == first && drop_second {
+                        sim.observe(GAVE_UP, if sim.cancel(second) { 1.0 } else { 0.0 })
+                    }
+                }
+                Dozer.Dozing { first, second, drop_second }
+            }
+            .Fickle => {
+                let t = sim.hold(pid, 5.0)
+                sim.observe(GAVE_UP, if sim.cancel(t) { 1.0 } else { 0.0 })
+                sim.observe(GAVE_UP, if sim.cancel(t) { 1.0 } else { 0.0 })
+                Dozer.Done
+            }
+            .Thief { stolen } => {
+                sim.cancel(stolen)
+                Dozer.Done
+            }
+            .Impostor { other } => {
+                sim.hold(other, 1.0)
+                Dozer.Done
+            }
+            .Done => Dozer.Done
+        }
+    }
+
+    fn close(move d: Dozer, pid: u64, mut sim: Sim) {}
+}
+
+// The observations of a finished model as "key@time" words, by the time they were made.
+priv fn moments(r: Report) -> str {
+    let out = ""
+    for o in r.observations {
+        let key = o.key
+        let at = o.time
+        out.push("$key@$at ")
+    }
+    out
+}
+
+test "the end of a hold says which hold ended" {
+    let m = Model.new<Dozer>()
+    m.spawn(Dozer.Coming { first: 5.0, second: 2.0, drop_second: false })
+    m.run()
+    assert moments(Model.finish(move m)?) == "2@2.0 1@5.0 "
+}
+
+test "a cancelled hold never wakes the process and does not move the clock" {
+    let m = Model.new<Dozer>()
+    m.spawn(Dozer.Coming { first: 2.0, second: 5.0, drop_second: true })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "1@2.0 3@2.0 "
+    assert same(noted(r, GAVE_UP), [1.0])
+    // SimPy's clock would read 5: there the abandoned timeout still happens.
+    assert r.now == 2.0
+    assert r.unfinished == 0
+}
+
+test "cancelling a hold that is over does nothing and says so" {
+    let m = Model.new<Dozer>()
+    // The second hold ends at 1, so at 2 there is nothing left to cancel.
+    m.spawn(Dozer.Coming { first: 2.0, second: 1.0, drop_second: true })
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "2@1.0 1@2.0 3@2.0 "
+    assert same(noted(r, GAVE_UP), [0.0])
+}
+
+test "a hold can be cancelled once" {
+    let m = Model.new<Dozer>()
+    m.spawn(Dozer.Fickle)
+    m.run()
+    let r = Model.finish(move m)?
+    assert same(noted(r, GAVE_UP), [1.0, 0.0])
+    assert r.now == 0.0
+}
+
+test "cancelling the ticket of another process is a model error" {
+    let m = Model.new<Dozer>()
+    m.spawn(Dozer.Done)
+    let stolen = m.sim.hold(0, 9.0)
+    m.spawn(Dozer.Thief { stolen })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.NotYourTicket { pid: 1, owner: 0 })
+}
+
+test "a step that asks for a wait in the name of another process is a model error" {
+    let m = Model.new<Dozer>()
+    m.spawn(Dozer.Done)
+    m.spawn(Dozer.Impostor { other: 0 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.ActsForOther { pid: 1, other: 0 })
+}
