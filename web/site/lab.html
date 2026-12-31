@@ -6,9 +6,9 @@
 <title>Queue lab | simpulse</title>
 <meta name="description" content="Run simpulse in your browser with 97 KB of WebAssembly. Vary servers, arrival rates and service times and compare every wait with queueing theory.">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f9f9fc" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131322" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23e93359' stroke-width='6'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c14" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23c81d4e' stroke-width='6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="lab.css">
 <script type="module" src="lab.js"></script>
 <noscript><style>.needs-script { display: none !important; }</style></noscript>
@@ -16,13 +16,16 @@
 <body>
 <p class="mock-note" id="mock-note" hidden><strong>Mock engine.</strong> These numbers come from a JavaScript stand-in, not from simpulse.</p>
 
-<header class="wrap bar lab-bar">
-  <a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</a>
-  <nav aria-label="Primary">
-    <a href="./">Overview</a>
-    <!-- part: links -->
-    <!-- end of part -->
-  </nav>
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</a>
+    <nav aria-label="Primary">
+      <a href="./">Overview</a>
+      <a href="lab.html" aria-current="page">Queue lab</a>
+      <!-- part: links -->
+      <!-- end of part -->
+    </nav>
+  </div>
 </header>
 
 <section class="band" id="lab" aria-labelledby="lab-heading" tabindex="-1">

@@ -1,5 +1,6 @@
-// The home page: forwards shared-run links to lab.html, runs the replay demo, and copies the install command.
+// The home page: forwards shared-run links to lab.html, runs the interactive replay demo, and copies the install command.
 import { indexOfMaximum } from './charts.js';
+import { formatMilliseconds } from './format.js';
 import { drawLane } from './lane.js';
 import { opensAtLab, REPLAY_MODEL } from './settings.js';
 import { formatDuration } from './words.js';
@@ -38,7 +39,7 @@ function connectCommand() {
 }
 
 /** Runs the replay in the picture on the engine, once for each number of servers, in a worker of its own. */
-function runReplay(counts) {
+function runReplay(counts, seed) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     const results = [];
@@ -57,25 +58,32 @@ function runReplay(counts) {
     });
     counts.forEach((servers, id) => {
       const { unit: _unit, ...model } = REPLAY_MODEL;
-      worker.postMessage({ id, model: { ...model, servers } });
+      worker.postMessage({ id, model: { ...model, servers, seed } });
     });
   });
 }
 
 /**
- * The file has a still picture of the replay, recorded from the engine, and it stays when the
- * engine or the motion is not to be had. Otherwise the replay is run and played once while it
- * is on screen, and rests at its longest queue again.
+ * The file has a still picture of the initial 3 vs 4 run, recorded from the engine, and it stays
+ * when the engine or motion is not to be had. Once loaded, visitors can switch the right-hand
+ * server count (2, 4, or 5) or re-run with new arrivals to see simpulse compute live in WebAssembly.
  */
 function connectReplay() {
-  const hosts = [...document.querySelectorAll('.replay .lane')];
-  const button = byId('play-replay');
+  const card = document.querySelector('.replay');
+  const views = [...card.querySelectorAll('.view')];
+  const hosts = views.map((view) => view.querySelector('.lane'));
+  const playButton = byId('play-replay');
+  const rerunButton = byId('rerun-replay');
+  const pickerButtons = [...card.querySelectorAll('[data-compare]')];
+  let compareServers = Number(hosts[1].dataset.servers);
+  let seed = REPLAY_MODEL.seed;
   let results = null;
   let onScreen = false;
   let playing = false;
   let hour = 0; // of the simulated replay
   let shownAt = 0; // when the last frame was drawn
   let frame = null;
+  let generation = 0;
 
   const step = () => results[0].endTime / (results[0].inSystem.length - 1);
   const show = (text) => {
@@ -88,8 +96,20 @@ function connectReplay() {
     setText('replay-moment', `${text} ${formatDuration(hour, REPLAY_MODEL.unit, REPLAY_MODEL.unit)}`);
   };
   const showLongest = () => {
-    hour = indexOfMaximum(results[0].inSystem) * step();
+    const peakIndex = indexOfMaximum(results[0].inSystem);
+    hour = peakIndex * step();
     show('Longest queue at');
+  };
+  const showSummary = () => {
+    const maxWait = Math.max(...results.map((r) => r.meanWait), 1e-9);
+    views.forEach((view, i) => {
+      const count = Number(hosts[i].dataset.servers);
+      view.querySelector('.with').textContent = `${count} servers`;
+      view.querySelector('.dimension').style.setProperty('--share', (results[i].meanWait / maxWait).toFixed(3));
+      view.querySelector('.wait b').textContent = formatDuration(results[i].meanWait, REPLAY_MODEL.unit).replace(' ', '\u00a0');
+    });
+    const totalMs = results.reduce((sum, r) => sum + r.ms, 0);
+    setText('replay-status', `Simulated in ${formatMilliseconds(totalMs)} ms`);
   };
 
   // Asks for frames only while there is something to move.
@@ -111,38 +131,65 @@ function connectReplay() {
   };
   const setPlaying = (on) => {
     playing = on;
-    button.textContent = on ? 'Pause' : 'Play both';
+    playButton.textContent = on ? 'Pause' : 'Play';
     if (on) frame ??= requestAnimationFrame(advance);
   };
-  const offerPlaying = () => {
-    button.hidden = !results || stillness.matches;
+  const offerControls = () => {
+    rerunButton.hidden = !results;
+    playButton.hidden = !results || stillness.matches;
     if (results && stillness.matches) {
       setPlaying(false);
       showLongest();
       hour = 0;
     }
   };
-  const start = async () => {
+  const execute = async (autoplay) => {
+    const id = ++generation;
+    hosts[1].dataset.servers = String(compareServers);
+    pickerButtons.forEach((btn) => btn.setAttribute('aria-pressed', String(Number(btn.dataset.compare) === compareServers)));
+    let next;
     try {
-      results = await runReplay(hosts.map((host) => Number(host.dataset.servers)));
+      next = await runReplay([Number(hosts[0].dataset.servers), compareServers], seed);
     } catch {
       return; // the recorded picture stays
     }
-    setText('replay-source', 'Run in your browser.');
-    offerPlaying();
-    if (!stillness.matches) setPlaying(true);
+    if (id !== generation) return;
+    results = next;
+    card.dataset.source = 'browser';
+    showSummary();
+    offerControls();
+    if (autoplay && !stillness.matches) {
+      hour = 0;
+      setPlaying(true);
+    } else {
+      setPlaying(false);
+      showLongest();
+      hour = 0;
+    }
   };
 
-  button.addEventListener('click', () => setPlaying(!playing));
-  stillness.addEventListener('change', offerPlaying);
+  playButton.addEventListener('click', () => setPlaying(!playing));
+  rerunButton.addEventListener('click', () => {
+    seed = seed === REPLAY_MODEL.seed ? 1042 : (seed * 1664525 + 1013904223) % 1_000_000;
+    execute(!stillness.matches);
+  });
+  pickerButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = Number(btn.dataset.compare);
+      if (next === compareServers) return;
+      compareServers = next;
+      execute(!stillness.matches);
+    });
+  });
+  stillness.addEventListener('change', offerControls);
   let asked = false;
   new IntersectionObserver((entries) => {
     onScreen = entries.at(-1).intersectionRatio >= IN_SIGHT;
     if (!onScreen) return;
-    if (!asked) start();
+    if (!asked) execute(true);
     asked = true;
     if (playing) setPlaying(true);
-  }, { threshold: IN_SIGHT }).observe(document.querySelector('.replay'));
+  }, { threshold: IN_SIGHT }).observe(card);
 }
 
 // Legacy shared-run links on the root address continue to open in the lab.
