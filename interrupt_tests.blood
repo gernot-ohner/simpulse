@@ -1,0 +1,354 @@
+namespace simpulse
+
+// Interrupts and the end of a process. SimPy's side of the rules is in
+// spike/simpy/waits.py, checks (c), (d) and (e).
+
+// Observation keys.
+priv const WAS_HIT: u64 = 10
+priv const WAS_HELD: u64 = 20
+priv const WAS_GRANTED: u64 = 30
+priv const WENT_ON: u64 = 40
+priv const SENT_BY: u64 = 50
+
+// What a target does about the wait that an interrupt broke off.
+@derive(Copy, Eq)
+priv enum Reaction {
+    // Goes back to it. If it is over, goes on in the same step and notes WENT_ON.
+    Rejoin,
+    // Goes back to it after a hold of the given time.
+    RejoinAfter { delay: f64 },
+    Cancel,
+    // Does nothing about it.
+    Forget,
+    End,
+}
+
+priv linear enum Soul {
+    // Holds for `hold`, or asks for a unit of `r` and keeps it for 1.
+    Sleeper { hold: f64, reaction: Reaction },
+    Asker { r: ResourceId, reaction: Reaction },
+    // Waits for `on`.
+    Target { on: Ticket, reaction: Reaction },
+    // Pauses before it goes back to `on`.
+    Pausing { on: Ticket, reaction: Reaction },
+    Using { unit: Unit },
+    // Interrupts `target` `times` times at time `at`, with the causes 1, 2, ..
+    Striker { target: u64, at: f64, times: u64 },
+    Striking { target: u64, times: u64 },
+    // Spawns a sleeper and interrupts it at once.
+    Harsh,
+    // Ends, and then does what `then` says in the same step: 0 nothing, 1 holds, 2 ends
+    // again. With 3 it holds for 1 before it ends.
+    Quitter { then: u64 },
+    Gone,
+}
+
+impl Process for Soul {
+    fn step(move s: Soul, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Soul>) -> Soul {
+        if wake is .Interrupted { cause, by } {
+            sim.observe(WAS_HIT + pid, cause)
+            sim.observe(SENT_BY + pid, if by is .Some(b) { b.to_f64() } else { -1.0 })
+        }
+        match move s {
+            .Sleeper { hold, reaction } => Soul.Target { on: sim.hold(pid, hold), reaction },
+            .Asker { r, reaction } => Soul.Target { on: sim.request(r, pid), reaction },
+            .Target { on, reaction } => {
+                if wake is .Held { ticket } {
+                    assert ticket == on
+                    sim.observe(WAS_HELD + pid, sim.now())
+                    return Soul.Gone
+                }
+                if sim.collect() is .Some(unit) {
+                    sim.observe(WAS_GRANTED + pid, sim.now())
+                    sim.hold(pid, 1.0)
+                    return Soul.Using { unit }
+                }
+                match reaction {
+                    .Rejoin => {
+                        if !sim.rejoin(on) { sim.observe(WENT_ON + pid, sim.now()) }
+                    }
+                    .RejoinAfter { delay } => {
+                        sim.hold(pid, delay)
+                        return Soul.Pausing { on, reaction: .Rejoin }
+                    }
+                    .Cancel => { sim.cancel(on) }
+                    .Forget => { return Soul.Gone }
+                    .End => {
+                        sim.end(pid, 0.0)
+                        return Soul.Gone
+                    }
+                }
+                Soul.Target { on, reaction }
+            }
+            .Pausing { on, reaction } => {
+                if !sim.rejoin(on) { sim.observe(WENT_ON + pid, sim.now()) }
+                Soul.Target { on, reaction }
+            }
+            .Using { unit } => {
+                sim.release(move unit)
+                Soul.Gone
+            }
+            .Striker { target, at, times } => {
+                sim.hold(pid, at)
+                Soul.Striking { target, times }
+            }
+            .Striking { target, times } => {
+                for i in 0..times { sim.interrupt(target, (i + 1).to_f64()) }
+                Soul.Gone
+            }
+            .Harsh => {
+                let child = sim.spawn(mut born, Soul.Sleeper { hold: 5.0, reaction: .Cancel })
+                sim.interrupt(child, 9.0)
+                Soul.Gone
+            }
+            .Quitter { then } => {
+                if then == 3 { sim.hold(pid, 1.0) }
+                sim.end(pid, 0.0)
+                if then == 1 { sim.hold(pid, 1.0) }
+                if then == 2 { sim.end(pid, 0.0) }
+                Soul.Gone
+            }
+            .Gone => Soul.Gone
+        }
+    }
+
+    fn close(move s: Soul, pid: u64, mut sim: Sim) {
+        match move s {
+            .Using { unit } => sim.release(move unit),
+            .Sleeper { .. } => {}
+            .Asker { .. } => {}
+            .Target { .. } => {}
+            .Pausing { .. } => {}
+            .Striker { .. } => {}
+            .Striking { .. } => {}
+            .Harsh => {}
+            .Quitter { .. } => {}
+            .Gone => {}
+        }
+    }
+}
+
+// A sleeper of 10 that is interrupted at 4.
+priv fn struck_sleeper(reaction: Reaction) -> Model<Soul> {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Sleeper { hold: 10.0, reaction })
+    m.spawn(Soul.Striker { target: 0, at: 4.0, times: 1 })
+    m
+}
+
+test "an interrupt ends a hold early and says why and by whom" {
+    let m = struck_sleeper(.Cancel)
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "10@4.0 50@4.0 "
+    assert same(noted(r, WAS_HIT), [1.0])
+    assert same(noted(r, SENT_BY), [1.0])
+    // Cancelled, the hold does not move the clock.
+    assert r.now == 4.0
+}
+
+test "a hold left behind by an interrupt happens and wakes nobody" {
+    let m = struck_sleeper(.Forget)
+    m.run_until(5.0)
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "10@4.0 50@4.0 "
+    // As in SimPy, it moves the clock. It is no wake.
+    assert r.now == 10.0
+    assert r.events == 4
+}
+
+test "a process does not wait for a hold that it left behind" {
+    let m = struck_sleeper(.Forget)
+    m.run_until(5.0)
+    assert Model.finish(move m)?.unfinished == 0
+}
+
+test "an interrupted process can go back to its hold" {
+    let m = struck_sleeper(.Rejoin)
+    m.run()
+    assert moments(Model.finish(move m)?) == "10@4.0 50@4.0 20@10.0 "
+}
+
+test "going back to a hold that is over says so" {
+    let m = struck_sleeper(.RejoinAfter { delay: 8.0 })
+    m.run()
+    assert moments(Model.finish(move m)?) == "10@4.0 50@4.0 40@12.0 "
+}
+
+test "an interrupt comes before the target's own wake at the same time" {
+    let m = Model.new<Soul>()
+    // The striker's hold is made first, so its step comes first at 4.
+    m.spawn(Soul.Striker { target: 1, at: 4.0, times: 1 })
+    m.spawn(Soul.Sleeper { hold: 4.0, reaction: .Cancel })
+    m.run()
+    assert moments(Model.finish(move m)?) == "11@4.0 51@4.0 "
+}
+
+test "two interrupts arrive in the order in which they were sent" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Sleeper { hold: 10.0, reaction: .Rejoin })
+    m.spawn(Soul.Striker { target: 0, at: 4.0, times: 2 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert same(noted(r, WAS_HIT), [1.0, 2.0])
+    assert same(noted(r, WAS_HELD), [10.0])
+}
+
+test "an interrupt whose target has ended by then is dropped" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Sleeper { hold: 10.0, reaction: .End })
+    m.spawn(Soul.Striker { target: 0, at: 4.0, times: 2 })
+    m.run()
+    let r = Model.finish(move m)?
+    assert same(noted(r, WAS_HIT), [1.0])
+    // Two starts, the striker's hold, one interrupt.
+    assert r.events == 4
+}
+
+test "a process can be interrupted by the one that has just spawned it" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Harsh)
+    m.run()
+    // It starts first and is interrupted then, still at time 0.
+    let r = Model.finish(move m)?
+    assert moments(r) == "11@0.0 51@0.0 "
+    assert same(noted(r, WAS_HIT + 1), [9.0])
+}
+
+test "an interrupt from outside a step has no sender" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Sleeper { hold: 10.0, reaction: .Rejoin })
+    m.run_until(3.0)
+    m.sim.interrupt(0, 5.0)
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "10@3.0 50@3.0 20@10.0 "
+    assert same(noted(r, SENT_BY), [-1.0])
+}
+
+// Process 0 has the unit from 0 to 1. Process 1 waits for it and is interrupted at 0.5.
+priv fn struck_asker(reaction: Reaction) -> Model<Soul> {
+    let m = Model.new<Soul>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Soul.Asker { r, reaction: .Rejoin })
+    m.spawn(Soul.Asker { r, reaction })
+    m.spawn(Soul.Striker { target: 1, at: 0.5, times: 1 })
+    m
+}
+
+test "an interrupted process keeps its place in the queue" {
+    let m = struck_asker(.Rejoin)
+    m.run()
+    assert moments(Model.finish(move m)?) == "30@0.0 11@0.5 51@0.5 31@1.0 "
+}
+
+test "an interrupted process that cancels its request is out of the queue" {
+    let m = struck_asker(.Cancel)
+    m.run_until(0.75)
+    assert m.sim.queue_len(ResourceId { index: 0 }) == 0
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert moments(Model.finish(move m)?) == "30@0.0 11@0.5 51@0.5 "
+}
+
+// SimPy grants the unit to a process that no longer listens, and it is lost (check (c)).
+test "an interrupted process that forgets its request is a model error when it is granted" {
+    let m = struck_asker(.Forget)
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+}
+
+test "a request left behind by a process that ended is a model error when it is granted" {
+    let m = struck_asker(.End)
+    // Three starts, a grant and the end of its use, the striker's hold, one interrupt. The
+    // second grant wakes nobody.
+    assert m.run() == 7
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+}
+
+// The unit is granted at 0, and the interrupt, sent before the grant is delivered, comes
+// first. Cancelling then gives back a unit that the process never heard of.
+test "an interrupt can overtake a grant" {
+    let m = Model.new<Soul>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Soul.Asker { r, reaction: .Cancel })
+    m.spawn(Soul.Striking { target: 0, times: 1 })
+    m.spawn(Soul.Asker { r, reaction: .Rejoin })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    assert moments(Model.finish(move m)?) == "10@0.0 50@0.0 32@0.0 "
+}
+
+test "interrupting an ended process is a model error" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Quitter { then: 0 })
+    m.spawn(Soul.Striker { target: 0, at: 1.0, times: 1 })
+    m.run_until(0.5)
+    assert m.sim.has_ended(0)
+    assert !m.sim.has_ended(1)
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 0 })
+}
+
+test "interrupting oneself is a model error" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Striker { target: 0, at: 1.0, times: 1 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.SelfInterrupt { pid: 0 })
+}
+
+test "interrupting a process that does not exist is a model error" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Striker { target: 5, at: 1.0, times: 1 })
+    m.run()
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 5 })
+}
+
+test "an ended process can neither wait nor end again" {
+    for then in 1..3 {
+        let m = Model.new<Soul>()
+        m.spawn(Soul.Quitter { then })
+        m.run()
+        assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 0 })
+    }
+}
+
+test "a hold left behind by a process that ended wakes nobody" {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Quitter { then: 3 })
+    assert m.run() == 1
+    let r = Model.finish(move m)?
+    assert r.now == 1.0
+    assert r.unfinished == 0
+}
+
+test "the trace names the sender of an interrupt" {
+    let m = struck_sleeper(.Cancel)
+    m.sim.trace.start()
+    m.run()
+    let lines = Model.finish(move m)?.trace.lines()
+    // Kind 4, urgent, process 0, detail: the sender's pid plus one.
+    assert lines[3] == "4010000000000000 U 4 4 0 - 2"
+}
+
+@budget(max_buffer_copies: 0)
+priv fn interrupts_within_copy_budget() -> u64 {
+    let m = Model.new<Soul>()
+    m.spawn(Soul.Sleeper { hold: 1000.0, reaction: .Rejoin })
+    for i in 0..200 {
+        m.spawn(Soul.Striker { target: 0, at: i.to_f64(), times: 2 })
+    }
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+@tag("native-only")
+test "the kernel copies no buffer while it delivers interrupts" {
+    // 201 starts, 200 holds of the strikers, 400 interrupts, the sleeper's hold
+    assert interrupts_within_copy_budget() == 802
+}

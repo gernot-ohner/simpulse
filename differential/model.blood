@@ -18,12 +18,18 @@ pub const RELEASE: u64 = 200
 /// Request a unit and hold for the duration, both at once. The first wake cancels the other
 /// wait, so the process goes on without a unit if the hold ends first.
 pub const RACE: u64 = 300
+/// Interrupt the process whose number stands in place of the resource, with the duration as
+/// the cause, unless it has ended or is the process itself. An interrupted process gives up
+/// what it waits for and goes on with its next step if the cause is even; if it is odd it
+/// goes back to waiting.
+pub const INTERRUPT: u64 = 400
 
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 
+// `count` is the number of processes in the model.
 @derive(Copy)
-priv struct Gen { state: u64 }
+priv struct Gen { state: u64, count: u64 }
 
 // A number below `n`. model.py draws the same numbers in the same order.
 priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
@@ -31,8 +37,13 @@ priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
     (g.state >> 33) % n
 }
 
-// Two times in three a hold of 0 to 3. Without one, the next step falls in the same wake.
+// One time in four an interrupt, then two times in three a hold of 0 to 3. Without a hold,
+// the next step falls in the same wake.
 priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
+    if g.pick(4) == 0 {
+        let target = g.pick(g.count)
+        program.push(INTERRUPT + 10 * target + g.pick(4))
+    }
     let d = g.pick(6)
     if d < 4 { program.push(HOLD + d) }
 }
@@ -74,12 +85,12 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
 
 /// The model of `seed`: three resources with one or two units, and two to five processes.
 pub fn generate(seed: u64) -> Blueprint {
-    let g = Gen { state: seed }
+    let g = Gen { state: seed, count: 0 }
     let capacities: Vec<u64> = []
     for _ in 0..3 { capacities.push(1 + g.pick(2)) }
     let programs: Vec<Vec<u64>> = []
-    let count = 2 + g.pick(4)
-    for _ in 0..count { programs.push(g.program()) }
+    g.count = 2 + g.pick(4)
+    for _ in 0..g.count { programs.push(g.program()) }
     Blueprint { capacities, programs }
 }
 
@@ -96,11 +107,12 @@ pub linear enum Hands {
     Two { outer: Held, inner: Held },
 }
 
-/// What a process waits for, as far as it has to know when it is woken.
+/// What a process waits for.
 @derive(Copy)
 pub enum Pending {
-    /// Its start, a hold or a grant.
-    One,
+    /// Its start.
+    Nothing,
+    One { wait: simpulse.Ticket },
     Race { ask: simpulse.Ticket, limit: simpulse.Ticket },
 }
 
@@ -169,7 +181,9 @@ priv const HELD: u64 = 0
 priv const GRANTED: u64 = 1
 priv const RELEASED: u64 = 2
 priv const GAVE_UP: u64 = 3
-priv const MARKS: [str; 4] = ["=", "+", "-", "~"]
+// This mark is followed by the cause and not by a resource.
+priv const STRUCK: u64 = 4
+priv const MARKS: [str; 5] = ["=", "+", "-", "~", "!"]
 
 impl simpulse.Process for Runner {
     // Notes why it was woken, then does steps until one has to wait. Each wake and each
@@ -199,8 +213,30 @@ impl simpulse.Process for Runner {
                     hands = Hands.take_up(move hands, Held { resource: resource.index, unit }, mut sim)
                 }
             }
+            .Interrupted { cause, .. } => {
+                sim.observe(last, (STRUCK * 10).to_f64() + cause)
+                if cause == 1.0 || cause == 3.0 {
+                    match pending {
+                        .Nothing => { assert false }
+                        .One { wait } => { assert sim.rejoin(wait) }
+                        .Race { ask, limit } => {
+                            assert sim.rejoin(ask)
+                            assert sim.rejoin(limit)
+                        }
+                    }
+                    return Runner { program, next, pending, hands }
+                }
+                match pending {
+                    .Nothing => { assert false }
+                    .One { wait } => { assert sim.cancel(wait) }
+                    .Race { ask, limit } => {
+                        assert sim.cancel(ask)
+                        // With a cause of 0 the limit is left to happen unheard.
+                        if cause == 2.0 { assert sim.cancel(limit) }
+                    }
+                }
+            }
         }
-        pending = .One
         while next < sim.series_len(program) {
             let code = sim.series_value(program, next).to_u64()
             let kind = code / 100 * 100
@@ -208,17 +244,21 @@ impl simpulse.Process for Runner {
             let duration = (code % 10).to_f64()
             next += 1
             if kind == HOLD {
-                sim.hold(pid, duration)
-                break
+                pending = .One { wait: sim.hold(pid, duration) }
+                return Runner { program, next, pending, hands }
             }
             if kind == REQUEST {
-                sim.request(simpulse.ResourceId { index: resource }, pid)
-                break
+                pending = .One { wait: sim.request(simpulse.ResourceId { index: resource }, pid) }
+                return Runner { program, next, pending, hands }
+            }
+            if kind == INTERRUPT {
+                if resource != pid && !sim.has_ended(resource) { sim.interrupt(resource, duration) }
+                continue
             }
             if kind == RACE {
                 let ask = sim.request(simpulse.ResourceId { index: resource }, pid)
                 pending = .Race { ask, limit: sim.hold(pid, duration) }
-                break
+                return Runner { program, next, pending, hands }
             }
             // A process that ran out of patience has no unit to give back.
             if hands.has(resource) {
@@ -226,6 +266,7 @@ impl simpulse.Process for Runner {
                 hands = Hands.let_go(move hands, resource, mut sim)
             }
         }
+        sim.end(pid, 0.0)
         Runner { program, next, pending, hands }
     }
 
@@ -244,8 +285,8 @@ impl simpulse.Process for Runner {
 
 /// Runs a model and returns its log: every wake of a process after its start and every
 /// release, in the order they happen. `p1.4+r2@7.0` says that step 4 of process 1 got a unit
-/// of resource 2 at time 7. The marks are `=` the end of a hold, `+` a grant, `-` a release
-/// and `~` patience that ran out. A model whose processes block one another ends early, and
+/// of resource 2 at time 7. The marks are `=` the end of a hold, `+` a grant, `-` a release,
+/// `~` patience that ran out and `!` an interrupt, followed by its cause. A model whose processes block one another ends early, and
 /// so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
@@ -256,7 +297,7 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let values: Vec<f64> = []
         for code in codes { values.push(code.to_f64()) }
         let program = m.sim.add_series(move values)
-        let _ = m.spawn(Runner { program, next: 0, pending: .One, hands: Hands.Empty })
+        let _ = m.spawn(Runner { program, next: 0, pending: .Nothing, hands: Hands.Empty })
     }
     m.run()
     let report = simpulse.Model.finish(move m)?
@@ -270,6 +311,8 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
         let time = o.time
         if code / 10 == HELD {
             log.push(" p$pid.$at$mark@$time")
+        } else if code / 10 == STRUCK {
+            log.push(" p$pid.$at$mark$resource@$time")
         } else {
             log.push(" p$pid.$at${mark}r$resource@$time")
         }

@@ -79,6 +79,9 @@ step "SimPy 4.1: event priorities"
 step "SimPy 4.1: withdrawing, interrupts, events, conditions"
 "$PYTHON" -I spike/simpy/waits.py
 
+step "SimPy 4.1: machines that break down, for machine_tests.blood"
+"$PYTHON" -I spike/simpy/machines.py
+
 step "the same queue in SimPy and in the state-machine prototype"
 "$BLOOD" build process_spike.main --release -o "$TMP/process_spike" 2>&1 | tail -1
 n=200000

@@ -10,6 +10,10 @@ pub enum Wake {
     /// A unit it requested is ready: `sim.collect()` hands it over. The ticket is the one
     /// that `sim.request` returned.
     Granted { resource: ResourceId, ticket: Ticket },
+    /// It was interrupted with `sim.interrupt`. `by` is the process that did it, or `.None`
+    /// if the interrupt came from outside a step. The process no longer waits for its holds;
+    /// its requests stay in their queues.
+    Interrupted { cause: f64, by: Option<u64> },
 }
 
 /// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
@@ -33,6 +37,11 @@ pub enum ModelError {
     ActsForOther { pid: u64, other: u64 },
     /// The step of process `pid` used a ticket of process `owner`.
     NotYourTicket { pid: u64, owner: u64 },
+    /// Something was asked of process `pid`, which has ended: to wait, to end again, or to
+    /// be interrupted.
+    EndedProcess { pid: u64 },
+    /// Process `pid` tried to interrupt itself.
+    SelfInterrupt { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
     BadSpawn { pid: u64 },
@@ -58,6 +67,7 @@ priv const KIND_FREED: u64 = 0
 priv const KIND_START: u64 = 1
 priv const KIND_HELD: u64 = 2
 priv const KIND_GRANTED: u64 = 3
+priv const KIND_INTERRUPTED: u64 = 4
 
 // `Sim.running` when no step is being executed.
 priv const NOBODY: u64 = std.u64.MAX
@@ -73,6 +83,12 @@ pub linear struct Sim {
     pub observations: Vec<Observation>,
     priv cal: Calendar<f64>,
     priv spawned: u64,
+    // By pid.
+    priv lives: Vec<Life>,
+    // By the calendar slot of a hold: the epoch of its process when it began to wait, or
+    // when it went back to waiting. The entry of any other slot means nothing.
+    priv hold_epochs: Vec<u64>,
+    priv blows: std.VecDeque<Blow>,
     // The process whose step is being executed, or NOBODY.
     priv running: u64,
     priv error: Option<ModelError>,
@@ -92,7 +108,7 @@ pub linear struct Sim {
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, running: NOBODY, error: .None, executed: 0, resources: [], series: [], asks: [], free_asks: [], next_ask: 0, delivered: NOTHING, closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_epochs: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], asks: [], free_asks: [], next_ask: 0, delivered: NOTHING, closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.
@@ -112,10 +128,13 @@ pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) -> Ticket {
             return void_ticket(pid)
         }
     }
+    for _ in sim.hold_epochs.len()..id.slot + 1 { sim.hold_epochs.push(0) }
+    sim.hold_epochs[id.slot] = sim.lives[pid].epoch
     Ticket { kind: ON_HOLD, owner: pid, serial: id.seq, slot: id.slot }
 }
 
-// Whether process `pid` can be made to wait now: it exists, and no other process is running.
+// Whether process `pid` can be made to wait now: it exists, has not ended, and no other
+// process is running.
 priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
     if pid >= sim.spawned {
         fault(mut sim, .UnknownProcess { pid })
@@ -123,6 +142,10 @@ priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
     }
     if sim.running != pid && sim.running != NOBODY {
         fault(mut sim, .ActsForOther { pid: sim.running, other: pid })
+        return false
+    }
+    if sim.lives[pid].ended {
+        fault(mut sim, .EndedProcess { pid })
         return false
     }
     true
@@ -145,6 +168,7 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
+    sim.lives.push(Life { epoch: 0, ended: false })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
 }

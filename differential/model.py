@@ -8,7 +8,7 @@ import sys
 import simpy
 
 MASK = (1 << 64) - 1
-HOLD, REQUEST, RELEASE, RACE = 0, 100, 200, 300
+HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
 
 
 class Gen:
@@ -20,6 +20,9 @@ class Gen:
         return (self.state >> 33) % n
 
     def pause(self, program):
+        if self.pick(4) == 0:
+            target = self.pick(self.count)
+            program.append(INTERRUPT + 10 * target + self.pick(4))
         d = self.pick(6)
         if d < 4:
             program.append(HOLD + d)
@@ -54,7 +57,8 @@ class Gen:
 def generate(seed):
     g = Gen(seed)
     capacities = [1 + g.pick(2) for _ in range(3)]
-    return capacities, [g.program() for _ in range(2 + g.pick(4))]
+    g.count = 2 + g.pick(4)
+    return capacities, [g.program() for _ in range(g.count)]
 
 
 class First(simpy.Event):
@@ -85,6 +89,7 @@ def leave(resource, request):
 def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
+    processes = []
     log = []
 
     def runner(pid, program):
@@ -95,32 +100,54 @@ def run(capacities, programs):
             def note(what):
                 log.append(f" p{pid}.{at}{what}@{float(env.now)}")
 
+            def wait(event):
+                """Yields `event`, again after an interrupt with an odd cause. Returns its
+                value, or None after an interrupt with an even cause."""
+                while True:
+                    try:
+                        return (yield event)
+                    except simpy.Interrupt as interrupt:
+                        note(f"!{interrupt.cause}")
+                        if interrupt.cause % 2 == 0:
+                            return None
+
             if kind == HOLD:
-                yield env.timeout(duration)
-                note("=")
+                if (yield from wait(env.timeout(duration, "over"))):
+                    note("=")
             elif kind == REQUEST:
-                held[r] = resources[r].request()
-                yield held[r]
-                note(f"+r{r}")
-            elif kind == RACE:
                 request = resources[r].request()
-                if (yield First(env, [request, env.timeout(duration)])) is request:
+                yield from wait(request)
+                # A grant has no value. An interrupt gets here only before the grant does.
+                if request.processed:
                     held[r] = request
                     note(f"+r{r}")
                 else:
                     leave(resources[r], request)
-                    note(f"~r{r}")
+            elif kind == RACE:
+                request = resources[r].request()
+                winner = yield from wait(First(env, [request, env.timeout(duration)]))
+                if winner is request:
+                    held[r] = request
+                    note(f"+r{r}")
+                else:
+                    leave(resources[r], request)
+                    if winner is not None:
+                        note(f"~r{r}")
+            elif kind == INTERRUPT:
+                if r != pid and processes[r].is_alive:
+                    processes[r].interrupt(duration)
             elif r in held:
                 note(f"-r{r}")
                 resources[r].release(held.pop(r))
 
     for pid, program in enumerate(programs):
-        env.process(runner(pid, program))
+        processes.append(env.process(runner(pid, program)))
     env.run()
     return "".join(log)
 
 
-NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}"}
+NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}",
+         INTERRUPT: "interrupt p{r} with {d}"}
 
 
 def show(seed):

@@ -160,6 +160,11 @@ priv fn Calendar.is_pending<T: Time + std.Copy + std.Storable>(c: Calendar<T>, e
     c.slots[e.slot] == e.event.seq + 1
 }
 
+// Whether the event with sequence number `seq`, which was given `slot`, is still pending.
+priv fn is_scheduled<T: Time + std.Copy + std.Storable>(c: Calendar<T>, slot: u64, seq: u64) -> bool {
+    slot < c.slots.len() && c.slots[slot] == seq + 1
+}
+
 /// Executes the next event: moves the clock to its time and returns it. At a stop it moves
 /// the clock to the stop's time and returns `Step.Stopped`.
 pub fn Calendar.step<T: Time + std.Copy + std.Storable>(mut c: Calendar<T>) -> Step<T> {
