@@ -3,7 +3,7 @@ namespace simpulse
 /// Names a container of a model. A call with one that the model does not have is the model error
 /// `UnknownContainer`.
 @derive(Copy, Eq, Show)
-pub struct ContainerId { pub index: u64 }
+pub struct ContainerId { priv index: u64 }
 
 // An amount of something, between nothing and `capacity`, and two first-in-first-out queues.
 // Unlike a resource, one event can serve several in a queue.

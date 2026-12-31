@@ -123,6 +123,10 @@ priv fn serve(mut sim, slot: u64)                                          // se
 
 **Capacities.** A store's is a `u64`, with `std.u64.MAX` for SimPy's infinite default. A container's is an `f64` and can be infinite.
 
+**Ids.** A `ResourceId`, `ContainerId` or `StoreId` that the model does not have is a model error (`UnknownResource` and so on), in every call that takes one. The index in an id is private, so an id of one kind cannot be made into one of another by hand. A model that keeps the numbers of its resources in a table, for example in a series, uses `r.number()` and `sim.resource_at(number)`, which checks the number.
+
+An id of *another model* is still accepted if this model has an object with that number. The operation then goes to the wrong object, without a word. To find it, each id would carry a number of its model. Tried on `examples/queue` with 10^6 customers, that costs 1.1% more instructions and 7% more memory, because process states hold ids. The price is not the obstacle. A model has no way to get a number that no other model has: Blood has no global counter, so `Model.new` would have to take the number as an argument, and two models with the same one would be as before. A program with several models at once, the only one that can make the mistake, is better served by a type of its own around each model's ids. The same holds for tickets and units.
+
 ## 5. What each type has to do
 
 All of them are built, as described here: `PriorityResource` and `PreemptiveResource` in `priority.blood`, `Container` in `container.blood`, `Store`, `FilterStore` and `PriorityStore` in `store.blood`. What follows is the specification they were built to.
