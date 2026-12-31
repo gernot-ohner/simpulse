@@ -1,0 +1,63 @@
+namespace shop
+
+linear enum Customer {
+    Arriving { clerks: simpulse.ResourceId, patience: f64, service: f64 },
+    Waiting { ask: simpulse.Ticket, limit: simpulse.Ticket, service: f64 },
+    Served { unit: simpulse.Unit },
+    Done,
+}
+
+impl simpulse.Process for Customer {
+    fn step(move c: Customer, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Customer>) -> Customer {
+        match move c {
+            .Arriving { clerks, patience, service } => {
+                let ask = sim.request(clerks, pid)
+                let limit = sim.hold(pid, patience)
+                sim.any_of(pid, [ask, limit])
+                Customer.Waiting { ask, limit, service }
+            }
+            .Waiting { ask, limit, service } => match sim.collect_for(ask) {
+                .Some(unit) => {
+                    sim.cancel(limit)
+                    sim.observe(pid, sim.now())
+                    sim.hold(pid, service)
+                    Customer.Served { unit }
+                }
+                .None => {
+                    sim.leave(ask)
+                    Customer.Done
+                }
+            },
+            .Served { unit } => {
+                sim.release(move unit)
+                Customer.Done
+            }
+            .Done => Customer.Done
+        }
+    }
+
+    fn close(move c: Customer, pid: u64, mut sim: simpulse.Sim) {
+        match move c {
+            .Served { unit } => sim.release(move unit),
+            .Arriving { .. } => {}
+            .Waiting { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// One clerk, service 6. Customer 1 gives up at 4; customer 2 has the patience and is served at 6.
+test "a customer without patience leaves the queue, and the next one is served" {
+    let m = simpulse.Model.new<Customer>()
+    let clerks = m.sim.add_resource(1)
+    m.spawn(Customer.Arriving { clerks, patience: 4.0, service: 6.0 })
+    m.spawn(Customer.Arriving { clerks, patience: 4.0, service: 6.0 })
+    m.spawn(Customer.Arriving { clerks, patience: 80.0, service: 6.0 })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    let served = ""
+    for o in report.observations { served.push("${o.key}@${o.value} ") }
+    assert served == "0@0.0 2@6.0 "
+    // The limit of customer 2 was cancelled. Otherwise the clock would have gone on to 80.
+    assert report.now == 12.0
+}

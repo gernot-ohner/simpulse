@@ -1,0 +1,22 @@
+namespace shop.calendar
+
+pub fn order() -> str fails { simpulse.BadDelay } {
+    let c: simpulse.Calendar<f64> = simpulse.Calendar.new()
+    c.schedule(3.0, .Normal, 0, 30)?
+    c.schedule(1.0, .Normal, 0, 10)?
+    c.schedule(2.0, .Normal, 0, 20)?
+    let out = ""
+    loop {
+        match c.step() {
+            .Event(e) => { out.push("${e.time}:${e.tag} ") }
+            .Stopped => { break }
+            .Empty => { break }
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.BadDelay } {
+    std.sys.Stdio.write_out(order()?)?
+    std.sys.Stdio.write_out("\n")?
+}

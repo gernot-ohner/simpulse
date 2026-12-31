@@ -1,0 +1,34 @@
+# Status and history
+
+What has been built, milestone by milestone, and what has not. The [README](../README.md) says how to use simpulse; its known limits are [there](../README.md#known-limits) too.
+
+The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+
+- M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](../spike/README.md).
+- M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
+- M2 is complete and merged into `main`. It has processes, a first-in-first-out `Resource`, and an example. The waiting times of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and the exact metamorphic relations built so far pass.
+- M3 is built. The library now has:
+  - SimPy's seven resource types: `Resource`, `PriorityResource`, `PreemptiveResource`, `Container`, `Store`, `FilterStore` and `PriorityStore`;
+  - giving up a wait, and so customers who renege;
+  - interrupts, signals (SimPy's `env.event()`), waiting for a process to end, and the conditions `any_of` and `all_of`.
+- M3 is compared with SimPy 4.1.2 in two ways. `differential/run.sh` runs 5,000 random models on both sides, and none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows; SimPy still gives every one of these logs. Two independent reviews of M3 are in [docs/reviews/](reviews/). The defects they found are fixed, except the limits on memory and speed. What remains of the first is under [Known limits](../README.md#known-limits), and the second is the subject of [performance.md](performance.md).
+- M4 is merged into `main`. The library now has:
+  - the generator MRG32k3a with streams and substreams, so that each source of randomness and each replication has numbers of its own. Its output equals a second implementation in Python, bit for bit;
+  - eleven distributions (`Dist`), drawn by inversion and checked against quantiles computed to 40 digits;
+  - the collectors `Tally`, `TimeWeighted` and `Counter`, and confidence intervals from Student's t (`Estimate`, `compare_paired`).
+- The first part of M5 is merged into `main`: experiments. An `Experiment` runs a model several times, in turn or on worker tasks, and gives an interval for each measure. The results are the same, bit for bit, for any number of workers. [docs/experiments.md](experiments.md) is the guide, and [examples/mmc/](../examples/mmc/) the example.
+- The rest of M5 is not built: model checking of protocols, and the job-shop and machine-repair examples of the spec.
+- The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
+
+## Milestones
+
+| Milestone | Content |
+| --- | --- |
+| M0 | Feasibility spike on the open questions (done) |
+| M1 | Event-scheduling core, naive reference kernel, trace (done) |
+| M2 | Process layer and `Resource` (complete) |
+| M3 | Remaining resource types, interrupts, condition events, SimPy harness (built) |
+| M4 | Generator, variates, statistics (done) |
+| M5 | Experiment runner (done), examples (one of three), WebAssembly build (done); model checking of protocols (not started) |
+
+Exit criteria for each are in [section 5 of the spec](spec.md#5-milestones).
