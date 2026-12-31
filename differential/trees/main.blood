@@ -1,5 +1,7 @@
-namespace fuzz
+namespace differential.trees
 
+/// blood run differential.trees.main -- FIRST_SEED COUNT FLAGS
+/// Prints one line per model, as trees.py does: the seed, then the log.
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
     let first = std.num.parse_u64(args[0])?

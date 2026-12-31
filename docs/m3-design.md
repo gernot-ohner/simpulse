@@ -235,7 +235,7 @@ Three rules exist so that records can be used again, and none has a counterpart 
 
 simpulse refuses two amounts that SimPy accepts for a container. A put or get of NaN waits for ever in SimPy. An infinite amount can wait for ever too, or, in a container without a limit, be served: after `put(inf)` and `get(inf)` the level is NaN, every comparison with it is false, and the container serves nobody again, without a word. Both are the model error `BadAmount`. An infinite *level*, from the start or by adding up, is allowed. It behaves as in SimPy: every draw is served, and no fill, because the room is `inf - inf`.
 
-Beyond SimPy: cancelling a hold, and waiting for several things without a condition.
+Beyond SimPy: waiting for several things without a condition, and cancelling a hold, a wait for a signal or for an end, or a condition. No condition hears of a wait that was cancelled, and a condition that was cancelled before it was decided kills none of those inside it. A process that gives up `inner | limit` with `sim.cancel` and goes on with `inner` is therefore resumed, where SimPy, which cannot give the outer condition up, lets it wait for ever once `limit` has happened. Without the `cancel` both do that (`differential/review_cases/07_outer_given_up.py`).
 
 ## 7. Records that are used again
 
@@ -281,4 +281,4 @@ The bits are in `marks.blood`, by serial number. A stretch of 4,096 numbers in w
 - A process that stops without `sim.end`. For the kernel it is alive.
 - The trace and the observations, if the model has them.
 
-**How it is tested.** `reuse_tests.blood` has a test for each row above and for each way in which a record could be taken too early; `differential/growth_tests.blood` measures the loops. `rough_tests.blood` runs random scripts with a search before every action and without any, and the logs must be equal. `differential/churn.sh` compares long models that have few things alive with SimPy, with pages of 256 and of 2.
+**How it is tested.** `reuse_tests.blood` has a test for each row above and for each way in which a record could be taken too early; `differential/growth_tests.blood` measures the loops. `rough_tests.blood` runs random scripts with a search before every action and without any, and the logs must be equal. `differential/churn.sh` compares long models that have few things alive with SimPy, with pages of 256 and of 2. `differential/trees.sh` compares models about conditions inside conditions, half of them with calls of `sim.cancel` that SimPy does not have; there `trees.py` takes the wait out of SimPy's callback lists by hand.
