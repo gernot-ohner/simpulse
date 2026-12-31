@@ -238,7 +238,6 @@ test "03 an interrupted process can go back to a part of its condition" {
     assert log_of(move m) == " 2:1.0@3.0"
 }
 
-@skip("3: UncollectedGrant")
 test "04 an interrupted process can pause before it goes back to a condition that has a unit" {
     let m = simpulse.Model.new<Actor>()
     let a = m.sim.add_resource(1)
@@ -261,7 +260,6 @@ test "05 an item stays with an inner condition that fired before the outer one w
     assert log_of(move m) == " 5:7.0@1.0"
 }
 
-@skip("3: the item is dropped, and nobody is told")
 test "06 an interrupted process can pause before it goes back to a condition that has an item" {
     let m = simpulse.Model.new<Actor>()
     let store = m.sim.add_store(1)

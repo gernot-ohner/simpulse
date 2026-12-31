@@ -45,7 +45,9 @@ pub enum ModelError {
     /// Process `pid` asked to hold for a negative or non-finite time.
     BadDelay { pid: u64 },
     /// Process `pid` was granted a unit of `resource` and did not collect it. The unit went
-    /// back to the resource.
+    /// back to the resource. If an interrupt took the process away from the condition that had
+    /// the unit, this comes when the process ends without it, or the model does and the
+    /// process waits for nothing that could bring it back.
     UncollectedGrant { pid: u64, resource: u64 },
     /// A resource with no units or a store without room was asked for.
     BadCapacity,
@@ -235,7 +237,7 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING })
+    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, kept: NOTHING })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
 }

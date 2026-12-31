@@ -420,8 +420,11 @@ test "an interrupt leaves it to the process to give back what a condition had co
     let w = wants_both(true)
     w.spawn(Chooser.Striker { at: 2.0, target: 1 })
     w.run()
-    assert w.sim.in_use(ResourceId { index: 0 }) == 0
-    assert fault_of(move w) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+    // Nothing is wrong until the model ends: the process could still go back to the condition.
+    assert w.sim.in_use(ResourceId { index: 0 }) == 1
+    assert w.sim.failure().is_none()
+    // Both units have come by then. The later one is found first.
+    assert fault_of(move w) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 1 })
 }
 
 test "the trace has a line for a condition" {

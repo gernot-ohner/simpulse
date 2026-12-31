@@ -117,6 +117,7 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) {
     set_link(mut sim, t, link)
     sim.groups[slot].members += 1
     if t.kind == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
+    if t.kind == ON_GROUP || is_parked(sim, t) { recall_kept(mut sim, t.owner) }
     if t.kind == ON_SIGNAL {
         step_out(mut sim, t.slot)
         line_up(mut sim, t.slot)
@@ -161,14 +162,28 @@ priv fn rob(mut sim: Sim, slot: u64) {
 // Whether the process waits for the condition, directly or through the conditions around it,
 // and that can end.
 priv fn is_live(sim: Sim, slot: u64) -> bool {
+    let g = sim.groups[outermost(sim, slot)]
+    (g.state == GroupState.Fired || (g.state == GroupState.Open && !g.dead)) && g.link == link_to(sim, g.owner)
+}
+
+// Whether an interrupt has taken the process away from the condition, or from the one around
+// it, and the process has not dealt with it since. The condition may be over.
+priv fn is_left(sim: Sim, slot: u64) -> bool {
+    let g = sim.groups[outermost(sim, slot)]
+    g.link != NO_LINK && g.link != link_to(sim, g.owner)
+}
+
+// Whether a unit or an item that comes now goes to the process by way of the condition: the
+// process waits for it, or can go back to it.
+priv fn collects(sim: Sim, slot: u64) -> bool {
+    let g = sim.groups[outermost(sim, slot)]
+    g.link != NO_LINK && (g.state == GroupState.Fired || (g.state == GroupState.Open && !g.dead))
+}
+
+priv fn outermost(sim: Sim, slot: u64) -> u64 {
     let at = slot
-    loop {
-        let g = sim.groups[at]
-        if g.link % 2 == 0 {
-            return (g.state == GroupState.Fired || (g.state == GroupState.Open && !g.dead)) && g.link == link_to(sim, g.owner)
-        }
-        at = g.link / 2
-    }
+    while sim.groups[at].link % 2 == 1 { at = sim.groups[at].link / 2 }
+    at
 }
 
 // Whether the condition can never be met any more, if it has not been decided. As in SimPy,
@@ -223,5 +238,10 @@ priv fn settle(mut sim: Sim, slot: u64) {
 priv fn cancel_group(mut sim: Sim, slot: u64) {
     let fired = sim.groups[slot].state == GroupState.Fired
     sim.groups[slot].state = if fired { .Dropped } else { .Over }
+    // What it has collected is the process's own from here on.
+    if sim.groups[slot].link % 2 == 0 {
+        sim.groups[slot].link = NO_LINK
+        recall_kept(mut sim, sim.groups[slot].owner)
+    }
     settle(mut sim, slot)
 }

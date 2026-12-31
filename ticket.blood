@@ -28,6 +28,8 @@ priv fn link_to(sim: Sim, pid: u64) -> u64 { 2 * sim.lives[pid].epoch }
 
 // The link of a wait that nobody hears of.
 priv const NO_LINK: u64 = std.u64.MAX - 1
+// The link of a get that is over and whose item nobody has heard of.
+priv const UNHEARD: u64 = std.u64.MAX - 3
 
 // The ticket of a wait that a model error prevented. It is over from the start.
 priv fn void_ticket(owner: u64) -> Ticket {
@@ -46,7 +48,11 @@ priv fn void_ticket(owner: u64) -> Ticket {
 /// SimPy such a unit is lost unless the program releases the request as well.
 ///
 /// The wait for a signal or for the end of a process is taken out of the line, and a
-/// condition is dissolved without cancelling its members. SimPy has neither call.
+/// condition is dissolved without cancelling its members. SimPy has neither call. What a
+/// condition has collected by then, the process has to collect or to leave in this step.
+///
+/// A process that has tried to cancel a request too late hears of the grant even if it was
+/// interrupted in a condition with it, and an item that nobody hears of is dropped after that.
 pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) { return false }
     if t.kind == ON_ASK { return cancel_ask(mut sim, t) }
@@ -80,7 +86,8 @@ pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
 
 /// Waits again for something the process was taken away from by an interrupt. Returns `false`
 /// if it is over; the process will not be woken for it and can go on in this step, as a
-/// SimPy process does that yields an event which has been processed. A wait that the process
+/// SimPy process does that yields an event which has been processed. It then collects the units
+/// and items (`sim.collect_for`, `sim.collect_item`) in this step. A wait that the process
 /// was not taken away from simply goes on. The ticket of another process is a model error,
 /// and so is waiting after the end.
 ///
@@ -88,7 +95,11 @@ pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
 /// condition gives the condition up.
 pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
-    if is_over(sim, t) { return t.kind == ON_SIGNAL && is_due(sim, t) }
+    if is_over(sim, t) {
+        if t.kind == ON_SIGNAL { return is_due(sim, t) }
+        tell_over(mut sim, t)
+        return false
+    }
     let link = link_of(sim, t)
     if link == link_to(sim, t.owner) || (link % 2 == 1 && is_live(sim, link / 2)) { return true }
     if t.kind == ON_GROUP && sim.groups[t.slot].robbed {
@@ -101,7 +112,21 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
         step_out(mut sim, t.slot)
         line_up(mut sim, t.slot)
     }
+    if t.kind == ON_GROUP { recall_kept(mut sim, t.owner) }
     true
+}
+
+// The process learns that the wait is over. If it was away until now, it has to collect what
+// the wait has brought in this step.
+priv fn tell_over(mut sim: Sim, t: Ticket) {
+    if is_parked(sim, t) && link_of(sim, t) == UNHEARD {
+        set_link(mut sim, t, NO_LINK)
+    } else if t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial && sim.groups[t.slot].link % 2 == 0 {
+        sim.groups[t.slot].link = NO_LINK
+    } else {
+        return
+    }
+    recall_kept(mut sim, t.owner)
 }
 
 // Whether the wait has happened or has been given up.
