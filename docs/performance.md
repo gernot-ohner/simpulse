@@ -8,7 +8,8 @@ fixes of two reviews. They are now merged with the kernel that has both. In this
 figures measured when the branch was made.
 
 For 1,000,000 customers in `examples/queue` the kernel executes 38 % fewer instructions than main and
-10 % fewer than M2, and takes about 120 ms where main takes about 260.
+10 % fewer than M2, and takes about 120 ms where main takes about 260. Since then the customers of the
+example end when they leave; see "Processes that end".
 
 ## Benchmarks
 
@@ -36,7 +37,8 @@ fan-out and made it about 30 % slower (see "Taken back").
 
 `bench/trace_tests.blood` compares a checksum of the trace, the report and the observations of
 each benchmark at a small size with the value from the untuned kernel. The numbers were recorded at
-`f66a18c`. Main gives the same ones: its fixes do not touch what these three models do.
+`f66a18c`. Main gives the same ones: its fixes do not touch what these three models do. The queue there is
+a copy of the example as it was, whose customers do not end. A second test compares the example with it.
 
 ## Results
 
@@ -214,7 +216,74 @@ signal again. The loops above do. Millions of instructions for 1,000,000 rounds,
 **So a model in which many processes end pays about 650 instructions more for each of them** once the
 first 256 have gone: the search, moving the state away, and one more look for each access.
 
-### What the compiler puts inline
+The next section has newer numbers for the first loop.
+
+## Processes that end
+
+Measured on 31 December 2026 on the branch `lab-engine`, which starts from `e8acdfa`, the kernel of the
+section above ("before"). The customers of `examples/queue` and of the live lab call `sim.end` now, and
+their types say `closes_quietly`. For 1,000,000 customers of the example, median of nine runs:
+
+| | time | peak memory |
+|---|---|---|
+| before; customers never end | 111 ms | 220.4 MB |
+| customers end, the same kernel | 186 ms | 92.8 MB |
+| customers end, the kernel now | 127 ms | 92.8 MB |
+| customers never end, the kernel now | 109 ms | – |
+
+An end is one more event and one more record for each customer. The rest of the loss was in the kernel, and
+these changes took most of it away:
+
+- An end that nobody waits for is told in `Model.execute` itself.
+- `Sim.end` looks up the record of its process only once. `park` and `unlink_parked` do so
+  once too.
+- `Sim.parked` counts the asks that nobody has collected. It is almost always 0 after a step, and then the
+  record of the process is not looked at.
+- `may_wait` is done at once if the process that asks is the one whose step it is.
+- A record of a process that is used again keeps its place in `Sim.ends`. There was a free list.
+- The search for pages that are over looks through the lists directly.
+
+Instructions, before and now:
+
+| | before | now | change |
+|---|---|---|---|
+| queue as it was, customers never end | 2.090 B | 2.010 B | −3.8 % |
+| queue, customers end | – | 2.533 B | |
+| renege | 3.640 B | 3.547 B | −2.6 % |
+| fan-out | 356.4 M | 341.4 M | −4.2 % |
+| single: hold | 319.0 M | 322.9 M | +1.2 % |
+| single: spawn | 371.7 M | 355.6 M | −4.3 % |
+| single: request | 746.9 M | 731.9 M | −2.0 % |
+| a process is spawned and ends, for each | 2,407 | 1,816 | −25 % |
+
+What is left is the event itself, and one look into the table of pages for each access to a process.
+
+## In the browser
+
+The engine of the live lab grew from 71,132 to 121,842 bytes with the records that are used again, and a run
+of 1,000,000 customers with 3 servers went from 321 to 363 ms (medians, `node`, the builds taking turns).
+Native programs did not get slower.
+
+**Time.** The work is the same. With `--lto full` the engine from before takes 306 ms and the one after it
+311. So the loss came from the limits of the default, thin LTO (see "What the compiler puts inline"): the new
+code went over them, and small functions on the way of every event became calls. `web/build.sh` now has
+`--opt 2 --lto full`. For the engine of today:
+
+| flags | bytes | 3 servers | 64 servers |
+|---|---|---|---|
+| none (`--opt 3`, thin) | 110,614 | 390 ms | 578 ms |
+| `--opt 2 --lto full` | 96,969 | 337 ms | 525 ms |
+| `--opt 3 --lto full` | 99,850 | 338 ms | 525 ms |
+| `--opt s --lto full` | 80,456 | 455 ms | 704 ms |
+
+**Size.** By commit: `8d8d4ed` (asks) +22.8 KB, `afb697b` (signals and conditions) +2.6, `de5a6fd` (pages of
+signals) +0.9, `919c136` (processes) +23.2, `ec6e2cc` +1.1. The search for asks was the largest single piece.
+Any request can start it, and it goes through the queues of all kinds, so a model with nothing but a resource
+got the code for containers and stores. Much of that was `std.VecDeque`, which turns a list round, once for
+each type in it. Containers and stores have the kernel's own `Fifo` for their queues now, and the search moves
+the entries inside its list.
+
+## What the compiler puts inline
 
 Small functions on the way of every event have `@inline(always)` now. Without it the instruction count of
 renege changed by up to 5 % after edits that had nothing to do with it. The compiler splits a program into
@@ -223,6 +292,11 @@ what is copied. What is beyond it is called, `@inline(always)` or not. So more h
 few too many, the loop that executes the events lost five small functions and renege rose by 4 %. What
 helped was to take hints from functions that are not on the way, and to write out the innermost ones by hand
 (`next_entry`). If a count jumps after a harmless change, look for calls to small functions in the loop first.
+
+**Do not put a function value into `Sim`.** With a field of a function type in it, no function that takes a
+`Sim` is copied into another part at all. A list of functions that sweep the queues of the kinds in use
+made the engine of the lab 17 KB smaller (before `Fifo`, see above), but the queue and the request loop rose by
+about 10 %, renege by 14 % and the fan-out by 23 %.
 
 ## Taken back
 
@@ -269,7 +343,10 @@ The work stopped after four failures in a row.
 - The short way in `enlist`, `Model.run` out of line, and the four inline helpers of the last table
   together. Each is small and safe, and just under the bar.
 - Make `Life` smaller again. `lost` is gone; `kept` is rarely used and could be in a table of its own.
-- Make it cheaper to use the record of a process again (see "Records that are used again").
+- Remember where the page of the latest processes is, so that most accesses need no look into the table of
+  pages. A guess is 10 of the 337 ms of the lab, at the price of one more thing to keep right.
+- The code for the queues of containers, stores and priorities is still in every program that makes a request.
+  Sweeping a queue when one of its entries is cancelled, and not from `more_asks`, would take it out.
 - Grant a free unit without putting the request into the queue first. In the queue benchmark only
   about 9 % of the requests find a free unit, so a less loaded model should be measured too.
 - Do not put a granted unit into the list of its process if the process collects it in the same step.
