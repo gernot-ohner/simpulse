@@ -148,6 +148,10 @@ for (const [servers, customers] of [[3, 1000000], [64, 1000000], [3, 2000000]]) 
     assert.equal(r.customers, customers);
     const mib = newest.memory.buffer.byteLength / 2 ** 20;
     console.log(`    ${r.ms.toFixed(0)} ms, memory ${mib.toFixed(0)} MiB`);
+    // The inputs and what each customer notes take 80 to 90 bytes for a customer. Nothing else may
+    // be kept of one that has left: its records took 128 more.
+    const each = newest.memory.buffer.byteLength / customers;
+    assert.ok(each <= 100, `${each.toFixed(0)} bytes for each customer`);
   });
 }
 
