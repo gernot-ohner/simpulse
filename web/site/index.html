@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live queue lab: simpulse in your browser</title>
+<meta name="description" content="Set the servers and rates of a waiting line, simulate it in your browser with simpulse, and see every waiting time checked against the exact queueing recursion.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e4654'/%3E%3Ccircle cx='7' cy='16' r='3.5' fill='%23ffc93c'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23ffc93c'/%3E%3Crect x='21.5' y='12' width='8' height='8' rx='1.5' fill='%2386d3e2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="lab.css">
+<script type="module" src="lab.js"></script>
+<noscript><style>.needs-script { display: none !important; }</style></noscript>
+</head>
+<body>
+<p class="mock-note" id="mock-note" hidden><strong>Mock engine.</strong> These numbers come from a JavaScript stand-in, not from simpulse.</p>
+
+<header class="band">
+  <div class="wrap">
+    <div class="intro">
+      <h1>Live queue lab</h1>
+      <p>simpulse is a library for simulating things that arrive, wait and get served. Here it runs in your browser: choose the servers and the rates, and it simulates every customer in the line. Each run is then checked, customer by customer, against the exact queueing recursion.</p>
+    </div>
+    <noscript><p class="no-script">This page runs a simulation in your browser, so it needs JavaScript. Turn it on and reload the page.</p></noscript>
+    <section class="moment needs-script" aria-label="The line at one moment">
+      <div id="lane" class="lane"></div>
+      <p class="moment-caption" id="moment-caption">Waiting for the first run.</p>
+      <div class="scrub">
+        <button type="button" id="play" disabled>Play the run</button>
+        <label for="moment">Moment</label>
+        <input type="range" id="moment" min="0" max="239" step="1" value="0" disabled>
+        <output id="moment-time" for="moment"></output>
+      </div>
+    </section>
+  </div>
+</header>
+
+<main class="wrap lab needs-script">
+  <form class="controls" id="controls" aria-label="Queue settings" novalidate>
+    <fieldset class="presets">
+      <legend>Start from</legend>
+      <div class="choices" id="presets"></div>
+    </fieldset>
+
+    <div class="field">
+      <label for="servers">Servers</label>
+      <div class="stepper">
+        <button type="button" data-step="-1" aria-label="One server fewer">−</button>
+        <input type="number" id="servers" min="1" max="12" step="1" value="3" inputmode="numeric" aria-describedby="servers-error">
+        <button type="button" data-step="1" aria-label="One server more">+</button>
+      </div>
+      <p class="field-error" id="servers-error" hidden></p>
+    </div>
+
+    <div class="field">
+      <label for="arrivalRate">Arrival rate</label>
+      <input type="number" id="arrivalRate" min="0.1" max="20" step="0.1" value="2.5" inputmode="decimal" aria-describedby="arrivalRate-hint arrivalRate-error">
+      <input type="range" id="arrivalRate-range" min="0.1" max="20" step="0.1" value="2.5" aria-label="Arrival rate, slider">
+      <p class="hint" id="arrivalRate-hint">Customers per time unit</p>
+      <p class="field-error" id="arrivalRate-error" hidden></p>
+    </div>
+
+    <div class="field">
+      <label for="serviceRate">Service rate</label>
+      <input type="number" id="serviceRate" min="0.1" max="20" step="0.1" value="1" inputmode="decimal" aria-describedby="serviceRate-hint serviceRate-error">
+      <input type="range" id="serviceRate-range" min="0.1" max="20" step="0.1" value="1" aria-label="Service rate, slider">
+      <p class="hint" id="serviceRate-hint">Customers per time unit, for each server</p>
+      <p class="field-error" id="serviceRate-error" hidden></p>
+    </div>
+
+    <div class="load">
+      <p><span>Traffic intensity ρ</span> <output id="rho" for="servers arrivalRate serviceRate"></output></p>
+      <div class="load-track" aria-hidden="true"><div id="rho-bar"></div></div>
+      <p class="load-notice" id="overload" role="status" hidden></p>
+    </div>
+
+    <fieldset>
+      <legend>Customers</legend>
+      <div class="choices sizes">
+        <label><input type="radio" name="customers" value="1000"><span>1,000</span></label>
+        <label><input type="radio" name="customers" value="10000" checked><span>10,000</span></label>
+        <label><input type="radio" name="customers" value="100000"><span>100,000</span></label>
+        <label><input type="radio" name="customers" value="1000000"><span>1,000,000</span></label>
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label for="seed">Seed</label>
+      <div class="seed">
+        <input type="number" id="seed" min="0" max="9007199254740991" step="1" value="1" inputmode="numeric" aria-describedby="seed-hint seed-error">
+        <button type="button" id="new-seed">New seed</button>
+      </div>
+      <p class="hint" id="seed-hint">The same seed repeats the same run</p>
+      <p class="field-error" id="seed-error" hidden></p>
+    </div>
+  </form>
+
+  <div class="output">
+    <p class="run-error" id="run-error" role="alert" hidden></p>
+
+    <div class="results" id="results" aria-busy="true">
+      <div class="proof">
+        <p class="verdict" id="verdict" role="status">Running the first simulation.</p>
+        <p class="speed" id="speed"></p>
+        <div class="progress" id="progress" aria-hidden="true"></div>
+      </div>
+
+      <section aria-labelledby="numbers-heading">
+        <h2 id="numbers-heading">Results</h2>
+        <dl class="numbers">
+          <div class="lead"><dt>Mean wait</dt><dd id="mean-wait">–</dd><dd class="theory" id="mean-wait-theory"></dd></div>
+          <div><dt>Had to wait</dt><dd id="waited">–</dd><dd class="theory" id="waited-theory"></dd></div>
+          <div><dt>Mean time in system</dt><dd id="system-time">–</dd><dd class="theory" id="system-time-theory"></dd></div>
+          <div><dt>Utilisation</dt><dd id="utilisation">–</dd><dd class="theory" id="utilisation-theory"></dd></div>
+          <div><dt>Longest wait</dt><dd id="max-wait">–</dd></div>
+        </dl>
+        <p class="caveat" id="caveat"></p>
+      </section>
+
+      <figure class="chart" id="in-system-figure">
+        <figcaption><h2>Customers in the system</h2><p id="in-system-summary"></p></figcaption>
+        <ul class="legend"><li><span class="swatch waiting"></span>Waiting</li><li><span class="swatch serving"></span>Being served</li><li><span class="swatch moment-key"></span>Moment shown above</li></ul>
+        <div class="plot" id="in-system"></div>
+        <details><summary>Show as a table</summary><div class="table"></div></details>
+      </figure>
+
+      <div class="pair">
+        <figure class="chart" id="histogram-figure">
+          <figcaption><h2>How long customers waited</h2><p id="histogram-summary"></p></figcaption>
+          <div class="plot" id="histogram"></div>
+          <details><summary>Show as a table</summary><div class="table"></div></details>
+        </figure>
+        <figure class="chart" id="running-mean-figure">
+          <figcaption><h2>The mean wait as customers add up</h2><p id="running-mean-summary"></p></figcaption>
+          <div class="plot" id="running-mean"></div>
+          <details><summary>Show as a table</summary><div class="table"></div></details>
+        </figure>
+      </div>
+    </div>
+  </div>
+</main>
+
+<section class="wrap about" aria-labelledby="about-heading">
+  <h2 id="about-heading">What you are looking at</h2>
+  <div class="about-text">
+    <p>One line, first come, first served, in front of identical servers. Gaps between arrivals and service times are random and exponentially distributed, which makes this an M/M/c queue. Its long-run averages have an exact formula, Erlang C, and each customer's wait has an exact recursion, Kiefer-Wolfowitz. So a simulation of it can be checked, not only believed.</p>
+    <p>The engine in this page is the simpulse library compiled to WebAssembly, a file of about 40 KB. simpulse is written in Blood.</p>
+    <p>It was compared against SimPy 4.1.2. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, native build), one million customers took about 185 ms, against about 5.5 s in SimPy.</p>
+    <p>The project is at an early stage. It has the event kernel, processes and a first-come-first-served resource. It does not yet have interrupts, priorities or stores.</p>
+  </div>
+</section>
+
+<footer class="wrap">simpulse — a discrete-event simulation library in Blood</footer>
+</body>
+</html>
