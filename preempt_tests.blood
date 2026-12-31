@@ -1,0 +1,357 @@
+namespace simpulse
+
+// PreemptiveResource: the rules of section 7 of docs/simpy-semantics.md, whose numbers are in
+// brackets. The processes are those of priority_tests.blood. The times are those of the logs in
+// differential/simpy_cases/expected, where there is a case for the rule.
+
+// Asks at `at` and works for `work`.
+priv fn enter(mut m: Model<Rival>, r: ResourceId, at: f64, priority: i64, preempt: bool, work: f64) {
+    let _ = m.spawn(Rival.Coming { at, bid: bid(r, priority, preempt, work) })
+}
+
+// The same, starting at time 0, with another reaction to a preemption.
+priv fn enter_as(mut m: Model<Rival>, r: ResourceId, priority: i64, work: f64, upshot: Upshot) {
+    let _ = m.spawn(Rival.Bidding { bid: Bid { r, priority, preempt: true, work, upshot } })
+}
+
+// Rules 7.6 and 7.7. The first resource is there to give the other one an index.
+test "a preemption tells the victim first and then grants, and keeps the unit in use" {
+    let m = Model.new<Rival>()
+    m.sim.trace.start()
+    m.sim.add_resource(5)
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 1.0, 5, true, 10.0)
+    enter(mut m, r, 3.0, 0, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@1.0 !0@3.0 1@3.0 -1@4.0 "
+    // Taken by process 1, had since 1.
+    assert same(noted(rep, LOST_UNIT), [101.0])
+    assert same(noted(rep, GLIMPSE + 1), [1.0])
+    // Urgent, kind 8, process 0, resource 1, by process 1, and before the grant.
+    let lines = rep.trace.lines()
+    assert lines[5].ends_with(" U 6 8 0 1 1")
+    assert lines[6].ends_with(" N 7 3 1 1 0")
+}
+
+// Rule 7.1.
+test "the user with the greatest key is preempted" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(3)
+    enter(mut m, r, 0.0, 9, true, 20.0)
+    enter(mut m, r, 1.0, 9, true, 20.0)
+    enter(mut m, r, 2.0, 5, true, 20.0)
+    enter(mut m, r, 3.0, 0, true, 20.0)
+    assert ran(played(move m)?) == "0@0.0 1@1.0 2@2.0 !1@3.0 3@3.0 -0@20.0 -2@22.0 -3@23.0 "
+}
+
+// Rules 7.1 and 7.4.
+test "a later request of the same priority does not preempt" {
+    let m = callers([0.0, 1.0], [5, 5], [true, true], true)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 1@5.0 -1@10.0 "
+}
+
+// Rule 7.1: with entirely equal keys neither preempts the other.
+test "a request with the same key does not preempt" {
+    let m = callers([1.0, 1.0], [5, 5], [true, true], true)
+    assert ran(played(move m)?) == "0@1.0 -0@6.0 1@6.0 -1@11.0 "
+}
+
+// Rule 7.2: processes 2 and 3 are both granted at 3.
+test "the time of the request and not that of the grant decides who is preempted" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    enter(mut m, r, 0.0, 5, true, 3.0)
+    enter(mut m, r, 0.0, 5, true, 3.0)
+    enter(mut m, r, 1.0, 5, true, 20.0)
+    enter(mut m, r, 2.0, 5, true, 20.0)
+    enter(mut m, r, 4.0, 0, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 1@0.0 -0@3.0 -1@3.0 2@3.0 3@3.0 !3@4.0 4@4.0 -4@5.0 -2@23.0 "
+    assert same(noted(rep, LOST_UNIT + 3), [403.0])
+}
+
+// Rule 7.3.
+test "of users with equal keys the one granted first is preempted" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    enter(mut m, r, 0.0, 5, true, 20.0)
+    enter(mut m, r, 0.0, 5, true, 20.0)
+    enter(mut m, r, 1.0, 0, true, 20.0)
+    assert ran(played(move m)?) == "0@0.0 1@0.0 !0@1.0 2@1.0 -1@20.0 -2@21.0 "
+}
+
+// Rule 7.4, second half.
+test "at the same priority and instant a request that preempts beats one that does not" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Rival.Bidding { bid: bid(r, 5, false, 5.0) })
+    m.spawn(Rival.Bidding { bid: bid(r, 5, true, 5.0) })
+    assert ran(played(move m)?) == "!0@0.0 1@0.0 -1@5.0 "
+}
+
+// Rule 7.5.
+test "a request that does not preempt waits, and can be preempted as a user" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 0.0, 9, true, 5.0)
+    enter(mut m, r, 1.0, 1, false, 5.0)
+    enter(mut m, r, 7.0, 0, true, 5.0)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 1@5.0 !1@7.0 2@7.0 -2@12.0 "
+}
+
+// Rule 7.8. The new request of process 0 has the time 2 and goes behind that of process 1.
+test "a victim that asks again after a preemption goes to the end of its priority" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 5, 6.0, .Retry)
+    enter(mut m, r, 1.0, 5, true, 1.0)
+    enter(mut m, r, 2.0, 0, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 !0@2.0 2@2.0 -2@3.0 1@3.0 -1@4.0 0@4.0 -0@10.0 "
+    assert same(noted(rep, GLIMPSE), [1.0, 21.0])
+}
+
+// Rule 7.8. Process 0 gives a unit back at 10 that it lost at 3. Process 2 has waited since 4,
+// and is served when process 1 is done.
+test "releasing a unit after its preemption frees nothing" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 5, 10.0, .GoOn)
+    enter(mut m, r, 3.0, 0, true, 20.0)
+    enter(mut m, r, 4.0, 9, true, 1.0)
+    m.run_until(11.0)
+    assert m.sim.in_use(r) == 1
+    assert m.sim.queue_len(r) == 1
+    assert ran(played(move m)?) == "0@0.0 !0@3.0 1@3.0 -0@10.0 -1@23.0 2@23.0 -2@24.0 "
+}
+
+// Rule 7.9. Process 1 has the unit of `other` until 8. Process 2 waits for it and has a unit
+// of `r`, which process 3 takes away at 1.
+test "a preemption leaves the victim's request for another resource in its queue" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    let other = m.sim.add_priority_resource(1)
+    enter_as(mut m, other, 0, 8.0, .Leave)
+    m.spawn(Rival.Reaching { bid: bid(r, 5, true, 0.0), other })
+    enter(mut m, r, 1.0, 0, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 !1@1.0 2@1.0 -2@2.0 -0@8.0 1@8.0 "
+    assert same(noted(rep, GLIMPSE + 1), [11.0])
+}
+
+// Rule 7.10, twice.
+test "a victim that is preempted before it heard of its grant never hears of it" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    for priority in [9i64, 5, 0] { enter_as(mut m, r, priority, 0.0, .Leave) }
+    let rep = played(move m)?
+    assert ran(rep) == "!0@0.0 !1@0.0 2@0.0 -2@0.0 "
+    assert same(noted(rep, LOST_UNIT), [100.0])
+    assert same(noted(rep, LOST_UNIT + 1), [200.0])
+    // Three starts, two preemptions, a grant and the end of the work.
+    assert rep.events == 7
+    assert rep.units_reclaimed == 0
+}
+
+// Rule 7.10. In SimPy a victim that yields its request again is resumed by the event of the
+// grant, although it has no unit any more. Its release frees nothing.
+test "a victim that goes back to a request after a preemption is granted a unit that is gone" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 9, 3.0, .GoOn)
+    enter_as(mut m, r, 0, 5.0, .Leave)
+    m.run_until(4.0)
+    assert m.sim.in_use(r) == 1
+    assert ran(played(move m)?) == "!0@0.0 0@0.0 1@0.0 -0@3.0 -1@5.0 "
+}
+
+test "a victim can cancel its request after a preemption" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 9, 3.0, .Cancel)
+    enter_as(mut m, r, 0, 5.0, .Leave)
+    assert ran(played(move m)?) == "!0@0.0 1@0.0 -1@5.0 "
+}
+
+test "a victim that heard of no grant does not wait after the preemption" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    for _ in 0..2 { m.spawn(Rival.Idle) }
+    m.sim.request_with(r, 0, 9, true)
+    m.sim.request_with(r, 1, 0, true)
+    // Everything of time 0 but the normal events: the starts and the preemption.
+    assert m.run_until(0.0) == 3
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+test "a victim that goes back to its request after a preemption waits for it" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 9, 3.0, .GoOn)
+    enter_as(mut m, r, 0, 5.0, .Leave)
+    // The starts, and then the preemption, which is made after the first stop. The events of the
+    // grants are left.
+    assert m.run_until(0.0) == 2
+    assert m.run_until(0.0) == 1
+    assert Model.finish(move m)?.unfinished == 2
+}
+
+// Rule 7.11. At 5 the hold of process 0 comes first, and process 1 is done, but its hold is
+// still on the event list.
+test "a victim whose work ends at the instant of the preemption is preempted" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 5.0, 0, true, 0.0)
+    enter_as(mut m, r, 5, 5.0, .Leave)
+    assert ran(played(move m)?) == "1@0.0 !1@5.0 0@5.0 -0@5.0 "
+}
+
+// Rule 7.12.
+test "a request that would preempt waits behind a better one that would not" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 0.0, 9, true, 10.0)
+    enter(mut m, r, 1.0, 1, false, 10.0)
+    enter(mut m, r, 2.0, 5, true, 10.0)
+    enter(mut m, r, 3.0, 0, true, 10.0)
+    assert ran(played(move m)?) == "0@0.0 !0@3.0 3@3.0 -3@13.0 1@13.0 -1@23.0 2@23.0 -2@33.0 "
+}
+
+// Rule 7.13. Process 3 is the head of the queue from 3 on and preempts process 1 at 4, in the
+// call of process 4.
+test "a request preempts late, when an unrelated request scans the queue" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    enter(mut m, r, 0.0, 5, true, 3.0)
+    enter(mut m, r, 0.0, 5, true, 20.0)
+    enter(mut m, r, 1.0, 0, false, 20.0)
+    enter(mut m, r, 2.0, 1, true, 1.0)
+    enter(mut m, r, 4.0, 9, true, 1.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 1@0.0 -0@3.0 2@3.0 !1@4.0 3@4.0 -3@5.0 4@5.0 -4@6.0 -2@23.0 "
+    // The winner is process 3 and not process 4.
+    assert same(noted(rep, LOST_UNIT + 1), [300.0])
+}
+
+// Rule 7.13. Process 0 loses its unit at 1 and gives it back at 4. That frees nothing, and
+// process 4, the head since 3, preempts process 1.
+test "a request preempts late, when a release that frees nothing scans the queue" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    enter_as(mut m, r, 5, 4.0, .GoOn)
+    enter_as(mut m, r, 5, 20.0, .Leave)
+    enter(mut m, r, 1.0, 0, true, 2.0)
+    enter(mut m, r, 1.5, 0, false, 20.0)
+    enter(mut m, r, 2.0, 1, true, 20.0)
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 1@0.0 !0@1.0 2@1.0 -2@3.0 3@3.0 -0@4.0 !1@4.0 4@4.0 -3@23.0 -4@24.0 "
+}
+
+// Rules 7.8, 7.10 and 7.13: as before, but process 0 never heard of its grant. It gives the
+// request up at 4, when the event of the grant is long over.
+test "leaving a request after a preemption scans the queue, however late" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    enter_as(mut m, r, 9, 4.0, .LeaveLater)
+    enter_as(mut m, r, 5, 20.0, .Leave)
+    enter_as(mut m, r, 0, 3.0, .Leave)
+    enter(mut m, r, 1.0, 0, false, 20.0)
+    enter(mut m, r, 2.0, 1, true, 20.0)
+    assert ran(played(move m)?) == "!0@0.0 1@0.0 2@0.0 -2@3.0 3@3.0 !1@4.0 4@4.0 -3@23.0 -4@24.0 "
+}
+
+// The same within one instant. At 3 process 2 gives its unit back, process 4 gets it and loses
+// it to process 5, and processes 6, 7 and 8 queue up; then process 3 gives its unit back. Three
+// release events follow. The first serves process 6. The second is the one of process 4, which
+// left its request, and process 7 preempts. The third lets process 8 preempt.
+test "leaving a request right after a preemption scans the queue once" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(4)
+    for work in [30.0f64, 40.0, 3.0] { enter_as(mut m, r, 5, work, .Leave) }
+    m.spawn(Rival.Straying { first: 1.0, second: 1.0, bid: bid(r, 0, true, 1.0) })
+    let queue: Vec<(i64, bool)> = [(9, true), (0, true), (0, false), (1, true), (1, true)]
+    for (priority, preempt) in queue {
+        m.spawn(Rival.Straying { first: 1.0, second: 2.0, bid: bid(r, priority, preempt, 50.0) })
+    }
+    // Process 3 begins to work at 2, so its hold is younger than those that end in a request.
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 1@0.0 2@0.0 3@2.0 -2@3.0 !4@3.0 -3@3.0 5@3.0 !0@3.0 !1@3.0 6@3.0 7@3.0 8@3.0 -5@53.0 -6@53.0 -7@53.0 -8@53.0 "
+}
+
+// Rule 7.14: process 0 has ended with its unit. As in SimPy the unit is free and the request
+// is still in the queue.
+test "preempting a process that has ended is a model error" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Rival.Hoarder { bid: bid(r, 5, true, 0.0) })
+    enter(mut m, r, 1.0, 0, true, 1.0)
+    m.run()
+    assert m.sim.in_use(r) == 0
+    assert m.sim.queue_len(r) == 1
+    assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 0 })
+}
+
+// Rule 7.14: process 0 asks for something else and is itself the victim of process 2, which
+// has been the head of the queue since 3.
+test "a preemption of the running process is a model error" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(2)
+    m.spawn(Rival.Twin { r, greedy: true })
+    enter(mut m, r, 1.0, 0, false, 20.0)
+    enter(mut m, r, 2.0, 1, true, 20.0)
+    m.run()
+    assert m.sim.now() == 4.0
+    assert m.sim.in_use(r) == 1
+    assert m.sim.queue_len(r) == 2
+    assert fault_of(move m) == .Some(ModelError.SelfInterrupt { pid: 0 })
+}
+
+// Process 0 asks for both units at 0 and gets the first. Process 1 has the second until 5, and
+// process 2 takes the first away at 2.
+priv fn pair(upshot: Upshot, at: f64) -> Model<Rival> {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    let other = m.sim.add_priority_resource(1)
+    enter_as(mut m, other, 0, 5.0, .Leave)
+    m.spawn(Rival.Pairing { bid: Bid { r, priority: 5, preempt: true, work: 0.0, upshot }, other })
+    if at == 0.0 { enter_as(mut m, r, 0, 9.0, .Leave) } else { enter(mut m, r, at, 0, true, 9.0) }
+    m
+}
+
+test "a preemption takes a unit away that waits for its condition" {
+    for at in [0.0f64, 2.0] {
+        assert ran(played(pair(.Leave, at))?) == if at == 0.0 { "!1@0.0 0@0.0 2@0.0 -0@5.0 -2@9.0 " } else { "0@0.0 !1@2.0 2@2.0 -0@5.0 -2@11.0 " }
+    }
+}
+
+// SimPy has the request in the result of the condition all the same. Giving the lost unit back
+// frees nothing: process 2 has it until it is done.
+test "a condition brings the unit it had before the preemption" {
+    for at in [0.0f64, 2.0] {
+        let m = pair(.GoOn, at)
+        m.run_until(6.0)
+        assert m.sim.in_use(ResourceId { index: 0 }) == 1
+        assert ran(played(move m)?) == if at == 0.0 { "!1@0.0 0@0.0 2@0.0 -0@5.0 1@5.0 1@5.0 -2@9.0 " } else { "0@0.0 !1@2.0 2@2.0 -0@5.0 1@5.0 1@5.0 -2@11.0 " }
+    }
+}
+
+// Nobody loses anything if such a unit is not collected.
+test "a unit lost to a preemption need not be collected" {
+    for at in [0.0f64, 2.0] {
+        let m = pair(.Cancel, at)
+        m.run()
+        assert m.sim.in_use(ResourceId { index: 0 }) == 0
+        assert m.sim.failure() is .None
+        assert Model.finish(move m)?.units_reclaimed == 0
+    }
+}
+
+// At 1 process 0 has a unit that is no longer good, and process 1 has the real one.
+test "a unit lost to a preemption is not counted as taken back" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter_as(mut m, r, 5, 10.0, .GoOn)
+    enter(mut m, r, 0.5, 0, true, 10.0)
+    m.run_until(1.0)
+    assert Model.finish(move m)?.units_reclaimed == 1
+}

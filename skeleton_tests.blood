@@ -187,24 +187,18 @@ test "a preemption takes the process away from its hold and says who did it" {
 
 // Every function of a type that is not built ends the run with the same error.
 test "the types that are not built say so" {
-    for i in 0..11 {
+    for i in 0..8 {
         let m = Model.new<Actor>()
         let s = StoreId { index: 0 }
         m.spawn(Actor.Gone)
         match i {
-            0 => { assert m.sim.in_use(m.sim.add_priority_resource(1)) == 0 }
-            1 => { assert m.sim.in_use(m.sim.add_preemptive_resource(1)) == 0 }
-            2 => {
-                let r = m.sim.add_resource(1)
-                m.sim.request_with(r, 0, 3, true)
-            }
-            3 => { assert m.sim.stored(m.sim.add_store(5)) == 0 }
-            4 => { assert m.sim.stored(m.sim.add_filter_store(5)) == 0 }
-            5 => { assert m.sim.stored(m.sim.add_priority_store(5)) == 0 }
-            6 => { m.sim.put(s, Item { key: 1.0, handle: 0 }, 0) }
-            7 => { m.sim.get(s, 0) }
-            8 => { m.sim.get_where(s, .KeyIs { key: 1.0 }, 0) }
-            9 => { m.sim.get_where(s, .KeyBetween { low: 1.0, high: 2.0 }, 0) }
+            0 => { assert m.sim.stored(m.sim.add_store(5)) == 0 }
+            1 => { assert m.sim.stored(m.sim.add_filter_store(5)) == 0 }
+            2 => { assert m.sim.stored(m.sim.add_priority_store(5)) == 0 }
+            3 => { m.sim.put(s, Item { key: 1.0, handle: 0 }, 0) }
+            4 => { m.sim.get(s, 0) }
+            5 => { m.sim.get_where(s, .KeyIs { key: 1.0 }, 0) }
+            6 => { m.sim.get_where(s, .KeyBetween { low: 1.0, high: 2.0 }, 0) }
             _ => { m.sim.get_where(s, .HandleIs { handle: 1 }, 0) }
         }
         m.run()
