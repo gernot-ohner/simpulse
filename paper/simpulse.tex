@@ -1,0 +1,796 @@
+% First draft. Build with `latexmk simpulse.tex`; see README.md.
+% Every measured number is a macro from numbers.tex, which measure.sh writes.
+% A comment "SRC: path" names the document in the repository that a statement or number is from.
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.7cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\input{numbers}
+
+\newcommand{\todo}[1]{\textcolor{red!75!black}{\textsf{\small[TODO: #1]}}}
+\newcommand{\quiet}{\todo{re-measure on a quiet machine}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\simpulse}{simpulse}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\lstdefinelanguage{Blood}{
+  morekeywords={match,move,mut,fn,let,if,else,return,enum,linear,impl,for,in,priv,pub,struct},
+  morecomment=[l]{//}, morestring=[b]"}
+\lstset{basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true,
+  commentstyle=\itshape\color{black!60}, keywordstyle=\bfseries, showstringspaces=false,
+  frame=tb, framerule=0.3pt, aboveskip=0.8em, belowskip=0.8em, captionpos=b}
+\captionsetup{font=small,labelfont=bf}
+
+\title{simpulse: A Discrete-Event Simulation Library in Blood,\\ Compared Event for Event with SimPy%
+\thanks{\todo{title to be confirmed by the author}}}
+\author{Gernot Ohner\thanks{\todo{affiliation and contact address}}}
+\date{Draft of 31 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+\simpulse{} is a library for process-based discrete-event simulation, written in Blood, a new systems
+language that is still pre-alpha. It provides the seven resource types of SimPy, interrupts, condition
+events, random-number streams, and an experiment runner. Processes are explicit state machines, because
+compiled Blood has no coroutines. The library aims to execute the same events as SimPy~4.1.2 in the same
+order, including the order of events at one instant, and this paper is mainly about how we test that
+aim. We compare random models with SimPy event for event, check queues against the Lindley and
+Kiefer--Wolfowitz recursions with exact equality, use metamorphic relations and a naive reference
+kernel, and plant faults to measure what each check can notice. No single check sufficed: the exact
+queueing oracles passed on a version of the library that ordered resource grants differently from SimPy
+in 1{,}649 of 5{,}000 random models. In the current version, \DiffModels{} random models with
+\DiffEntries{} log entries show no difference. Recording SimPy's behaviour for the comparison also
+produced a list of 19 behaviours of SimPy that look accidental. On one single-server queue, the only
+model on which we compare speed, SimPy under CPython retires about \QueueInstrRatio{} times as many
+instructions as \simpulse{}. We state the deliberate differences from SimPy and what we have not verified.
+\end{abstract}
+
+\section{Introduction}
+
+A discrete-event simulation library is hard to test from its output. A model is usually written because
+nobody knows the right answer, so a wrong answer does not announce itself; this is the oracle
+problem~\cite{weyuker1982testing,barr2015oracle}. Agreement with queueing theory helps less than one
+might hope. A kernel that breaks ties in the wrong order, or a resource that occasionally grants a unit
+out of turn, can still produce a mean waiting time within the confidence interval of an M/M/1 formula.
+
+A reimplementation is in a better position than a new design. If a library intends to behave as an
+existing one does, the existing one is an oracle for every model that both can express. The intention
+must then be stated precisely enough to be refuted. For \simpulse{} we state it as follows: for a model
+that uses only constructs both libraries have, and outside a documented list of exceptions
+(Section~\ref{sec:differences}), every process is resumed at the same simulated times, for the same
+reasons and in the same order relative to all other processes as in SimPy~4.1.2~\cite{simpy}.
+\emph{Order} includes the order of events that share a timestamp, which decides who gets a resource
+when two processes ask for it at once.
+
+This paper describes the library and the evidence for that statement. Its contributions are:
+\begin{enumerate}
+\item The design of a process-based simulation library in a language without coroutines, garbage
+  collection or stored closures, in which a unit of a resource is a linear value that a model cannot
+  forget to release without a compile error (Section~\ref{sec:design}).
+\item A combination of six kinds of check (differential, exact oracle, metamorphic, reference
+  implementation, statistical, planted faults), with an account of what each one notices that the others miss and
+  which defects each one found in practice (Section~\ref{sec:faithful}).
+\item A catalogue of 19 behaviours of SimPy~4.1.2 that look accidental, each with a script that
+  reproduces it (Section~\ref{sec:simpy}).
+\item Measurements with their conditions, and one script that regenerates them
+  (Section~\ref{sec:evaluation} and Appendix~\ref{sec:reproduce}).
+\end{enumerate}
+
+\paragraph{How the library was built.}
+\todo{The author decides whether this paragraph stays, moves or goes; arXiv asks authors to report
+significant use of generative AI in the work.}
+% SRC: git log edf7434..7ebd818 (dates, co-author lines); docs/reviews/
+The repository's first commit is dated 30~December 2026 and the version described here 31~December 2026.
+AI coding agents (Anthropic's Claude models, named as co-authors in the commit messages) wrote most of
+the code, tests and documentation under the direction of the human author, largely test-first. Other
+agents, which had not written the code, reviewed it; their reports are in the repository. Those reviews
+found defects that the existing tests had passed (Section~\ref{sec:found}). An AI agent also wrote the
+first draft of this paper. We mention this because it bears on the evidence: code and tests that come
+from the same source may share misunderstandings (Section~\ref{sec:threats}).
+
+\section{Background}
+
+\subsection{SimPy's model of time and processes}
+\label{sec:simpy-model}
+
+% SRC: docs/simpy-semantics.md "Common ground"; simpy/core.py 163-212, simpy/resources/base.py 41-55, 217-280
+SimPy is a process-based simulation framework for Python~\cite{simpy,zinoviev2024simpy}; in the
+terminology of Nance~\cite{nance1981time} and of standard texts~\cite{law2015simulation,banks2010discrete}
+it takes the process-interaction view. A process is a generator. It yields an event and is resumed when
+that event is processed. The environment keeps a heap of entries (time, priority, sequence number,
+event), and each step removes the smallest one, advances the clock and runs the event's callbacks in the
+order in which they were attached.
+
+Three details of this scheme matter for a reimplementation.
+\begin{itemize}
+\item \emph{Triggering is not processing.} Granting a request puts an event on the heap at the current
+  time. The process that asked is resumed when that event is reached, after everything already ahead of
+  it at the same instant.
+\item \emph{A release is an event too.} It frees the unit at once, but the next request in the queue is
+  granted only when the release event is processed, and then only one.
+\item \emph{Only three things are urgent}, that is, ordered before normal events of the same time: the
+  start of a process, the delivery of an interrupt, and the stop of \code{run(until=t)}.
+\end{itemize}
+These rules are visible in models, not only in traces. Suppose a process releases one resource, pauses
+for zero time and requests a second, while another process waits for the first and then wants the second
+as well. The rules decide which of them gets the second resource. After missing one of them in the
+first resource type (Section~\ref{sec:found}), we recorded SimPy's rules as numbered statements, each with
+its source lines and a runnable case, before building the remaining constructs.
+Schriber et al.~\cite{schriber2017inside} show how simulation packages differ in such details.
+
+\subsection{Four properties of Blood that shaped the design}
+\label{sec:blood}
+
+Blood~\cite{blood} is a systems language that compiles to native code and WebAssembly. It has ownership
+checking without a garbage collector and declares services and failures in function types. Its developers
+describe it as early pre-alpha and promise no compatibility before version~1.0. We used version
+\BloodVersion{}. Four of its properties shaped the library.
+% SRC: docs/spec.md 3.3 and OPEN-1, OPEN-4, OPEN-5 (no fibers; functions with captures not stored), 3.5 (linear), OPEN-11 (no generic traits), 7 (risks)
+\begin{enumerate}
+\item \emph{No suspended functions in compiled code.} There is no counterpart to a Python generator. A
+  task of Blood's standard library occupies a thread; on our machine at most 253 could block at once.
+\item \emph{Stored functions capture nothing.} The event list therefore cannot hold callbacks, and a
+  store cannot hold a user-written predicate that refers to local data.
+\item \emph{Linear types.} A value of a type marked \code{linear} must be consumed exactly once, and the
+  compiler rejects a program that drops one.
+\item \emph{No generic traits.} The process interface cannot be parameterized over the type of time, of
+  items, or of shared model data.
+\end{enumerate}
+
+\section{Design}
+\label{sec:design}
+
+The library has \LibraryLines{} lines of code without tests, and \TestLines{} lines of tests, not
+counting blank lines and comment lines.
+
+\subsection{Calendar}
+
+% SRC: docs/spec.md 3.1-3.3; docs/performance.md (heap entries, events at the current time)
+The lower layer is an event list. An entry is plain data: time, priority, sequence number, the number of
+the thing to wake and a tag that says why. Entries execute in the order (time, priority, sequence), which
+is SimPy's rule. Events for the current time go into
+first-in-first-out queues and skip the binary heap. Cancellation is lazy. The calendar is generic over
+its time type: IEEE doubles, as in SimPy, or 64-bit integer ticks. The process layer exists for doubles
+only, because of property~4 above.
+
+\subsection{Processes as state machines}
+
+A process is a value of a type that the model defines, usually an enumeration with one variant for each
+point at which the process waits. The kernel takes the state out of its table, passes it to the model's
+\code{step} function with the reason for the wake, and stores the state that \code{step} returns.
+Listing~\ref{lst:simpy} shows a SimPy customer and Listing~\ref{lst:blood} the corresponding states in
+\simpulse{}.
+
+\begin{lstlisting}[language=Python, float=t, caption={A customer of a single-server queue in SimPy
+(from \texttt{spike/simpy/gg1.py}).}, label=lst:simpy]
+def customer(i):
+    arrived = env.now
+    with server.request() as req:
+        yield req
+        waits[i] = env.now - arrived
+        yield env.timeout(services[i])
+\end{lstlisting}
+
+\begin{lstlisting}[language=Blood, float=t, caption={The same customer in \simpulse{}
+(from \texttt{examples/queue/bank.blood}). Each arm handles one state and returns the next.},
+label=lst:blood]
+.Arriving { id, service, server } => {
+    sim.request(server, pid)
+    Actor.Queued { id, arrived: sim.now(), service }
+}
+.Queued { id, arrived, service } => match sim.collect() {
+    .Some(unit) => {
+        sim.observe(id, sim.now() - arrived)
+        sim.hold(pid, service)
+        Actor.Serving { unit }
+    }
+    .None => Actor.Queued { id, arrived, service }
+},
+.Serving { unit } => {
+    sim.release(move unit)
+    sim.end(pid, 0.0)
+    Actor.Done
+}
+\end{lstlisting}
+
+This is the main cost of the design. The SimPy version reads from top to bottom; the \simpulse{} version
+must name every waiting point and carry the values that survive it. The gain is that a waiting process
+costs only its own state, and that every state in which something can go wrong is written down.
+
+One property of the compiler forced a rule on model authors. When Blood~\BloodVersion{} takes apart a
+state that contains a linear value, it copies every owned buffer in the state except the one bound last.
+A first version of our example kept its input lists in the state of the arrival process, and one million
+customers took 432\,s because every arrival copied both lists. % SRC: docs/spec.md 3.5 "Input series"
+Lists of numbers therefore live in the simulation state, and the test suite fails if the example copies
+more buffers than the two it copies on purpose.
+
+\subsection{Resources with linear units}
+
+A unit of a resource is a linear value. A process that holds one must release it or keep it in its next
+state; a transition that loses it does not compile. The same rule covers interrupts: the arm that
+handles an interrupt in a holding state has to say what becomes of the unit.
+
+Linearity cannot see a grant that arrives when the process no longer expects it. In SimPy a process that
+is interrupted while it waits for a request, and neither cancels nor yields the request again, is later
+granted a unit that nobody returns.% SRC: differential/simpy_cases/02_interrupt_pending_request_stays.py
+{} In \simpulse{} the grant still wakes the process, and if the process does not collect the unit, the
+run ends with a model error that names the process and the resource. All seven resource types of SimPy
+exist: \code{Resource}, \code{PriorityResource}, \code{PreemptiveResource}, \code{Container},
+\code{Store}, \code{FilterStore} and \code{PriorityStore}.
+
+\subsection{Tickets, interrupts and conditions}
+
+% SRC: docs/m3-design.md 1-2
+Every call that waits returns a \emph{ticket}, and the wake that ends the wait carries the same ticket.
+A process can wait for several things at once and compare tickets to see what happened. A \emph{link}
+records who hears of an event: the process, one or more conditions, or nobody. Interrupts, reneging and
+conditions are operations on links. \code{any\_of} and \code{all\_of} behave as SimPy's \code{|} and
+\code{\&}: the condition makes an event of its own, so the process is resumed one event after the member
+that decided it, and members that are processed in between count as well.
+
+\subsection{Memory}
+
+% SRC: docs/m3-design.md 7; docs/performance.md "Records that are used again"
+Python frees a SimPy event when nothing refers to it. Here a model holds numbers, and the kernel cannot
+see which of them it has forgotten. A record is reused as soon as the kernel has no use for it, and what
+a model may still ask about it is kept in one or two bits. A search for reusable records runs only when a
+table would have to grow. Some things still accumulate in a long run: the final state of each ended
+process, unless its type declares that closing it needs no care; processes that stop without saying so;
+and items collected for a process that never comes back for them.
+
+\subsection{Random numbers, statistics and experiments}
+\label{sec:random}
+
+The generator is MRG32k3a~\cite{lecuyer1999good} with the streams and substreams of
+L'Ecuyer et al.~\cite{lecuyer2002object}. Each source of randomness in a model has its own stream, and
+replication $n$ starts every stream at substream $n$. Variates come from inversion, one uniform per
+variate, which keeps streams aligned when two systems are compared on common random numbers. Tallies,
+time-weighted averages and Student-$t$ intervals work on what a run has observed.
+
+An experiment runs independent replications, in turn or on worker tasks. Each replication owns its whole
+simulation state. Its record is stored under its index, and the estimates add up the records in index
+order, so the floating-point result does not depend on which worker finishes first.
+
+\subsection{Deliberate differences from SimPy}
+\label{sec:differences}
+
+% SRC: docs/m3-design.md 6; README.md "Known limits"
+The statement of Section~1 excludes the following. The repository has the full list.
+\begin{itemize}
+\item \emph{Failure.} Events and processes cannot fail. A model fires a signal, or ends a process, with a
+  value that stands for failure.
+\item \emph{Missing constructs.} There is no \code{run(until=event)}, and a process cannot wait for its
+  own release.
+\item \emph{Values.} Interrupt causes and event values are numbers. An item in a store is a number and an
+  integer handle. A filter is one of four fixed kinds, not an arbitrary predicate.
+\item \emph{Lost units.} Where SimPy loses a unit of a resource without a message, \simpulse{} wakes the
+  process or reports an error. Items and container amounts are not linear, and there \simpulse{} loses
+  what SimPy loses, also without a message.
+\item \emph{Collection.} What a condition has collected must be taken in the step in which the process
+  learns that the condition is over. In SimPy it lives as long as the event object.
+\item \emph{Refused amounts.} A container refuses infinite and NaN amounts, which SimPy accepts.
+\item \emph{Additions.} A hold can be cancelled, which SimPy does not offer. A model that uses this ends
+  earlier than its SimPy counterpart if the abandoned timeout would have been the last event.
+\end{itemize}
+
+\section{Establishing faithfulness}
+\label{sec:faithful}
+
+Table~\ref{tab:checks} summarizes the checks. The rest of this section describes each one, and
+Section~\ref{sec:found} lists what each has found.
+
+\begin{table}[t]
+\centering\small
+\caption{The checks, what they compare with, and what they cannot see.}
+\label{tab:checks}
+\begin{tabular}{@{}L{2.6cm}L{3.5cm}L{3.9cm}L{4.1cm}@{}}
+\toprule
+Check & Compared with & Notices best & Blind to \\
+\midrule
+Differential & SimPy 4.1.2, same random model & Order at one instant; interactions of constructs &
+  Whatever the generator never builds; anything SimPy lacks \\\addlinespace[2pt]
+Exact oracle & Lindley and Kiefer--Wolfowitz recursions & Wrong waiting times in FIFO queues &
+  Models with several resources; ties between equal customers \\\addlinespace[2pt]
+Metamorphic & The same model, transformed & Dependence on identifiers, spare parts, horizon &
+  Errors that both runs share \\\addlinespace[2pt]
+Reference kernel & A naive event list & Heap, cancellation and tie-breaking errors &
+  Errors in the shared idea of the order; the process layer \\\addlinespace[2pt]
+Statistical & Erlang C; nominal interval coverage & Errors in variates, collectors and intervals &
+  Small biases; order of events \\\addlinespace[2pt]
+Planted faults & The checks themselves & Checks that cannot fail & Faults nobody thought of \\\addlinespace[2pt]
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Differential testing against SimPy}
+\label{sec:differential}
+
+Differential testing runs two implementations on the same input and treats a difference as a sign of
+error~\cite{mckeeman1998differential}; it is well known from compilers~\cite{yang2011finding}. Our input
+is a model. A generator, written once in Blood and once in Python, turns a seed into the same random model
+on both sides. % SRC: docs/spec.md 4.4
+A model has two to five processes with random programs, half of the models have three or four more that
+compete for one preemptive resource, and the others have two or three that build random nested conditions.
+The models share six resources, a container and six stores. The steps cover holds (some of zero length),
+requests with and without limited patience, signals, waits for the end of a process, interrupts with
+several reactions, container and store operations with all filters, and conditions over all of these.
+
+Durations are small whole numbers, so many events fall on the same instant and timestamps are exact.
+Each side logs every wake and every action in the order in which it happens, and the script compares the
+logs line by line. The test therefore checks the order of simultaneous events and not only their times.
+
+In the run reported here, \DiffModels{} models with \DiffEntries{} log entries gave \DiffDiffer{}
+differences. Two further generators cover what short random models rarely reach. One makes \ChurnModels{}
+long models of \ChurnRounds{} rounds, in which records are reused many times (\ChurnEntries{} log entries,
+\ChurnDiffer{} differences, with the usual page size and with pages of two records). The other makes
+\TreeModels{} models about conditions inside conditions (\TreeDiffer{} differences). In half of these the
+model cancels conditions, which SimPy cannot do, and the harness removes the wait from SimPy's callback
+lists by hand; for that half the comparison is with SimPy plus our reading of what a cancellation means.
+
+Separate from this comparison is a set of \SimpyCases{} small SimPy programs, one or more for each rule we
+recorded, with their logs. These programs run in SimPy only: a script checks that SimPy still produces
+the logs (\CasesDiffer{} of \CasesChecked{} differ), which guards our reading of SimPy and not the library.
+\simpulse{} is tied to them through unit tests written from the cases. Three of the rules have no test,
+because nothing in \simpulse{} corresponds to them. % SRC: docs/m3-design.md 5
+
+\subsection{Exact oracles}
+
+For a first-come-first-served queue with one server, the waiting times satisfy the Lindley
+recursion~\cite{lindley1952theory}
+\begin{equation}
+  W_{n+1} = \max(0,\; W_n + S_n - A_{n+1}),
+\end{equation}
+where $S_n$ is the service time of customer $n$ and $A_{n+1}$ the time between arrivals $n$ and $n+1$. For
+$c$ servers the Kiefer--Wolfowitz recursion on the vector of remaining workloads plays the same
+role~\cite{kiefer1955theory}. Both hold for arbitrary sequences, not only in distribution. The tests draw
+all times as multiples of $1/8$, for which sums in doubles are exact, and then require \emph{equality} of
+every customer's waiting time, not agreement within a tolerance. % SRC: docs/spec.md 4.2
+There are 2{,}000 random cases with one server, 2{,}000 with one to four servers, and an exhaustive run
+over all 67{,}860 cases with up to four customers, up to three servers and a small grid of times.
+
+\subsection{Metamorphic relations}
+
+Metamorphic testing compares two runs whose results must be related although neither result is
+known~\cite{chen1998metamorphic,segura2016survey,chen2018metamorphic}. It has been proposed for simulation
+models~\cite{murphy2011effective,olsen2019increasing}; we apply it to a simulation library. % SRC: docs/spec.md 4.3
+Nine relations are checked on random queues, among them: multiplying all durations by a power of two
+multiplies all times; shifting all arrivals shifts all departures; splitting a service into two holds
+changes nothing; creating the customers in another order changes nothing if no two arrive together;
+adding an unused resource changes nothing; a run up to time $T$ is exactly the part of the full run
+before $T$; and one more server makes nobody wait longer. The last relation holds for these queues but
+not for general networks, where more capacity can delay completion~\cite{graham1969bounds}. For random
+streams, changing the seed of one stream must change no bit of the others.
+
+\subsection{A naive reference kernel and invariants}
+
+The library contains a second event list that keeps pending events in an unsorted list and scans all of
+it at every step. It shares no data structure with the calendar. Random scripts of schedule, cancel and
+step operations run on both, and the traces must be equal. In the style of property-based
+testing~\cite{claessen2000quickcheck}, a separate checker reads each transcript and verifies invariants
+without asking either kernel, for example that the clock never decreases and that each executed event was
+the first of those pending.
+
+\subsection{Statistical checks}
+
+% SRC: queueing_tests.blood; docs/spec.md 4.5
+The exact checks do not cover variate generation and output analysis. Four queues (M/M/1 at utilization
+0.5 and 0.7, M/M/2 at 0.75, M/M/5 at 0.8) are simulated 40 times each. For each queue the mean wait, the
+probability of waiting, the mean queue length and the mean number of busy servers must agree with the
+Erlang~C results~\cite{gross2008fundamentals} at confidence level $1-10^{-6}$, with intervals narrower
+than 6\,\% on either side. A further test computes 1{,}000 nominal 95\,\% intervals for the mean wait in
+an M/M/1 queue and requires between 913 and 980 of them to contain the true value; a correct procedure
+falls outside that band with probability below $10^{-6}$. Seeds are fixed, so these tests are
+deterministic: they pass always or never. The generator reproduces the published states and numbers of
+MRG32k3a and agrees bit for bit with a second implementation in Python that jumps ahead by another method.
+% SRC: rng_tests.blood; differential/mrg32k3a_vectors.py
+
+\subsection{Planted faults}
+\label{sec:faults}
+
+A check that has never failed may be unable to fail. Mutation testing makes this measurable by planting
+faults and counting those that the tests notice~\cite{demillo1978hints,jia2011analysis}. We use it in four
+places.
+
+\paragraph{Kernel.} % SRC: mutant_tests.blood, faults_tests.blood; docs/spec.md 4.8
+Nine one-line faults in a kernel that exists only for the tests, such as last-in-first-out ties or a cancellation
+that has no effect. Each is caught by comparison with the reference kernel, and each is caught again by
+the invariants alone.
+
+\paragraph{Queues.} % SRC: queue_mutant_tests.blood, queue_faults_tests.blood; docs/spec.md 4.8
+Eleven faults in a second queue simulator that has no event list. The exact oracle catches eight of them.
+The other three are invisible to it and are caught by relations: serving the waiting customer with the
+lowest identifier first (caught by permuting the order of creation), confusing two resources (by adding
+an unused one), and including the horizon itself in a run (by the prefix relation).
+
+\paragraph{Library against SimPy.} % SRC: docs/spec.md 4.8, table of planted faults
+The specification lists \LibraryFaults{} faults that were planted in the library one at a time and run
+against 5{,}000 differential models. Of these, \LibraryFaultsLogs{} changed the log of at least one model, \LibraryFaultsStop{} stopped the
+program or ended the run with an error, and \LibraryFaultsDiffZero{} went unnoticed by the differential
+test and were caught by unit tests only. Some are rarely visible: \LibraryFaultsRare{} faults changed three models or fewer. The generator has changed since some of
+the counts were made, so we do not quote individual counts. \todo{re-plant all \LibraryFaults{} faults
+with a script; they were planted by hand}
+
+\paragraph{Statistics and experiments.}
+A script plants \StatFaultsPlanted{} faults, such as a variance divided by $n$ or a warm-up cut that
+misses one observation, and requires a failing test for each. It reported \StatFaultsCaught{} caught.
+
+\medskip
+Two reviewing agents, which had not written the code, planted faults of their own choosing. These are the more
+informative numbers, because the authors of the tests did not pick the faults
+(Table~\ref{tab:reviews}). % SRC: docs/reviews/m3-kernel.md 3; docs/reviews/m3-resource-types.md "Gaps in the tests"
+In the kernel, 48 of 121 faults passed every check. Three of the 48 turned out to change nothing
+observable and one was caught by newer tests; the other 44 were gaps, of which 35 changed behaviour and 9
+only kept memory. Neither the unit tests nor the differential test dominates: 41 faults were caught by
+unit tests alone and 7 by the differential test alone. According to the commit history, each fault that
+is still possible has a unit test now. % SRC: commits 106984b and c86e88d
+We have not repeated the experiment with fresh faults, so we do not know the present detection rate.
+\todo{repeat with new faults before submission}
+
+\begin{table}[t]
+\centering\small
+\caption{Faults planted by two independent reviews of the process layer, before the gaps were closed.}
+\label{tab:reviews}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+& Planted & Unit tests only & Differential only & Both & Neither \\
+\midrule
+Kernel, conditions, interrupts & 121 & 41 & 7 & 25 & 48 \\
+Resource types                 & 73  & 18 & 7 & 39 & 9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Defects found, by check}
+\label{sec:found}
+
+Planted faults show what a check could find. The history of the repository shows what the checks did find.
+
+\begin{itemize}
+\item \emph{Differential testing} found the most consequential defect. % SRC: commit 4188151; docs/spec.md 3.5 "Releases"
+  The first version of \code{Resource} granted the next request inside \code{release} instead of when the
+  release event is processed. With one queue the two rules cannot be told apart, so every oracle and every
+  relation passed. A reviewer compared 5{,}000 random models with three resources and found that the order
+  of grants differed from SimPy's in 1{,}649 of them, and the times in 32. The comparison became part of
+  the test suite. When it was tested by putting the defect back, 1{,}506 of its 5{,}000 models differed.
+\item \emph{A second generator}, about nested conditions, found that a grant could disturb a process that
+  had been interrupted away from a condition that was already over. % SRC: commits 78d347c, c5aa499
+\item \emph{Independent review} of the kernel, by reading and with a generator of the reviewer's own,
+  confirmed six defects: % SRC: docs/reviews/m3-kernel.md 1
+  three in how a process returns to a condition after an interrupt (an item could be lost without a message),
+  one in ending a process before it starts, one quadratic algorithm, and unbounded memory in common loops.
+  The project's own random models had missed the first three because they never placed a request inside an
+  inner condition or returned to one later. The review of the resource types found no difference in the
+  order, time or value of events in 160{,}000 models, but two memory leaks and two unchecked inputs.
+  % SRC: docs/reviews/m3-resource-types.md
+\item \emph{A self-comparison}, which runs the same script with and without the search for reusable
+  records, found one inconsistency in 86{,}000 random scripts. % SRC: commit a4d85bd
+\item \emph{The exact oracles, the metamorphic relations, the reference kernel and the statistical tests}
+  have no defect of the library to their credit in the commit history or the reviews. They were in place
+  while the code was written, and errors caught before a commit leave no record. We can claim for them
+  only what the planted faults show.
+\end{itemize}
+
+The lesson we draw concerns the choice of oracle more than its strength. The queueing recursions are exact
+and need no trust in another program, yet they constrain only the models to which they apply. SimPy
+constrains every model that both libraries can express, but only as well as the generator explores them;
+each wrong behaviour that the reviews
+found and the differential test had missed involved a construction or an input that its generator did not make.
+
+\section{Findings about SimPy}
+\label{sec:simpy}
+
+To match SimPy we had to write down what it does. Most of its behaviour follows its documentation. We
+listed 19 behaviours that look accidental, in the sense that we could not think of a model whose author
+would ask for them. % SRC: docs/simpy-suspected-bugs.md
+We searched SimPy's issue tracker, documentation, change log, tests and mailing list for 18 of them on
+30~December 2026. Nine we did not find anywhere; three are known and open; two are known and were closed
+without a change; one is documented as intended; three are partly documented; and one was added later and
+not searched for. A search that finds nothing is weak evidence. Whether a given behaviour is a defect is for SimPy's
+maintainers to say, and for several of them they have already said that it is expected.
+
+We have reported none of these. \todo{decide whether to contact SimPy's maintainers before this paper is
+public; recommended} Four examples:
+
+\begin{itemize}
+\item \emph{Cancelling the blocked head of a container queue wakes nobody.}
+  % SRC: differential/simpy_cases/08_container_cancel_does_not_retry.py; simpy/resources/base.py:131-132
+  A container holds 3 units. One process asks for 5 and waits; a second asks for 1 and waits behind it.
+  When the first cancels, the second could be served, but \code{cancel} only removes the entry, and the
+  second waits until some other operation scans the queue. The same happens when \code{with
+  tank.get(5) as g} ends by a timeout.
+\item \emph{A unit can be lost when patience ends at the instant of a release.}
+  % SRC: differential/simpy_cases/01_leave_renege_tie_grant_unseen.py; upstream issue 171
+  In \code{yield req | env.timeout(patience)} the request can be granted after the timeout is processed and
+  before the condition is. The process then sees that the request is not in the result, and \code{cancel()}
+  has no effect because the request is already triggered. The unit is never returned unless the request was
+  made in a \code{with} block. This is known upstream (issue 171) and was answered as expected behaviour.
+\item \emph{An inner condition can die.}
+  % SRC: differential/simpy_cases/05_condition_shared_inner_dies.py; simpy/events.py:571, 585-589; upstream issue 184
+  When \code{(a \& b) | c} is processed because of \code{c}, the condition \code{a \& b} is detached from
+  its operands. Another process that waits for \code{a \& b} directly waits for ever, although both happen.
+  This is known upstream (issue 184).
+\item \emph{A priority store does not keep arrival order among equals.}
+  % SRC: differential/simpy_cases/09_prioritystore_ties_not_stable.py; simpy/resources/store.py:152,158; upstream issue 111
+  Five items of equal priority that enter as $a,b,c,d,e$ leave as $a,c,e,b,d$, the order in which Python's
+  \code{heapq} moves them. This is known upstream (issue 111).
+\end{itemize}
+
+\simpulse{} reproduces the first, third and fourth, because otherwise differential testing would need
+exceptions that could hide errors. It even contains a heap that orders equal keys as \code{heapq} does.
+For the second it cannot follow SimPy: the unit is linear and must reach somebody.
+
+\section{Evaluation}
+\label{sec:evaluation}
+
+\paragraph{Conditions.}
+All measurements were made on \MeasuredOn{} on an \Cpu{} (\Cores{} cores, of which \PerfCores{} are
+performance cores; \MemoryGiB{}\,GiB of memory) under macOS~\OsVersion{}, with Blood~\BloodVersion{},
+CPython~\PythonVersion{}, SimPy~\SimpyVersion{} and Node.js~\NodeVersion{}. The library's source is that of
+commit \Commit{}. Native programs were built with \code{blood build} and its default flags, which produce
+optimized code for the \code{apple-m1} target with overflow and bounds checks on. The machine was
+\emph{not} idle: other programs were running, and the one-minute load average was \QueueLoad{} on
+\Cores{} cores when the timed runs of Section~\ref{sec:speed} began. All wall-clock times below are therefore
+provisional. Instruction counts depend much less on load, and we rely on them.
+
+\subsection{Speed}
+\label{sec:speed}
+
+\paragraph{Model.} One arrival process, one server and \QueueCustomers{} customers in a first-come-first-served
+queue. Times between arrivals are uniform on $\{1,\dots,10\}$ and service times on $\{1,\dots,9\}$, drawn
+beforehand by the same integer generator in both programs, so the load is $5/5.5\approx0.91$. Both
+programs record each customer's waiting time and compare it with the Lindley recursion afterwards. They
+agree with it and with each other: \QueueMismatches{} mismatches in \simpulse{}, and the same total wait of
+\QueueTotalWait{}. The timed part is the event loop, without the inputs and the check. Instruction and
+memory figures cover the whole program, including the start of the Python interpreter.
+
+\begin{table}[t]
+\centering\small
+\caption{One queue with \QueueCustomers{} customers. Medians of \QueueReps{} runs of \simpulse{} and
+\QueueSimpyReps{} of SimPy, interleaved, on a loaded machine. \quiet}
+\label{tab:speed}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+& \simpulse{} & SimPy \\
+\midrule
+Instructions retired, whole program ($10^9$) & \QueueInstr & \QueueSimpyInstr \\
+Peak resident memory, whole program (MB)     & \QueueRssMB & \QueueSimpyRssMB \\
+Events executed by the loop                  & \QueueWakes & \QueueSimpyEvents \\
+Event loop, median (ms), provisional         & \QueueMs & \QueueSimpyMs \\
+Event loop, range (ms), provisional          & \QueueMsRange & \QueueSimpyMsRange \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:speed} gives the results. SimPy retires about \QueueInstrRatio{} times as many
+instructions. The provisional times differ by a factor of about \QueueRatio{}. The two event counts are not
+comparable: \simpulse{} counts wakes of processes only, whereas SimPy's figure includes release events and
+the ends of processes.
+
+The SimPy program drives the simulation by calling \code{env.step()} in a loop, in order to count
+events. Because this might put SimPy at a disadvantage, we also timed the same model under
+\code{env.run()}: \QueueSimpyRunMs{}\,ms. The factor above uses the faster of the two.
+% SRC: README.md "Example" and docs/performance.md "Processes that end"
+On 30 and 31~December, at other loads, the repository recorded 126 to 128\,ms for \simpulse{} (nine runs)
+and 5{,}547\,ms for SimPy (number of runs not recorded), a factor of about 44. The two
+sides were timed on different days.
+
+\paragraph{What this does not show.}
+The comparison is between a compiled language and an interpreter as much as between two libraries. It
+covers one model with one resource, whose processes do almost nothing between events. In a model whose
+processes compute more, the share of the kernel shrinks and the ratio moves towards that of the model
+code. We did not measure SimPy under PyPy, nor any other library.
+
+\begin{table}[t]
+\centering\small
+\caption{Load-independent costs in \simpulse{} for $10^6$ units, whole program (\code{blood profile}).}
+\label{tab:profile}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Program & Unit & Instructions & Allocations & Buffer copies \\
+\midrule
+Queue (Table~\ref{tab:speed})      & customer & \ProfQueueInstr   & \ProfQueueAllocs   & \ProfQueueCopies \\
+Queue with impatient customers     & customer & \ProfRenegeInstr  & \ProfRenegeAllocs  & \ProfRenegeCopies \\
+One signal, 1{,}000 listeners      & wake     & \ProfFanoutInstr  & \ProfFanoutAllocs  & \ProfFanoutCopies \\
+Hold and wake                      & hold     & \ProfHoldInstr    & \ProfHoldAllocs    & \ProfHoldCopies \\
+Spawn and start                    & process  & \ProfSpawnInstr   & \ProfSpawnAllocs   & \ProfSpawnCopies \\
+Request, grant, collect, release   & cycle    & \ProfRequestInstr & \ProfRequestAllocs & \ProfRequestCopies \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:profile} gives costs for other models, without a SimPy counterpart. A hold with its wake
+costs about 320 instructions, a request with its grant and release about 730. The number of allocations
+does not grow in proportion to the work, because tables double and records are reused.
+
+\subsection{Memory}
+
+In this comparison \simpulse{} needs \emph{more} memory than SimPy at \QueueCustomers{} customers
+(\MemMillion{} against \MemSimpyMillion{}\,MB in one run each) and less at 100{,}000 (\MemHundredK{} against
+\MemSimpyHundredK{}\,MB, most of which is the interpreter). The simulation itself needs little in either
+case, since only the customers present are alive. The figures are dominated by what the programs store.
+The \simpulse{} program holds two copies of its inputs, and each observation carries its time and a key;
+the Python lists refer to shared small integers.
+
+\subsection{Determinism under parallel replications}
+
+An experiment of 32 replications of an M/M/2 queue with 20{,}000 customers each was run in turn and with 1,
+2, 4 and 8 workers, five times each. We compared checksums over the bits of all results:
+the number of distinct values in these 25 runs was \ParDistinctResults{}. The test suite also hands the replications out in shuffled order and
+forces them to finish last first, and compares every bit. The guarantee needs a model that depends on
+nothing but its replication, and it is limited to one program on one kind of machine: we have not compared
+results across processors, whose libraries may round logarithms differently. The confidence intervals assume measures close to normal and cover
+chance only, not the bias of a warm-up that is too short. % SRC: docs/experiments.md
+
+The median times were \ParTurnMs{}\,ms in turn and \ParOneMs{}, \ParTwoMs{}, \ParFourMs{} and
+\ParEightMs{}\,ms with 1, 2, 4 and 8 workers. \quiet{} All running replications are in memory together.
+
+\subsection{The browser build}
+
+The library compiles to WebAssembly~\cite{haas2017bringing}. A web page runs an M/M/$c$ model on it in a
+Web Worker; the module has \WasmBytes{} bytes (\WasmGzip{} compressed) and imports nothing. Its own random
+generator differs from that of Section~\ref{sec:random}. A test under Node.js runs the module on seven
+configurations of up to 64~servers, requires every waiting time to equal the Kiefer--Wolfowitz recursion,
+and compares one run with the native build; its \WasmChecks{} checks pass. One million customers with three
+servers, arrival rate 2.7 and service rate~1 took \WasmMs{}\,ms under Node.js, including the check. \quiet{}
+% SRC: README.md "Live queue lab"
+The repository records about 260\,ms for such a run in Chrome on the same type of machine. We have run the
+page in Chrome only. The speed comparison of Section~\ref{sec:speed} is about the native build, not about
+WebAssembly. The figures here belong to another model, on which we did not time SimPy, so they give no
+ratio.
+
+The page has its own limits. It makes one run at a time and shows neither the library's random streams nor
+its experiments. Jobs are served in order of arrival, none is withdrawn, and no machine fails. Its queue
+chart samples 240 evenly spaced moments and can miss a short peak. That every waiting time equals the
+recursion shows that the simulation follows its model, not that the model fits a real shop.
+% SRC: _research/site-caveats-for-paper.md (outside the repository); web/site/engine.js POINTS
+
+The picture on the page shows a single month: 480 jobs on three or four machines, one job an hour and
+2.5~hours of work each on average, both exponential, with seed 897. The average wait falls from
+\MonthThree{}~hours to \MonthFourMinutes{}~minutes, by \MonthCut{}\,\%. The seed was selected so that both
+averages lie close to their long-run values, which by Erlang~C are \MonthLongThree{}~hours and
+\MonthLongFourMinutes{}~minutes, a reduction of \MonthLongCut{}\,\%. % SRC: web/site/settings.js on main, PICTURED_MONTH
+One month says little by itself: over 2{,}000 months with three machines (seeds 1 to 2{,}000), the 10th and
+90th percentiles of the monthly average wait are \MonthLow{} and \MonthHigh{}~hours.
+
+\subsection{Test suite}
+
+The complete suite, including examples and the differential package, reported \TestsPassed{} tests passed,
+\TestsFailed{} failed and \TestsSkipped{} skipped. The skipped ones document limits of Blood in the
+feasibility study and do not concern the library.
+
+\section{Limitations and threats to validity}
+\label{sec:threats}
+
+\paragraph{Shared misunderstandings.}
+Independent versions of a program fail together more often than independence would
+predict~\cite{knight1986experimental}. Our reference kernel, both sides of each differential generator, the
+checkers and the library come from the same author and the same family of AI models. SimPy and the queueing
+recursions are the only oracles that are independent of us, and even there our harness decides what is
+compared. The release defect of Section~\ref{sec:found} was a misreading of SimPy that none of the
+authors' own checks could show.
+
+\paragraph{Coverage of the generators.}
+The random models are small and use whole-number times, few resources and small capacities. A reviewer's
+generator with fractional and extreme values also found no difference, but it is not part of the regular
+test run. Agreement on random models does not prove agreement on all models. Planned
+exhaustive model checking of small resource protocols has not been done.
+
+\paragraph{One version, one platform.}
+We compared with SimPy~\SimpyVersion{} under CPython~\PythonVersion{} only. Some of the recorded behaviour
+depends on CPython's \code{heapq}. Every measurement in this paper comes from one machine. The repository
+defines continuous integration on Linux, but we report no results from it. \todo{state whether the CI runs
+on Linux pass} The browser page was run in Chrome only.
+
+\paragraph{Blood.}
+The language is pre-alpha. It promises no compatibility, and its developers list known gaps in its
+ownership checker, so an accepted program is not proof of memory safety. The library is pinned to one
+compiler version, and the results hold for that version. Few people can read Blood today, which limits
+outside scrutiny of our claims.
+
+\paragraph{Usability.}
+We have no evidence about users. State machines are longer than generators, and we have not measured what
+that costs a modeller. The library has not been released. No large model has been built with it, and the longest random comparison has
+a few dozen processes alive at once. % SRC: commit e7bb451
+
+\paragraph{Performance.}
+Section~\ref{sec:speed} rests on one family of models, one machine and a loaded one at that. Models with
+very many pending holds, where the heap dominates, have not been measured with the current kernel.
+% SRC: docs/performance.md "What to try next"
+
+\section{Related work}
+
+\paragraph{Simulation libraries.}
+Dagkakis and Heavey~\cite{dagkakis2016review} review open-source discrete-event simulation software. SimPy
+is the reference point of this paper. In Python, salabim~\cite{vanderham2018salabim} adds animation, and
+Ciw~\cite{palmer2019ciw} specializes in queueing networks and stresses reproducibility.
+simmer~\cite{ucar2019simmer} brings process-oriented simulation to~R on a C++ core. Its trajectories, like
+our state machines, make the course of a process an explicit object. ConcurrentSim.jl~\cite{concurrentsim},
+formerly SimJulia, follows SimPy's design in Julia and builds on resumable functions, which Blood lacks. In
+Rust, NeXosim~\cite{nexosim} takes an actor-based approach. We have not compared \simpulse{} with any of
+these experimentally, and know of no published event-for-event comparison of one of them with SimPy.
+\todo{the last clause rests on a brief search; check before submission}
+
+\paragraph{Verification of simulations.}
+Kleijnen~\cite{kleijnen1995verification} and Sargent~\cite{sargent2013verification} survey the verification
+and validation of simulation \emph{models}. Comparison with known analytical results and with other
+programs is standard advice there. Our subject is the layer below, the library that executes the models.
+Murphy et al.~\cite{murphy2011effective} and Olsen and Raunak~\cite{olsen2019increasing} apply metamorphic
+testing to simulation models; most of our relations are properties of queues in the same spirit, but the
+library is the program under test.
+
+\paragraph{Testing with imperfect oracles.}
+Barr et al.~\cite{barr2015oracle} survey the oracle problem. Differential
+testing~\cite{mckeeman1998differential,yang2011finding} usually treats a disagreement as a possible error
+on either side. We treat SimPy as right by definition, which turns its accidental behaviour into part of
+the specification and makes Section~\ref{sec:simpy} a by-product.
+
+\section{Conclusion}
+
+\simpulse{} shows that a process-based simulation library with SimPy's constructs can be written in a
+language without coroutines, at the price of writing processes as state machines. The more general result
+concerns evidence. Exact oracles from queueing theory passed on a library that ordered events differently
+from the one it was meant to match; a random comparison with that library found the difference at once; and
+independent reviewers then found defects in constructions that the random models never made. We would
+therefore begin a similar project with the differential test, plant faults early, and have somebody else
+choose some of the faults.
+
+The software is under the MIT licence. \todo{the repository is private; add its address, a version tag and
+an archived copy (for example a DOI) once it is public}
+
+\paragraph{Acknowledgements.}
+\todo{author to complete; the SimPy developers deserve thanks}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\section{Reproducing the figures}
+\label{sec:reproduce}
+
+The script \code{paper/measure.sh} runs the commands below from the root of the repository, prints each
+number with its command, and writes it as a macro to \code{paper/numbers.tex}, from which this document is
+typeset. The comment after each macro names its command. It needs Blood~\BloodVersion{}, Node.js, and a
+Python environment with SimPy~\SimpyVersion{}. Sections of the script can be run separately.
+
+\begin{center}\small
+\begin{tabular}{@{}L{4.6cm}L{2.4cm}L{7.3cm}@{}}
+\toprule
+Figures & Script section & Commands \\
+\midrule
+Hardware and versions & \code{env} & \code{sysctl}, \code{sw\_vers}, \code{-{}-version} of each tool \\
+Lines of code, numbers of cases and faults & \code{size} & \code{wc} and \code{grep} on the sources \\
+Table~\ref{tab:speed} & \code{queue} & \code{blood build queue.main}; \code{/usr/bin/time -l} on the
+  program and on \code{spike/simpy/gg1.py}; \code{paper/bench\_simpy.py} \\
+Table~\ref{tab:profile} & \code{profile} & \code{blood profile \textit{program} -{}-no-checksum -{}- \textit{arguments}} \\
+Memory & \code{memory} & \code{/usr/bin/time -l} on both queue programs \\
+Differential results & \code{differential} & \code{differential/run.sh},
+  \code{differential/simpy\_cases/check.sh} \\
+Test suite & \code{tests} & \code{BLOOD\_NO\_VERDICT\_CACHE=1 blood test} \\
+Faults in the statistics & \code{faults} & \code{python verification/stats/faults.py} \\
+Parallel replications & \code{parallel} & \code{blood build mmc.main}; program with 0, 1, 2, 4, 8 workers \\
+Browser build & \code{wasm} & \code{node web/site/engine.test.mjs}, \code{node paper/bench\_wasm.mjs}, \code{node paper/pictured\_month.mjs} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Numbers the script does not reproduce.}
+These come from documents in the repository, and a comment in the \LaTeX{} source names the document
+beside each: the 1{,}649, 32 and 1{,}506 differing models of the release defect; the outcomes of the
+\LibraryFaults{} faults planted in the library; the results of the two reviews
+(Table~\ref{tab:reviews}); the 432\,s of the copying state; the limit of 253 blocked tasks; the one in
+86{,}000 scripts; and the upstream status of SimPy's behaviours.
+
+\end{document}
