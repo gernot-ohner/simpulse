@@ -53,7 +53,7 @@ pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
         fault(mut sim, .SelfInterrupt { pid: target })
         return
     }
-    if sim.lives[target].ended {
+    if is_ended(sim, target) {
         fault(mut sim, .EndedProcess { pid: target })
         return
     }
@@ -70,7 +70,7 @@ priv fn preempt_user(mut sim: Sim, victim: u64, resource: u64, by: u64, since: f
         fault(mut sim, .SelfInterrupt { pid: victim })
         return
     }
-    if sim.lives[victim].ended {
+    if is_ended(sim, victim) {
         fault(mut sim, .EndedProcess { pid: victim })
         return
     }
@@ -97,11 +97,13 @@ priv fn wake_of(blow: Blow) -> Wake {
 /// for its end waits for ever.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
-    sim.lives[pid].ended = true
+    let life = life_of(sim, pid)
+    life.ended = true
+    put_life(mut sim, pid, life)
     detach(mut sim, pid)
     recall_kept(mut sim, pid)
     need_end(mut sim, pid)
-    let end = sim.lives[pid].end
+    let end = end_of(sim, pid)
     sim.ends[end].state = .Fired
     sim.ends[end].value = value
     if sim.running != NOBODY {
@@ -116,7 +118,7 @@ pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
 /// exist is a model error.
 pub fn Sim.end_value(mut sim: Sim, pid: u64) -> Option<f64> {
     if !sim.has_ended(pid) { return .None }
-    .Some(sim.ends[sim.lives[pid].end].value)
+    .Some(signal_at(sim, 2 * pid + 1).value)
 }
 
 priv fn announce_end(mut sim: Sim, pid: u64) {
@@ -126,15 +128,24 @@ priv fn announce_end(mut sim: Sim, pid: u64) {
 
 /// Whether process `pid` has ended. A pid that does not exist is a model error.
 pub fn Sim.has_ended(mut sim: Sim, pid: u64) -> bool {
-    if pid >= sim.lives.len() {
+    if pid >= sim.spawned {
         fault(mut sim, .UnknownProcess { pid })
         return false
     }
-    sim.lives[pid].ended
+    is_ended(sim, pid)
 }
 
 // Takes the process away from everything it waits for, except requests.
+@inline(always)
 priv fn detach(mut sim: Sim, pid: u64) {
-    sim.lives[pid].epoch = next_serial(mut sim)
-    sim.lives[pid].hopeless = 0u32
+    let epoch = next_serial(mut sim)
+    if pid < sim.lives.len() {
+        sim.lives[pid].epoch = epoch
+        sim.lives[pid].hopeless = 0u32
+        return
+    }
+    let life = life_of(sim, pid)
+    life.epoch = epoch
+    life.hopeless = 0u32
+    put_life(mut sim, pid, life)
 }

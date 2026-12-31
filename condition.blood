@@ -156,6 +156,7 @@ priv fn tidy(mut sim: Sim, t: Ticket) {
 }
 
 // Whether nothing will happen to the condition any more. It keeps its slot for its members.
+@inline(always)
 priv fn is_done(sim: Sim, slot: u64) -> bool {
     let state = sim.groups[slot].state
     state == GroupState.Over || state == GroupState.Dissolved
@@ -201,6 +202,7 @@ priv fn meet(mut sim: Sim, slot: u64) {
 }
 
 // A member has no link to the condition any more.
+@inline(always)
 priv fn drop_member(mut sim: Sim, slot: u64) {
     sim.groups[slot].members -= 1
     settle(mut sim, slot)

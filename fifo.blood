@@ -15,6 +15,7 @@ priv fn new_fifo<T: std.Copy + std.Storable>() -> Fifo<T> { Fifo { list: [], hea
 priv fn fifo_len<T: std.Copy + std.Storable>(q: Fifo<T>) -> u64 { q.list.len() - q.head }
 
 // Removes and returns the first value. There must be one.
+@inline(always)
 priv fn take_first<T: std.Copy + std.Storable>(mut q: Fifo<T>) -> T {
     let first = q.list[q.head].clone()
     q.head += 1
