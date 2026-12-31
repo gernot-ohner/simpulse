@@ -1,0 +1,108 @@
+namespace shop
+
+// The guide's second way to break a machine, for breakdowns that something outside the machine
+// decides: an interrupt. examples/job_shop has the first, a mill that counts its running hours.
+
+const REPAIR: f64 = 1.0
+
+@derive(Copy)
+enum Mill {
+    Starting { queue: simpulse.StoreId },
+    // Waits for a job. `job` is the ticket of its `sim.get`.
+    Idle { queue: simpulse.StoreId, job: simpulse.Ticket },
+    // Works on a job that is done at `ends`, unless the mill breaks down before.
+    Milling { queue: simpulse.StoreId, ends: f64 },
+    // `left` hours of the job are still to do.
+    InRepair { queue: simpulse.StoreId, left: f64 },
+    // Puts a job of `work` hours into the queue at time `at`.
+    Order { queue: simpulse.StoreId, at: f64, work: f64 },
+    Ordering { queue: simpulse.StoreId, work: f64 },
+    // Breaks `mill` at time `at`.
+    Fault { mill: u64, at: f64 },
+    Breaking { mill: u64 },
+    Done,
+}
+
+impl simpulse.Process for Mill {
+    fn step(move m: Mill, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Mill>) -> Mill {
+        match m {
+            .Starting { queue } => Mill.Idle { queue, job: sim.get(queue, pid) },
+            .Idle { queue, job } => {
+                if wake is .Got { item, .. } {
+                    // The key of an item is its work.
+                    sim.hold(pid, item.key)
+                    return Mill.Milling { queue, ends: sim.now() + item.key }
+                }
+                // An idle mill has been interrupted. Nothing breaks, but it has to go back to its
+                // `get`: otherwise the next job leaves the queue for a mill that never hears of it.
+                sim.rejoin(job)
+                Mill.Idle { queue, job }
+            }
+            .Milling { queue, ends } => {
+                if wake is .Interrupted { .. } {
+                    // The hold for the job does not wake the mill any more.
+                    sim.hold(pid, REPAIR)
+                    return Mill.InRepair { queue, left: ends - sim.now() }
+                }
+                sim.observe(pid, sim.now())
+                Mill.Idle { queue, job: sim.get(queue, pid) }
+            }
+            .InRepair { queue, left } => {
+                if wake is .Interrupted { .. } {
+                    // Broken again: the repair starts anew.
+                    sim.hold(pid, REPAIR)
+                    return Mill.InRepair { queue, left }
+                }
+                sim.hold(pid, left)
+                Mill.Milling { queue, ends: sim.now() + left }
+            }
+            .Order { queue, at, work } => {
+                sim.hold(pid, at)
+                Mill.Ordering { queue, work }
+            }
+            .Ordering { queue, work } => {
+                sim.put(queue, simpulse.Item { key: work, handle: 0 }, pid)
+                sim.end(pid, 0.0)
+                Mill.Done
+            }
+            .Fault { mill, at } => {
+                sim.hold(pid, at)
+                Mill.Breaking { mill }
+            }
+            .Breaking { mill } => {
+                sim.interrupt(mill, 0.0)
+                sim.end(pid, 0.0)
+                Mill.Done
+            }
+            .Done => Mill.Done
+        }
+    }
+
+    fn close(move m: Mill, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+// When the one mill has finished the jobs, which come at the given times and take 4 hours each.
+fn finished(jobs: Vec<f64>, faults: Vec<f64>) -> Vec<f64> fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Mill>()
+    let queue = m.sim.add_store(std.u64.MAX)
+    let mill = m.spawn(Mill.Starting { queue })
+    for at in jobs { m.spawn(Mill.Order { queue, at, work: 4.0 }) }
+    for at in faults { m.spawn(Mill.Fault { mill, at }) }
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    [o.value for o in report.observations]
+}
+
+test "a mill that is interrupted finishes the job after the repair" {
+    assert finished([3.0], [])? == [7.0]
+    // Two hours are done at 5, and the other two follow from 6 to 8.
+    assert finished([3.0], [5.0])? == [8.0]
+    // Broken again at 5.5, during the repair, which then lasts until 6.5.
+    assert finished([3.0], [5.0, 5.5])? == [8.5]
+}
+
+test "a mill that is interrupted while it is idle still gets the next job" {
+    assert finished([3.0, 9.0], [1.0, 2.0, 8.0])? == [7.0, 13.0]
+    // At the very moment at which the job comes.
+    assert finished([3.0], [3.0])?.len() == 1
+}

@@ -1,0 +1,74 @@
+namespace shop
+
+// Small pieces of code that the documentation shows: the doc comment of `simpulse.Dist.lognormal`,
+// docs/simpy-to-simpulse.md and docs/porting-from-simpy.md.
+
+// Work times with this mean and standard deviation.
+fn lognormal_work(mean: f64, deviation: f64) -> simpulse.Dist fails { simpulse.DistError } {
+    let variance = std.f64.ln(1.0 + (deviation / mean) * (deviation / mean))
+    let work = simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))?
+    work
+}
+
+test "a lognormal distribution from the mean and the deviation of the times themselves" {
+    // The quantiles in the middle of 200,000 slices of equal probability.
+    let work = lognormal_work(2.0, 1.5)?
+    let n: u64 = 200000
+    let times = simpulse.Tally.new()
+    for i in 0..n { times.add(work.quantile((i.to_f64() + 0.5) / n.to_f64())) }
+    assert std.f64.abs((times.mean() ?? 0.0) - 2.0) < 1.0e-3
+    assert std.f64.abs((times.std_dev() ?? 0.0) - 1.5) < 1.0e-2
+}
+
+test "a time that never comes: infinity is refused, and a constant longer than any run is not" {
+    let endless: Result<simpulse.Dist, simpulse.DistError> = try simpulse.Dist.constant(std.f64.INFINITY)
+    assert endless is .Err(_)
+    let never = simpulse.Dist.constant(1.0e12)?
+    let stream = simpulse.RngStream.nth(simpulse.RngState.default(), 0)
+    assert stream.draw(never) == 1.0e12
+}
+
+// Puts jobs 0 to 5 into a priority store, and takes them out again after 1.
+@derive(Copy)
+enum Clerk {
+    Filing { queue: simpulse.StoreId, numbered: bool },
+    Taking { queue: simpulse.StoreId },
+}
+
+impl simpulse.Process for Clerk {
+    fn step(move c: Clerk, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Clerk>) -> Clerk {
+        match c {
+            .Filing { queue, numbered } => {
+                for n in 0..6u64 {
+                    let urgent = n % 2 == 1
+                    let by_number: f64 = if urgent { n.to_f64() - 1.0e12 } else { n.to_f64() }
+                    let by_class: f64 = if urgent { 0.0 } else { 1.0 }
+                    sim.put(queue, simpulse.Item { key: if numbered { by_number } else { by_class }, handle: n }, pid)
+                }
+                sim.hold(pid, 1.0)
+                Clerk.Taking { queue }
+            }
+            .Taking { queue } => {
+                if wake is .Held { .. } { for _ in 0..6u64 { sim.get(queue, pid) } }
+                if wake is .Got { item, .. } { sim.observe(0, item.handle.to_f64()) }
+                Clerk.Taking { queue }
+            }
+        }
+    }
+
+    fn close(move c: Clerk, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+fn order_of(numbered: bool) -> Vec<f64> fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Clerk>()
+    let queue = m.sim.add_priority_store(std.u64.MAX)
+    m.spawn(Clerk.Filing { queue, numbered })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    [o.value for o in report.observations]
+}
+
+test "a priority store with urgent items keeps the order of arrival only if the items are numbered" {
+    assert order_of(true)? == [1.0, 3.0, 5.0, 0.0, 2.0, 4.0]
+    assert order_of(false)? != [1.0, 3.0, 5.0, 0.0, 2.0, 4.0]
+}

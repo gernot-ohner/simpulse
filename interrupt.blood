@@ -38,12 +38,20 @@ priv struct Blow {
 /// sends the interrupt. If it has ended by then, the interrupt is dropped. `target` is the pid
 /// that `sim.spawn` or `Model.spawn` returned, and `cause` a number of the model's choice.
 ///
-/// The interrupt takes the target away from what it waits for, except from a request. A hold, a
-/// signal, the end of a process or a condition happens all the same and wakes nobody; `sim.rejoin`
-/// waits for it again. A request keeps its place in the queue and will wake the process when it is
-/// granted, unless the process cancels it. If it is in a condition, the condition goes on
-/// collecting units and items without a wake, until the process goes back to it, cancels it or
-/// ends.
+/// The interrupt takes the target away from what it waits for, except from a request for a unit of a
+/// resource (`sim.request`). A hold, an operation on a store or a container, a signal, the end of a
+/// process or a condition happens all the same and wakes nobody; `sim.rejoin` waits for it again. A
+/// request keeps its place in the queue and will wake the process when it is granted, unless the
+/// process cancels it. If it is in a condition, the condition goes on collecting units and items
+/// without a wake, until the process goes back to it, cancels it or ends.
+///
+/// Beware of interrupting a process that waits in `sim.get`, such as a machine without a job. Its
+/// get stays in line. If the process does nothing about it, the next item leaves the store for a
+/// process that never hears of it: the item is lost, without an error and without a trace in the
+/// report. So in the step that is woken with `Wake.Interrupted`, call `sim.rejoin(ticket)` to go on
+/// waiting or `sim.cancel(ticket)` to leave the line. If the item has come at the very moment of the
+/// interrupt, `sim.rejoin` still brings it, but `sim.cancel` returns `false` and the item is lost.
+/// The same goes for `sim.draw`.
 ///
 /// To go on later with the rest of a job, as SimPy's machine shop does, keep in the state when it
 /// would have ended, `let ends = sim.now() + work`. When the interrupt comes, `ends - sim.now()`

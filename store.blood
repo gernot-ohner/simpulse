@@ -79,8 +79,12 @@ pub fn Sim.add_filter_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(
 
 /// Adds a store that hands out the item with the smallest key, SimPy's `PriorityStore(env,
 /// capacity)`. Items with equal keys leave in SimPy's order, which is not that of their arrival:
-/// five of them, a b c d e, leave as a c e b d. A model that needs the order of arrival makes the
-/// keys different.
+/// five of them, a b c d e, leave as a c e b d.
+///
+/// So do not use a class such as 0 for urgent and 1 for normal as the key. Number the items as they
+/// come, and take the number `n` as the key of a normal item and `n - 1.0e12` as that of an urgent
+/// one: urgent items leave first, and those of one class in the order in which they came. A resource
+/// with priorities needs no such care, see `Sim.add_priority_resource`.
 pub fn Sim.add_priority_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Sorted, capacity) }
 
 priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
@@ -120,6 +124,10 @@ pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
 /// waits at the ticket for `sim.collect_item` until the process ends, as it stays with the get in
 /// SimPy. But it is dropped if the process has tried to cancel the get. That can happen when a
 /// time limit ends at the moment at which an item comes; `sim.cancel` returns `false` then.
+///
+/// A process that can be interrupted while it waits here has to keep the ticket, and to call
+/// `sim.rejoin` or `sim.cancel` with it when the interrupt comes. Otherwise the get still takes the
+/// next item, and nobody hears of it; `sim.interrupt` says more.
 pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, .Any, pid) }
 
 /// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is one,

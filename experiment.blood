@@ -145,9 +145,9 @@ pub fn Replication.time_mean(r: Replication, report: Report, key: u64, initial: 
 /// runs it and returns the measures. With the model that `simpulse.Model` shows:
 ///
 ///     fn one_day(r: simpulse.Replication, gap: simpulse.Dist, service: simpulse.Dist) -> Day fails { simpulse.ModelError } {
-///         let m = simpulse.Model.new<Bank>()
-///         let clerk = m.sim.add_resource(1)
-///         m.spawn(move Bank.Source { clerk, left: 1000, gap: gap.clone(), gaps: r.stream(0), service: service.clone(), services: r.stream(1) })
+///         let m = simpulse.Model.new<Actor>()
+///         let clerks = m.sim.add_resource(2)
+///         m.spawn(Actor.Source { left: 10000, gaps: r.stream(0), services: r.stream(1), gap: gap.clone(), service: service.clone(), clerks })
 ///         r.run(mut m)
 ///         let report = simpulse.Model.finish(move m)?
 ///         Day { wait: r.mean(report, WAIT) }
