@@ -78,7 +78,7 @@ pub enum ModelError {
     /// `Sim.add_container` was given a capacity that is not positive, or a level that is
     /// negative or above the capacity.
     BadContainer,
-    /// Process `pid` wanted to put or get an amount that is not positive.
+    /// Process `pid` wanted to put or get an amount that is not positive or not finite.
     BadAmount { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
