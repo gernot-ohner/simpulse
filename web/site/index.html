@@ -95,8 +95,8 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     <section id="port" tabindex="-1" aria-labelledby="port-heading">
       <div>
         <h2 id="port-heading">From SimPy to simpulse</h2>
-        <p>Each <code>yield</code> in a SimPy generator becomes a state in a Blood enum, and <code>step</code> advances it when the wait finishes.</p>
-        <p><strong>Compile-time resource safety comes built in.</strong> Blood requires every granted <code>Unit</code> to be handed back to <code>sim.release</code> exactly once, catching forgotten releases before your simulation runs.</p>
+        <p>Processes, resources, interrupts and conditions map straight across from SimPy, without Python’s generator overhead.</p>
+        <p><strong>No leaked resources.</strong> Forgotten releases are caught at compile time, before a long run ever starts.</p>
       </div>
       <table class="mapping">
         <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
@@ -117,16 +117,15 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     <section id="docs" tabindex="-1" aria-labelledby="docs-heading">
       <div>
         <h2 id="docs-heading">Documentation</h2>
-        <p>Build models with all seven of SimPy’s resource types, interrupts and conditions. Run replications in parallel and get confidence intervals for each measure.</p>
+        <p>All seven SimPy resource types, random-number streams, statistics and parallel experiments come in one package.</p>
         <!-- part: guides -->
         <p>The full SimPy-to-simpulse table, porting guide and examples will be available with the first release.</p>
         <!-- end of part -->
-        <p>List every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
       </div>
       <div class="notes">
         <details>
           <summary>Resources, interrupts and conditions</summary>
-          <p>All seven SimPy resource types (<code>Resource</code>, <code>PriorityResource</code>, <code>PreemptiveResource</code>, <code>Container</code>, <code>Store</code>, <code>FilterStore</code>, <code>PriorityStore</code>), process interrupts, and <code>any_of</code> / <code>all_of</code> conditions.</p>
+          <p>Queues, priority and preemptive resources, containers, stores, process interrupts and combined wait conditions: all seven SimPy resource types (<code>Resource</code>, <code>PriorityResource</code>, <code>PreemptiveResource</code>, <code>Container</code>, <code>Store</code>, <code>FilterStore</code>, <code>PriorityStore</code>) plus <code>any_of</code> and <code>all_of</code>.</p>
         </details>
         <details>
           <summary>Random streams and statistics</summary>
@@ -134,7 +133,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
         </details>
         <details>
           <summary>Experiments and confidence intervals</summary>
-          <p>Run replications in parallel across worker tasks with confidence intervals for each measure, identical bit for bit across worker counts.</p>
+          <p>Run replications in parallel and get confidence intervals for each measure, with bit-for-bit identical results for any number of workers.</p>
         </details>
       </div>
     </section>

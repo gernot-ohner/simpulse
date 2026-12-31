@@ -392,12 +392,12 @@ test('every number in the introduction is checked against the example, the bench
   for (const name of ['Resource', 'PriorityResource', 'PreemptiveResource', 'Container', 'Store', 'FilterStore', 'PriorityStore', 'any_of', 'all_of']) {
     assert.ok(status.includes('`' + name + '`') && html.includes('<code>' + name + '</code>'), name);
   }
-  assert.match(story, /Compile-time resource safety comes built in/);
+  assert.match(story, /No leaked resources/);
   assert.match(story, /seven SimPy tutorial ports/);
   assert.match(story, /eleven distributions/);
   assert.match(story, /confidence intervals for each measure/);
   assert.match(status, /an interval for each measure/);
-  assert.match(story, /blood map --sig 'simpulse\.\*'/);
+  assert.doesNotMatch(story, /linear value|blood map/i, 'home page stays at outcome level');
   const guide = await readFile(join(SITE, '../../docs/porting-from-simpy.md'), 'utf8');
   assert.match(guide, /seven examples.*Each prints the same lines as its original/);
 });
@@ -422,9 +422,9 @@ test('the speed, the comparison and the experiments are as the README has them',
   assert.ok(css.includes(`calc(100% * ${own} / ${other})`), 'the bars are not to scale');
 
   assert.match(readme, new RegExp(`runs ${/([\d,]+) random models/.exec(story)[1]} random models on both sides[^.]*none differs`));
-  assert.match(story, /all seven of SimPy’s resource types/);
+  assert.match(story, /All seven SimPy resource types/);
   assert.match(readme, /SimPy's seven resource types/);
-  assert.match(story, /identical bit for bit across worker counts/);
+  assert.match(story, /bit-for-bit identical results for any number of workers/);
   assert.match(readme, /The results are the same, bit for bit, for any number of workers/);
 });
 
