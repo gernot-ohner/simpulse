@@ -25,11 +25,13 @@ impl simpulse.Process for Customer {
                 }
                 .None => {
                     sim.leave(ask)
+                    sim.end(pid, 0.0)
                     Customer.Done
                 }
             },
             .Served { unit } => {
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Customer.Done
             }
             .Done => Customer.Done
