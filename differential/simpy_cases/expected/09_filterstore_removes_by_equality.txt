@@ -1,0 +1,11 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[consumer]
+0.0 env process prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=1 eid=1 FilterStoreGet[consumer]
+0.0 env process prio=1 eid=1 FilterStoreGet[consumer]
+0.0 consumer got 1.0 items [1.0]
+0.0 env schedule at=0.0 prio=1 eid=2 FilterStoreGet[consumer]
+0.0 env process prio=1 eid=2 FilterStoreGet[consumer]
+0.0 consumer got 1.0 items []
+0.0 env schedule at=0.0 prio=1 eid=3 Process[consumer]
+0.0 env process prio=1 eid=3 Process[consumer]
+0.0 main run-returned None

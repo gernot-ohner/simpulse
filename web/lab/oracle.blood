@@ -1,0 +1,26 @@
+namespace lab
+
+/// The number of customers whose wait is not exactly the one of the Kiefer-Wolfowitz
+/// recursion, which gives the waits of a first-come-first-served queue from the inputs
+/// alone. The comparison is `==`: see `STEP` for why nothing is rounded.
+pub fn oracle_mismatches(servers: u64, inputs: Inputs, waits: Vec<f64>) -> u64 {
+    // How long each server is still busy when a customer arrives, in ascending order.
+    let load: Vec<f64> = Vec.filled(servers, 0.0)
+    let mismatches: u64 = 0
+    for i in 0..waits.len() {
+        let gap = inputs.gaps[i]
+        for k in 0..servers {
+            load[k] = if load[k] > gap { load[k] - gap } else { 0.0 }
+        }
+        if waits[i] != load[0] { mismatches += 1 }
+        // The first server to be free takes the customer; its new load moves up to its place.
+        let busy = load[0] + inputs.services[i]
+        let k: u64 = 0
+        while k + 1 < servers && load[k + 1] < busy {
+            load[k] = load[k + 1]
+            k += 1
+        }
+        load[k] = busy
+    }
+    mismatches
+}

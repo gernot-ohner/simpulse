@@ -1,0 +1,13 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=1 eid=1 Request[a]
+0.0 a cancelled-before-processing count=1
+0.0 env process prio=1 eid=1 Request[a]
+0.0 a granted
+0.0 a cancelled-after-processing count=1
+0.0 env schedule at=0.0 prio=1 eid=2 Release[a]
+0.0 env process prio=1 eid=2 Release[a]
+0.0 a released count=0
+0.0 env schedule at=0.0 prio=1 eid=3 Process[a]
+0.0 env process prio=1 eid=3 Process[a]
+0.0 main run-returned None

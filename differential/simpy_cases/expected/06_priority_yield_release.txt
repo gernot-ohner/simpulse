@@ -1,0 +1,19 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[b]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=1 eid=2 PriorityRequest[a]
+0.0 env process prio=0 eid=1 Initialize[b]
+0.0 env process prio=1 eid=2 PriorityRequest[a]
+0.0 env schedule at=5.0 prio=1 eid=3 Timeout[a]
+5.0 env process prio=1 eid=3 Timeout[a]
+5.0 env schedule at=5.0 prio=1 eid=4 Release[a]
+5.0 env process prio=1 eid=4 Release[a]
+5.0 env schedule at=5.0 prio=1 eid=5 PriorityRequest[b]
+5.0 a resumed-after-release count=1
+5.0 env schedule at=5.0 prio=1 eid=6 Process[a]
+5.0 env process prio=1 eid=5 PriorityRequest[b]
+5.0 b granted
+5.0 env schedule at=5.0 prio=1 eid=7 Process[b]
+5.0 env process prio=1 eid=6 Process[a]
+5.0 env process prio=1 eid=7 Process[b]
+5.0 main run-returned None

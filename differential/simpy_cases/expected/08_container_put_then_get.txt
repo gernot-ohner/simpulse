@@ -1,0 +1,19 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[producer]
+0.0 env process prio=0 eid=0 Initialize[consumer]
+0.0 consumer asks triggered=False
+0.0 env process prio=0 eid=1 Initialize[producer]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[producer]
+1.0 env process prio=1 eid=2 Timeout[producer]
+1.0 env schedule at=1.0 prio=1 eid=3 ContainerPut[producer]
+1.0 producer puts triggered=True level=5
+1.0 env process prio=1 eid=3 ContainerPut[producer]
+1.0 env schedule at=1.0 prio=1 eid=4 ContainerGet[consumer]
+1.0 producer resumed level=1
+1.0 env schedule at=1.0 prio=1 eid=5 Process[producer]
+1.0 env process prio=1 eid=4 ContainerGet[consumer]
+1.0 consumer got None level=1
+1.0 env schedule at=1.0 prio=1 eid=6 Process[consumer]
+1.0 env process prio=1 eid=5 Process[producer]
+1.0 env process prio=1 eid=6 Process[consumer]
+1.0 main run-returned None

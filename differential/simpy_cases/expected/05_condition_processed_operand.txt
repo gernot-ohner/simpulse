@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=1 eid=0 Event[done]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[bystander]
+0.0 env process prio=0 eid=1 Initialize[p]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[p]
+0.0 env process prio=0 eid=2 Initialize[bystander]
+0.0 env schedule at=1.0 prio=1 eid=4 Timeout[bystander]
+0.0 env process prio=1 eid=0 Event[done]
+1.0 env process prio=1 eid=3 Timeout[p]
+1.0 env schedule at=1.0 prio=1 eid=5 Condition[done|never]
+1.0 p constructed triggered=True
+1.0 env process prio=1 eid=4 Timeout[bystander]
+1.0 bystander runs
+1.0 env schedule at=1.0 prio=1 eid=6 Process[bystander]
+1.0 env process prio=1 eid=5 Condition[done|never]
+1.0 p resumed {done=v}
+1.0 env schedule at=1.0 prio=1 eid=7 Process[p]
+1.0 env process prio=1 eid=6 Process[bystander]
+1.0 env process prio=1 eid=7 Process[p]
+1.0 main run-returned None
