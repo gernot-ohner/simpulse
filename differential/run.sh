@@ -2,6 +2,7 @@
 # Runs the same random models in simpulse and in SimPy and compares their logs line by line.
 # Run from anywhere:  differential/run.sh [FIRST_SEED [COUNT]]   (default: 1 5000)
 # BLOOD and PYTHON choose the tools (defaults: blood, .venv/bin/python).
+# Then runs the long models (churn.sh).
 # Exits 1 if a model differs, and shows the one with the shortest SimPy log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,7 +38,7 @@ read -r differ seed entries < <(awk '
 ' "$TMP/blood" "$TMP/simpy")
 
 echo "models=$COUNT differ=$differ entries=$entries"
-[ "$differ" -eq 0 ] && exit 0
+if [ "$differ" -eq 0 ]; then differential/churn.sh; exit; fi
 
 echo "smallest model that differs: seed $seed"
 "$PYTHON" -I differential/model.py show "$seed"

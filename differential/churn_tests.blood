@@ -1,0 +1,14 @@
+namespace differential
+
+priv fn hash_of(log: str) -> u64 {
+    let h: u64 = 0
+    for i in 0..log.len() { h = lcg(h ^ log.byte(i).to_u64()) }
+    h
+}
+
+// churn.sh compares the logs themselves, of more models. The numbers are those of the logs of churn.py.
+test "three long models with few things alive give the logs of SimPy" {
+    assert hash_of(churn(1, 2000)?) == 1689890895478968059
+    assert hash_of(churn(2, 2000)?) == 2662458627059640412
+    assert hash_of(churn(3, 2000)?) == 2291372832637998781
+}
