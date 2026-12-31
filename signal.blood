@@ -1,0 +1,265 @@
+namespace simpulse
+
+/// Names a signal of a model.
+@derive(Copy, Eq, Show)
+pub struct SignalId { pub index: u64 }
+
+@derive(Copy, Eq)
+priv enum SignalState {
+    Idle,
+    // Fired, and its event is on the event list.
+    Fired,
+    // Its event has been executed.
+    Over,
+}
+
+// Something that happens once and that processes can wait for: a signal of the model or the
+// end of a process. `first` and `last` are the ends of the line of listeners, or NOTHING.
+@derive(Copy)
+priv struct Signal {
+    state: SignalState,
+    value: f64,
+    first: u64,
+    last: u64,
+}
+
+@derive(Copy, Eq)
+priv enum ListenState {
+    // Its slot is free.
+    Over,
+    Waiting,
+    // It began to wait when the signal was over already, and is woken after this step.
+    Due,
+    // It was Due and was given up; `Sim.ready` still names its slot.
+    Dropped,
+}
+
+// A place in the line of a signal. A wait has one of them for each condition that it is in, and one
+// for the process if that listens itself. The ticket names the first one.
+@derive(Copy)
+priv struct Listener {
+    serial: u64,
+    owner: u64,
+    // Which signal: twice its index, or twice the pid plus one for the end of a process.
+    line: u64,
+    // Who hears of it, a process or a condition; see link.blood. Never a fork.
+    link: u64,
+    state: ListenState,
+    prev: u64,
+    next: u64,
+    // The slot of the first listener of the wait, and the next one of the same wait or ALONE. They
+    // are short so that the record takes 64 bytes.
+    home: u32,
+    more: u32,
+}
+
+priv const ALONE: u32 = std.u32.MAX
+
+/// Adds a signal, something that processes wait for until another one fires it. It is an
+/// `env.event()` of SimPy and happens once.
+pub fn Sim.add_signal(mut sim: Sim) -> SignalId {
+    sim.signals.push(idle_signal())
+    SignalId { index: sim.signals.len() - 1 }
+}
+
+/// Fires signal `s`. All who wait for it are woken with `Wake.Signalled` by one normal event
+/// at the current time, in the order in which they began to wait and with nothing in
+/// between. Firing a signal twice is a model error.
+pub fn Sim.fire(mut sim: Sim, s: SignalId, value: f64) {
+    if s.index >= sim.signals.len() {
+        fault(mut sim, .UnknownSignal { signal: s.index })
+        return
+    }
+    if sim.signals[s.index].state != SignalState.Idle {
+        fault(mut sim, .FiredTwice { signal: s.index })
+        return
+    }
+    sim.signals[s.index].state = .Fired
+    sim.signals[s.index].value = value
+    let _ = sim.cal.schedule_now(.Normal, 0, KIND_SIGNALLED + KINDS * s.index)
+}
+
+/// Makes process `pid`, which must be the running process, wait for signal `s`. If the
+/// signal has happened already, the process is stepped again as soon as this step returns,
+/// before anything else.
+pub fn Sim.wait(mut sim: Sim, s: SignalId, pid: u64) -> Ticket {
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if s.index >= sim.signals.len() {
+        fault(mut sim, .UnknownSignal { signal: s.index })
+        return void_ticket(pid)
+    }
+    listen(mut sim, 2 * s.index, pid)
+}
+
+/// The value with which signal `s` was fired, or `.None` if it has not been fired.
+pub fn Sim.signal_value(sim: Sim, s: SignalId) -> Option<f64> {
+    if s.index >= sim.signals.len() || sim.signals[s.index].state == SignalState.Idle { return .None }
+    .Some(sim.signals[s.index].value)
+}
+
+/// Makes process `pid`, which must be the running process, wait until process `target` ends
+/// (`sim.end`). It is woken with `Wake.Ended`. If the end has happened already, the process
+/// is stepped again as soon as this step returns.
+pub fn Sim.await_end(mut sim: Sim, target: u64, pid: u64) -> Ticket {
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    if target >= sim.spawned {
+        fault(mut sim, .UnknownProcess { pid: target })
+        return void_ticket(pid)
+    }
+    need_end(mut sim, target)
+    listen(mut sim, 2 * target + 1, pid)
+}
+
+priv fn idle_signal() -> Signal { Signal { state: .Idle, value: 0.0, first: NOTHING, last: NOTHING } }
+
+// Makes sure that the end of process `pid` has a signal.
+priv fn need_end(mut sim: Sim, pid: u64) {
+    if sim.lives[pid].end != NOTHING { return }
+    sim.ends.push(idle_signal())
+    sim.lives[pid].end = sim.ends.len() - 1
+}
+
+// The signal that `Listener.line` names.
+priv fn signal_at(sim: Sim, line: u64) -> Signal {
+    if line % 2 == 0 { sim.signals[line / 2] } else { sim.ends[sim.lives[line / 2].end] }
+}
+
+priv fn put_signal(mut sim: Sim, line: u64, s: Signal) {
+    if line % 2 == 0 {
+        sim.signals[line / 2] = s
+    } else {
+        let end = sim.lives[line / 2].end
+        sim.ends[end] = s
+    }
+}
+
+priv fn listen(mut sim: Sim, line: u64, pid: u64) -> Ticket {
+    let serial = next_serial(mut sim)
+    let due = signal_at(sim, line).state == SignalState.Over
+    let slot = new_listener(mut sim, Listener { serial, owner: pid, line, link: link_to(sim, pid), state: if due { .Due } else { .Waiting }, prev: NOTHING, next: NOTHING, home: 0u32, more: ALONE })
+    sim.listeners[slot].home = slot.to_u32()
+    if due { sim.ready.push_back(slot) } else { line_up(mut sim, slot) }
+    Ticket { kind: ON_SIGNAL, owner: pid, serial, slot }
+}
+
+priv fn new_listener(mut sim: Sim, l: Listener) -> u64 {
+    let slot = sim.free_listeners.pop() catch {
+        NotFound { .. } => {
+            sim.listeners.push(l)
+            sim.listeners.len() - 1
+        }
+    }
+    sim.listeners[slot] = l
+    slot
+}
+
+// The listener of the wait `t` after the one in `slot`, or NOTHING. While the signal is told, the
+// slots of those that have been told are used again.
+priv fn next_listener(sim: Sim, t: Ticket, slot: u64) -> u64 {
+    let more = sim.listeners[slot].more
+    if more != ALONE && sim.listeners[more.to_u64()].serial == t.serial { more.to_u64() } else { NOTHING }
+}
+
+// Whether the process waits for the signal, by itself or by way of a condition.
+priv fn hears_signal(sim: Sim, t: Ticket) -> bool {
+    let slot = t.slot
+    while slot != NOTHING {
+        let link = sim.listeners[slot].link
+        if link == link_to(sim, t.owner) || leads_to(sim, link, .Awaited) { return true }
+        slot = next_listener(sim, t, slot)
+    }
+    false
+}
+
+// Makes `link` hear of the signal that the ticket is for, after all who listen already. Takes a
+// listener that nobody needs any more if there is one.
+priv fn listen_again(mut sim: Sim, t: Ticket, link: u64) {
+    let idle = NOTHING
+    let slot = t.slot
+    while slot != NOTHING {
+        let old = sim.listeners[slot].link
+        if old % 2 == 1 && is_finished(sim, old / 4) {
+            sim.listeners[slot].link = NO_LINK
+            drop_member(mut sim, old / 4)
+        }
+        if idle == NOTHING && sim.listeners[slot].link % 2 == 0 { idle = slot }
+        slot = next_listener(sim, t, slot)
+    }
+    if idle == NOTHING {
+        let first = sim.listeners[t.slot]
+        idle = new_listener(mut sim, first)
+        sim.listeners[t.slot].more = idle.to_u32()
+    } else {
+        step_out(mut sim, idle)
+    }
+    sim.listeners[idle].link = link
+    line_up(mut sim, idle)
+}
+
+// The process does not want to be told of the signal, which is over, by itself.
+priv fn hush(mut sim: Sim, t: Ticket) {
+    if sim.listeners[t.slot].state == ListenState.Due {
+        sim.listeners[t.slot].state = .Dropped
+    } else {
+        sim.listeners[t.slot].link = NO_LINK
+    }
+}
+
+// Puts a listener at the end of the line of its signal.
+priv fn line_up(mut sim: Sim, slot: u64) {
+    let line = sim.listeners[slot].line
+    let s = signal_at(sim, line)
+    sim.listeners[slot].prev = s.last
+    sim.listeners[slot].next = NOTHING
+    if s.last == NOTHING { s.first = slot } else { sim.listeners[s.last].next = slot }
+    s.last = slot
+    put_signal(mut sim, line, s)
+}
+
+// Takes a listener out of the line of its signal.
+priv fn step_out(mut sim: Sim, slot: u64) {
+    let l = sim.listeners[slot]
+    let s = signal_at(sim, l.line)
+    if l.prev == NOTHING { s.first = l.next } else { sim.listeners[l.prev].next = l.next }
+    if l.next == NOTHING { s.last = l.prev } else { sim.listeners[l.next].prev = l.prev }
+    put_signal(mut sim, l.line, s)
+}
+
+priv fn free_listener(mut sim: Sim, slot: u64) {
+    sim.listeners[slot].state = .Over
+    sim.free_listeners.push(slot)
+}
+
+// See `Sim.cancel`.
+priv fn cancel_listeners(mut sim: Sim, t: Ticket) -> bool {
+    let first = sim.listeners[t.slot]
+    if first.serial != t.serial { return false }
+    if first.state == ListenState.Due {
+        sim.listeners[t.slot].state = .Dropped
+        return true
+    }
+    if first.state != ListenState.Waiting { return false }
+    let slot = t.slot
+    while slot != NOTHING {
+        let next = next_listener(sim, t, slot)
+        let l = sim.listeners[slot]
+        if l.state == ListenState.Waiting {
+            step_out(mut sim, slot)
+            free_listener(mut sim, slot)
+            leave_conditions(mut sim, l.link)
+        }
+        slot = next
+    }
+    true
+}
+
+// The wake for a listener whose signal has happened.
+priv fn news_for(sim: Sim, l: Listener) -> Wake {
+    let ticket = Ticket { kind: ON_SIGNAL, owner: l.owner, serial: l.serial, slot: l.home.to_u64() }
+    let value = signal_at(sim, l.line).value
+    if l.line % 2 == 0 {
+        Wake.Signalled { signal: SignalId { index: l.line / 2 }, value, ticket }
+    } else {
+        Wake.Ended { process: l.line / 2, value, ticket }
+    }
+}

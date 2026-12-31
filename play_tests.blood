@@ -1,0 +1,220 @@
+namespace simpulse
+
+// A process that follows a script of calls, for tests that need an order of calls and wakes
+// that no other actor has. Its tickets are numbered: `to` is the place where a ticket is kept,
+// and `of` names several of them by their digits, 21 for tickets 2 and 1. Every wake and
+// every answer is an observation; `play` prints them.
+
+@derive(Copy, Eq)
+priv enum Do {
+    // Ends the step. The script goes on with the next wake.
+    Sleep,
+    Hold { d: f64, to: u64 },
+    Ask { r: u64, to: u64 },
+    Get { s: u64, to: u64 },
+    Put { s: u64, handle: u64, to: u64 },
+    Fill { amount: f64, to: u64 },
+    Draw { amount: f64, to: u64 },
+    Wait { s: u64, to: u64 },
+    Await { pid: u64, to: u64 },
+    AnyOf { of: u64, to: u64 },
+    AllOf { of: u64, to: u64 },
+    Rejoin { t: u64 },
+    Cancel { t: u64 },
+    Leave { t: u64 },
+    // Notes whether it has happened.
+    Look { t: u64 },
+    // Collects a unit, by its ticket or that of the wake, or an item. Notes whether there was one,
+    // or the handle of the item.
+    Collect { t: u64 },
+    CollectNow,
+    CollectItem { t: u64 },
+    // Gives back the unit collected last.
+    Release,
+    Fire { s: u64 },
+    Interrupt { pid: u64 },
+    End,
+    // Notes the units in use and the length of the queue.
+    Count { r: u64 },
+}
+
+priv linear struct Player {
+    next: u64,
+    tickets: Vec<Ticket>,
+    units: Vec<Unit>,
+    script: Vec<Do>,
+}
+
+priv fn player(move script: Vec<Do>) -> Player {
+    Player { next: 0, tickets: Vec.filled(10, void_ticket(NOBODY)), units: Vec.new_linear<Unit>(), script }
+}
+
+// What an observation of a player is about: the first letter of the word in the log. The key
+// has the process times 10000, the letter times 10 and the number of a ticket.
+priv const PLAY_WORDS: [str; 23] = [
+    "hold", "granted", "hit", "signal", "ended", "met", "lost", "filled", "drawn", "stored", "got", "rejoin", "cancel", "leave", "over", "unit", "item",
+    "used", "queue", "", "", "", "",
+]
+
+priv fn play_note(pid: u64, letter: u64, ticket: u64, value: f64, mut sim: Sim) {
+    sim.observe(10000 * pid + 10 * letter + ticket, value)
+}
+
+priv fn play_flag(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+// The place of a ticket. 9 if the player does not have it.
+priv fn play_place(tickets: Vec<Ticket>, t: Ticket) -> u64 {
+    for i in 0..9 { if tickets[i] == t { return i } }
+    9
+}
+
+priv fn play_note_wake(tickets: Vec<Ticket>, wake: Wake, pid: u64, mut sim: Sim) {
+    match wake {
+        .Start => {}
+        .Held { ticket } => play_note(pid, 0, play_place(tickets, ticket), 0.0, mut sim),
+        .Granted { ticket, .. } => play_note(pid, 1, play_place(tickets, ticket), 0.0, mut sim),
+        .Interrupted { .. } => play_note(pid, 2, 0, 0.0, mut sim),
+        .Signalled { ticket, .. } => play_note(pid, 3, play_place(tickets, ticket), 0.0, mut sim),
+        .Ended { ticket, .. } => play_note(pid, 4, play_place(tickets, ticket), 0.0, mut sim),
+        .Met { ticket } => play_note(pid, 5, play_place(tickets, ticket), 0.0, mut sim),
+        .Preempted { .. } => play_note(pid, 6, 0, 0.0, mut sim),
+        .Filled { ticket, .. } => play_note(pid, 7, play_place(tickets, ticket), 0.0, mut sim),
+        .Drawn { ticket, .. } => play_note(pid, 8, play_place(tickets, ticket), 0.0, mut sim),
+        .Stored { ticket, .. } => play_note(pid, 9, play_place(tickets, ticket), 0.0, mut sim),
+        .Got { ticket, item, .. } => play_note(pid, 10, play_place(tickets, ticket), item.handle.to_f64(), mut sim)
+    }
+}
+
+priv fn play_tickets(tickets: Vec<Ticket>, of: u64) -> Vec<Ticket> {
+    let out: Vec<Ticket> = []
+    let rest = of
+    while rest > 0 {
+        out.push(tickets[rest % 10])
+        rest = rest / 10
+    }
+    out
+}
+
+impl Process for Player {
+    fn step(move p: Player, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Player>) -> Player {
+        let Player { next, tickets, units, script } = move p
+        play_note_wake(tickets, wake, pid, mut sim)
+        while next < script.len() {
+            next += 1
+            match script[next - 1] {
+                .Sleep => { return Player { next, tickets, units, script } }
+                .Hold { d, to } => { tickets[to] = sim.hold(pid, d) }
+                .Ask { r, to } => { tickets[to] = sim.request(ResourceId { index: r }, pid) }
+                .Get { s, to } => { tickets[to] = sim.get(StoreId { index: s }, pid) }
+                .Put { s, handle, to } => { tickets[to] = sim.put(StoreId { index: s }, Item { key: 0.0, handle }, pid) }
+                .Fill { amount, to } => { tickets[to] = sim.fill(ContainerId { index: 0 }, amount, pid) }
+                .Draw { amount, to } => { tickets[to] = sim.draw(ContainerId { index: 0 }, amount, pid) }
+                .Wait { s, to } => { tickets[to] = sim.wait(SignalId { index: s }, pid) }
+                .Await { pid: target, to } => { tickets[to] = sim.await_end(target, pid) }
+                .AnyOf { of, to } => { tickets[to] = sim.any_of(pid, play_tickets(tickets, of)) }
+                .AllOf { of, to } => { tickets[to] = sim.all_of(pid, play_tickets(tickets, of)) }
+                .Rejoin { t } => play_note(pid, 11, t, play_flag(sim.rejoin(tickets[t])), mut sim),
+                .Cancel { t } => play_note(pid, 12, t, play_flag(sim.cancel(tickets[t])), mut sim),
+                .Leave { t } => play_note(pid, 13, t, play_flag(sim.leave(tickets[t])), mut sim),
+                .Look { t } => play_note(pid, 14, t, play_flag(sim.happened(tickets[t])), mut sim),
+                .Collect { t } => {
+                    let got = sim.collect_for(tickets[t])
+                    play_note(pid, 15, t, play_flag(got.is_some()), mut sim)
+                    match move got {
+                        .Some(unit) => units.push_linear(move unit),
+                        .None => {}
+                    }
+                }
+                .CollectNow => {
+                    let got = sim.collect()
+                    play_note(pid, 15, 0, play_flag(got.is_some()), mut sim)
+                    match move got {
+                        .Some(unit) => units.push_linear(move unit),
+                        .None => {}
+                    }
+                }
+                .CollectItem { t } => play_note(pid, 16, t, if sim.collect_item(tickets[t]) is .Some(item) { item.handle.to_f64() } else { 0.0 }, mut sim),
+                .Release => {
+                    let unit = units.pop_linear() catch { NotFound { .. } => { continue } }
+                    sim.release(move unit)
+                }
+                .Fire { s } => sim.fire(SignalId { index: s }, 1.0),
+                .Interrupt { pid: target } => sim.interrupt(target, 1.0),
+                .End => sim.end(pid, 1.0),
+                .Count { r } => {
+                    play_note(pid, 17, r, sim.in_use(ResourceId { index: r }).to_f64(), mut sim)
+                    play_note(pid, 18, r, sim.queue_len(ResourceId { index: r }).to_f64(), mut sim)
+                }
+            }
+        }
+        Player { next, tickets, units, script }
+    }
+
+    fn close(move p: Player, pid: u64, mut sim: Sim) {
+        let Player { next: _, tickets: _, units, script: _ } = move p
+        for unit in move units { sim.release(move unit) }
+    }
+}
+
+// A model of players with four signals, two resources with a unit each, a store for eight items
+// and a container for 5 that has 2.
+priv fn play_model(scripts: Vec<Vec<Do>>) -> Model<Player> {
+    let m = Model.new<Player>()
+    for _ in 0..4 { m.sim.add_signal() }
+    m.sim.add_resource(1)
+    m.sim.add_resource(1)
+    m.sim.add_store(8)
+    let _ = m.sim.add_container(5.0, 2.0)
+    for script in scripts { m.spawn(player(script.clone())) }
+    m
+}
+
+// Runs the model to its end. The log is a word for each observation, `process:what ticket=value@time`,
+// without the time as long as it is 0, and the model error if there is one.
+priv fn play(move m: Model<Player>) -> str {
+    m.run()
+    play_log(move m)
+}
+
+priv fn play_log(move m: Model<Player>) -> str {
+    let log = play_words(m.sim)
+    if fault_of(move m) is .Some(e) { log.push(std.text.show(e)) }
+    log
+}
+
+priv fn play_words(sim: Sim) -> str {
+    let log = ""
+    for o in sim.observations {
+        let pid = o.key / 10000
+        let what = PLAY_WORDS[o.key / 10 % 1000]
+        let t = o.key % 10
+        let value = o.value
+        let time = o.time
+        log.push("$pid:$what$t")
+        if o.key / 10 % 1000 >= 10 { log.push("=$value") }
+        if time != 0.0 { log.push("@$time") }
+        log.push(" ")
+    }
+    log
+}
+
+test "a player plays its script" {
+    let log = play(play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 2.0, to: 2 }, .Sleep, .Release, .Count { r: 0 }, .End],
+        [.Ask { r: 0, to: 3 }, .Hold { d: 1.0, to: 1 }, .AnyOf { of: 31, to: 4 }, .Sleep, .Look { t: 1 }, .Look { t: 3 }, .Leave { t: 3 }],
+    ]))
+    assert log == "0:granted1 0:unit0=1.0 1:met4@1.0 1:over1=1.0@1.0 1:over3=0.0@1.0 1:leave3=1.0@1.0 0:hold2@2.0 0:used0=0.0@2.0 0:queue0=0.0@2.0 "
+}
+
+// Case 05_condition_fired_inner_survives, rule 5.11. Ticket 5 is the inner condition, 4 the one inside it.
+test "an inner condition that has fired outlives the outer one, but not what is inside it" {
+    let log = play(play_model([
+        [
+            .Wait { s: 0, to: 1 }, .Wait { s: 1, to: 2 }, .Wait { s: 2, to: 3 }, .AllOf { of: 3, to: 4 }, .AnyOf { of: 24, to: 5 }, .AnyOf { of: 15, to: 6 }, .Sleep,
+            .Look { t: 5 }, .Rejoin { t: 5 }, .Sleep, .Look { t: 3 }, .Look { t: 4 }, .Hold { d: 1.0, to: 7 }, .Sleep, .Look { t: 4 }, .End,
+        ],
+        [.Wait { s: 3, to: 1 }, .Sleep, .Fire { s: 2 }],
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }, .Fire { s: 3 }, .Fire { s: 1 }],
+    ]))
+    assert log == "2:hold1@1.0 1:signal1@1.0 0:met6@1.0 0:over5=0.0@1.0 0:rejoin5=1.0@1.0 0:met5@1.0 0:over3=1.0@1.0 0:over4=0.0@1.0 0:hold7@2.0 0:over4=0.0@2.0 "
+}

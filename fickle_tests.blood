@@ -1,0 +1,155 @@
+namespace simpulse
+
+// Processes that change their mind about a condition: giving it up, going back to it, and
+// using its members for another one.
+
+priv const MET_AT: u64 = 1
+priv const PASSED_AT: u64 = 2
+priv const WITH_UNIT: u64 = 3
+
+@derive(Copy, Eq)
+priv enum Whimsy {
+    // Uses a member of `a & b` for another condition and then goes back to `a & b`.
+    ShareAndReturn,
+    // The same, but goes back to the condition around `a & b`.
+    ShareInnerAndReturn,
+    // Uses an inner condition for another one while the outer one can still be met.
+    ShareGroup,
+    // Puts a request that was granted in a condition into another one.
+    Regroup,
+    // Leaves a request between its grant and the event of the grant, and goes back.
+    LeaveAndReturn,
+    // Cancels a condition at once, and one that is met but has not woken the process yet.
+    CancelOpen,
+    CancelFired,
+}
+
+@derive(Copy)
+priv enum Fickle {
+    Deciding { whimsy: Whimsy, r: ResourceId },
+    Waiting { whimsy: Whimsy, a: Ticket, b: Ticket, on: Ticket },
+    Again { a: Ticket },
+    Striking { at: f64 },
+    Done,
+}
+
+impl Process for Fickle {
+    fn step(move f: Fickle, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Fickle>) -> Fickle {
+        match f {
+            .Deciding { whimsy, r } => {
+                let asks = whimsy == Whimsy.Regroup || whimsy == Whimsy.LeaveAndReturn
+                let a = if asks { sim.request(r, pid) } else { sim.hold(pid, 1.0) }
+                let b = sim.hold(pid, if whimsy == Whimsy.LeaveAndReturn { 2.0 } else { 9.0 })
+                let any = whimsy == Whimsy.CancelOpen || whimsy == Whimsy.CancelFired
+                let on = if any { sim.any_of(pid, [a, b]) } else { sim.all_of(pid, [a, b]) }
+                if whimsy == Whimsy.ShareInnerAndReturn || whimsy == Whimsy.ShareGroup {
+                    // From here on `a` is the inner condition.
+                    let inner = on
+                    on = sim.any_of(pid, [inner, sim.hold(pid, 20.0)])
+                    return Fickle.Waiting { whimsy, a: if whimsy == Whimsy.ShareGroup { inner } else { a }, b, on }
+                }
+                if whimsy == Whimsy.CancelOpen {
+                    assert sim.cancel(on)
+                    assert !sim.cancel(on)
+                    assert sim.happened(on)
+                }
+                // This one ends right after `a`, before the condition's own event.
+                if whimsy == Whimsy.CancelFired { sim.hold(pid, 1.0) }
+                Fickle.Waiting { whimsy, a, b, on }
+            }
+            .Waiting { whimsy, a, b, on } => {
+                if wake is .Met { .. } {
+                    sim.observe(MET_AT, sim.now())
+                    return Fickle.Done
+                }
+                match whimsy {
+                    .ShareAndReturn => {
+                        sim.any_of(pid, [b])
+                        assert sim.rejoin(on)
+                    }
+                    .ShareInnerAndReturn => {
+                        sim.any_of(pid, [b])
+                        assert sim.rejoin(on)
+                    }
+                    .ShareGroup => { sim.any_of(pid, [a]) }
+                    .Regroup => {
+                        sim.all_of(pid, [a, a, sim.hold(pid, 2.0)])
+                        return Fickle.Again { a }
+                    }
+                    .LeaveAndReturn => {
+                        assert sim.leave(a)
+                        assert sim.rejoin(on)
+                    }
+                    .CancelOpen => {}
+                    .CancelFired => {
+                        assert !sim.happened(on)
+                        assert sim.cancel(on)
+                        sim.observe(PASSED_AT, sim.now())
+                    }
+                }
+                Fickle.Waiting { whimsy, a, b, on }
+            }
+            .Again { a } => {
+                sim.observe(MET_AT, sim.now())
+                // The second time there is nothing left to collect.
+                for _ in 0..2 {
+                    if sim.collect_for(a) is .Some(unit) {
+                        sim.observe(WITH_UNIT, sim.now())
+                        sim.release(move unit)
+                    }
+                }
+                Fickle.Done
+            }
+            .Striking { at } => {
+                if wake is .Start && at > 0.0 {
+                    sim.hold(pid, at)
+                    return Fickle.Striking { at }
+                }
+                sim.interrupt(0, 1.0)
+                Fickle.Done
+            }
+            .Done => Fickle.Done
+        }
+    }
+
+    fn close(move f: Fickle, pid: u64, mut sim: Sim) {}
+}
+
+// Process 0 makes up its mind at 0 and is interrupted at `at`, if that is not negative.
+priv fn whim(whimsy: Whimsy, at: f64) -> Model<Fickle> {
+    let m = Model.new<Fickle>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Fickle.Deciding { whimsy, r })
+    if at >= 0.0 { m.spawn(Fickle.Striking { at }) }
+    m.run()
+    m
+}
+
+test "a process can use the members of a condition for another one and go back to it" {
+    for whimsy in [Whimsy.ShareAndReturn, Whimsy.ShareInnerAndReturn, Whimsy.ShareGroup] {
+        assert moments(Model.finish(whim(whimsy, 0.5))?) == "1@9.0 "
+    }
+}
+
+// SimPy: `q & timeout(9)`, interrupted at 1, then `q & timeout(2)` is met at 3 and has q.
+test "a unit that was granted in one condition can be used in another" {
+    let m = whim(.Regroup, 1.0)
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert moments(Model.finish(move m)?) == "1@3.0 3@3.0 "
+}
+
+// SimPy: `on = q & timeout(2)`; at the interrupt `q.cancel(); r.release(q); yield on`, which
+// is met at 2, because the event of the grant still happens.
+test "a grant that was given up still counts in its condition" {
+    let m = whim(.LeaveAndReturn, 0.0)
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert moments(Model.finish(move m)?) == "1@2.0 "
+}
+
+test "a condition that is cancelled does not wake the process" {
+    let m = whim(.CancelOpen, 0.0 - 1.0)
+    let r = Model.finish(move m)?
+    assert r.events == 1
+    assert r.unfinished == 0
+    assert moments(Model.finish(whim(.CancelFired, 0.0 - 1.0))?) == "2@1.0 "
+}

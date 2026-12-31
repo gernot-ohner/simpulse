@@ -1,0 +1,18 @@
+0.0 main env-has-exit False
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[with_value]
+0.0 env process prio=0 eid=0 Initialize[with_value]
+0.0 env schedule at=1.0 prio=1 eid=1 Timeout[with_value]
+1.0 env process prio=1 eid=1 Timeout[with_value]
+1.0 env schedule at=1.0 prio=1 eid=2 Process[with_value]
+1.0 env process prio=1 eid=2 Process[with_value]
+1.0 env schedule at=1.0 prio=-1 eid=3 Process[with_value]
+1.0 main run-returned result
+1.0 env schedule at=1.0 prio=0 eid=4 Initialize[without_value]
+1.0 env process prio=-1 eid=3 Process[with_value]
+1.0 env process prio=0 eid=4 Initialize[without_value]
+1.0 env schedule at=2.0 prio=1 eid=5 Timeout[without_value]
+2.0 env process prio=1 eid=5 Timeout[without_value]
+2.0 env schedule at=2.0 prio=1 eid=6 Process[without_value]
+2.0 env process prio=1 eid=6 Process[without_value]
+2.0 env schedule at=2.0 prio=-1 eid=7 Process[without_value]
+2.0 main run-returned None

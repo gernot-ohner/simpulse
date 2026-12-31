@@ -19,7 +19,15 @@ field() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p"; }
 scratch_copy() {
     local dst="$TMP/$1"
     mkdir -p "$dst/spike"
-    sed -e 's/"\.", //' -e 's/"examples\/queue", //' -e 's/"differential", //' -e 's/, "web\/lab"//' workspace.blood > "$dst/workspace.blood"
+    # Only the spike packages are copied, so only they are members. The list is written
+    # here, not filtered out of workspace.blood: a member added to the workspace later would
+    # otherwise stay in the copy without its files and change what the compiler refuses.
+    {
+        echo 'Workspace {'
+        echo '    members: ["spike/tasks", "spike/process", "spike/services", "spike/copies"]'
+        grep -E '^ *toolchain:' workspace.blood
+        echo '}'
+    } > "$dst/workspace.blood"
     cp -R spike/tasks spike/process spike/services spike/copies "$dst/spike/"
     echo "$dst"
 }
@@ -75,6 +83,9 @@ echo "procs=$limit hung and was stopped after 10 s, as expected (carrier_limit=$
 step "SimPy 4.1: event priorities"
 [ -x "$PYTHON" ] || fail "no SimPy environment at $PYTHON; see the README"
 "$PYTHON" -I spike/simpy/priority.py
+
+step "SimPy 4.1: machines that break down, for machine_tests.blood"
+"$PYTHON" -I spike/simpy/machines.py
 
 step "the same queue in SimPy and in the state-machine prototype"
 "$BLOOD" build process_spike.main --release -o "$TMP/process_spike" 2>&1 | tail -1

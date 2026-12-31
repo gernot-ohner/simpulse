@@ -1,0 +1,130 @@
+namespace differential
+
+// Findings 1 and 2 of docs/reviews/m3-resource-types.md: records that a long run never gave
+// back. A test counts the heap allocations of a run of 20,000 rounds. A model in a steady state
+// needs a fixed number of them, whatever its length; a list that grows needs another one each
+// time it doubles. Both findings are fixed. The test of each stands beside one that always
+// passed, which differs only in what the process does with its request. preempted_request_growth.py and
+// cancelled_request_growth.py are the same models in SimPy, which keeps nothing.
+
+@derive(Copy)
+priv enum Rounds {
+    // Asks with a poor priority, loses the unit before it hears of the grant, and goes on. If
+    // `leaves`, it gives the request up first.
+    Loser { r: simpulse.ResourceId, left: u64, ask: Option<simpulse.Ticket>, leaves: bool },
+    // Takes the unit from it, for half a time unit.
+    Winner { r: simpulse.ResourceId, left: u64, phase: u64 },
+    // Three of these keep one unit busy, with two of them in line.
+    Regular { r: simpulse.ResourceId, left: u64, working: bool },
+    // Asks, and cancels after 1. Its priority is worse than that of the others.
+    Reneger { r: simpulse.ResourceId, left: u64, ask: Option<simpulse.Ticket>, ranked: bool },
+}
+
+priv linear struct Player { part: Rounds, unit: Option<simpulse.Unit> }
+
+priv fn let_go(mut sim: simpulse.Sim, move unit: Option<simpulse.Unit>) {
+    match move unit {
+        .Some(u) => sim.release(move u),
+        .None => {}
+    }
+}
+
+impl simpulse.Process for Player {
+    fn step(move p: Player, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Player>) -> Player {
+        let Player { part, unit } = move p
+        match part {
+            .Loser { r, left, ask, leaves } => {
+                if left > 0 {
+                    if ask is .Some(t) {
+                        if leaves { sim.leave(t) }
+                        sim.hold(pid, 1.0)
+                        part = Rounds.Loser { r, left: left - 1, ask: .None, leaves }
+                    } else {
+                        part = Rounds.Loser { r, left, ask: .Some(sim.request_with(r, pid, 9, true)), leaves }
+                    }
+                }
+            }
+            .Winner { r, left, phase } => {
+                if phase == 0 && left > 0 { sim.request_with(r, pid, 0, true) }
+                if phase > 0 {
+                    // The unit at 1, nothing at 2.
+                    let_go(mut sim, std.mem.replace(mut unit, sim.collect()))
+                    sim.hold(pid, 0.5)
+                }
+                part = Rounds.Winner { r, left: if phase == 0 && left > 0 { left - 1 } else { left }, phase: if phase == 0 && left == 0 { 0 } else { (phase + 1) % 3 } }
+            }
+            .Regular { r, left, working } => {
+                if wake is .Granted { .. } {
+                    let_go(mut sim, std.mem.replace(mut unit, sim.collect()))
+                    sim.hold(pid, 1.0)
+                } else {
+                    let_go(mut sim, std.mem.replace(mut unit, .None))
+                    if left > 0 {
+                        sim.request(r, pid)
+                        part = Rounds.Regular { r, left: left - 1, working }
+                    }
+                }
+            }
+            .Reneger { r, left, ask, ranked } => {
+                if ask is .Some(t) { sim.cancel(t) }
+                if left > 0 {
+                    let next = if ranked { sim.request_with(r, pid, 5, false) } else { sim.request(r, pid) }
+                    sim.hold(pid, 1.0)
+                    part = Rounds.Reneger { r, left: left - 1, ask: .Some(next), ranked }
+                }
+            }
+        }
+        Player { part, unit }
+    }
+
+    fn close(move p: Player, pid: u64, mut sim: simpulse.Sim) {
+        let Player { part: _, unit } = move p
+        let_go(mut sim, move unit)
+    }
+}
+
+priv fn player(part: Rounds) -> Player { Player { part, unit: .None } }
+
+@budget(max_heap_allocs: 20)
+priv fn preempted_within_budget(leaves: bool) -> u64 {
+    let m = simpulse.Model.new<Player>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(player(Rounds.Loser { r, left: 20000, ask: .None, leaves }))
+    m.spawn(player(Rounds.Winner { r, left: 20000, phase: 0 }))
+    m.run()
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    let .Ok(report) = move done else { return 0 }
+    report.events
+}
+
+@budget(max_heap_allocs: 20)
+priv fn cancelled_within_budget(ranked: bool) -> u64 {
+    let m = simpulse.Model.new<Player>()
+    let r = if ranked { m.sim.add_priority_resource(1) } else { m.sim.add_resource(1) }
+    for _ in 0..3 { m.spawn(player(Rounds.Regular { r, left: 20000, working: false })) }
+    m.spawn(player(Rounds.Reneger { r, left: 20000, ask: .None, ranked }))
+    m.run()
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    let .Ok(report) = move done else { return 0 }
+    report.events
+}
+
+@tag("native-only")
+test "a victim that leaves its lost request needs no memory for it" {
+    assert preempted_within_budget(true) > 20000
+}
+
+@tag("native-only")
+test "a victim that forgets its lost request needs no memory for it" {
+    assert preempted_within_budget(false) > 20000
+}
+
+@tag("native-only")
+test "cancelled requests of a plain resource do not pile up" {
+    assert cancelled_within_budget(false) > 20000
+}
+
+@tag("native-only")
+test "cancelled requests of a priority resource do not pile up" {
+    assert cancelled_within_budget(true) > 20000
+}

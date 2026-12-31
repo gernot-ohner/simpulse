@@ -1,0 +1,92 @@
+namespace simpulse
+
+// The machine that breaks down: two machines, one repairman, repairs of 3. Machine 0 needs 4
+// for a part and breaks down at 6 and at 13; machine 1 needs 5 and breaks down at 7. A part
+// that is interrupted goes on after the repair with the work that is left. By hand:
+//   machine 0: part at 4; at 6 two are left, repair 6-9, part at 11; at 13 two are left,
+//     repair 13-16, part at 18;
+//   machine 1: part at 5; at 7 three are left, the repairman is busy until 9, repair 9-12,
+//     part at 15; the next would be ready at 20, which the horizon leaves out.
+// spike/simpy/machines.py is the same model in SimPy and gives the same times.
+
+priv const REPAIR: f64 = 3.0
+
+@derive(Copy)
+priv struct Duty { work: f64, repairman: ResourceId }
+
+priv linear enum Shop {
+    Idle { duty: Duty },
+    // Has worked since `start` on a part that needed `left` then.
+    Working { duty: Duty, start: f64, left: f64, end: Ticket },
+    Broken { duty: Duty, left: f64 },
+    InRepair { duty: Duty, left: f64, repairman: Unit },
+    // Interrupts `target` at the times of `series`, from number `next` on.
+    Breaking { target: u64, series: SeriesId, next: u64 },
+}
+
+priv fn work(duty: Duty, left: f64, pid: u64, mut sim: Sim) -> Shop {
+    Shop.Working { duty, start: sim.now(), left, end: sim.hold(pid, left) }
+}
+
+impl Process for Shop {
+    fn step(move s: Shop, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Shop>) -> Shop {
+        match move s {
+            .Idle { duty } => work(duty, duty.work, pid, mut sim),
+            .Working { duty, start, left, end } => {
+                if wake is .Interrupted { .. } {
+                    sim.cancel(end)
+                    sim.request(duty.repairman, pid)
+                    return Shop.Broken { duty, left: left - (sim.now() - start) }
+                }
+                sim.observe(pid, sim.now())
+                work(duty, duty.work, pid, mut sim)
+            }
+            .Broken { duty, left } => match sim.collect() {
+                .Some(repairman) => {
+                    sim.hold(pid, REPAIR)
+                    Shop.InRepair { duty, left, repairman }
+                }
+                .None => Shop.Broken { duty, left }
+            },
+            .InRepair { duty, left, repairman } => {
+                sim.release(move repairman)
+                work(duty, left, pid, mut sim)
+            }
+            .Breaking { target, series, next } => {
+                if wake is .Held { .. } { sim.interrupt(target, 1.0) }
+                if next == sim.series_len(series) {
+                    sim.end(pid, 0.0)
+                } else {
+                    sim.hold(pid, sim.series_value(series, next) - sim.now())
+                }
+                Shop.Breaking { target, series, next: next + 1 }
+            }
+        }
+    }
+
+    fn close(move s: Shop, pid: u64, mut sim: Sim) {
+        match move s {
+            .InRepair { repairman, .. } => sim.release(move repairman),
+            .Idle { .. } => {}
+            .Working { .. } => {}
+            .Broken { .. } => {}
+            .Breaking { .. } => {}
+        }
+    }
+}
+
+test "machines that break down finish their parts at the times worked out by hand" {
+    let m = Model.new<Shop>()
+    let repairman = m.sim.add_resource(1)
+    let first = m.sim.add_series([6.0, 13.0])
+    let second = m.sim.add_series([7.0])
+    m.spawn(Shop.Idle { duty: Duty { work: 4.0, repairman } })
+    m.spawn(Shop.Idle { duty: Duty { work: 5.0, repairman } })
+    m.spawn(Shop.Breaking { target: 0, series: first, next: 0 })
+    m.spawn(Shop.Breaking { target: 1, series: second, next: 0 })
+    m.run_until(20.0)
+    let r = Model.finish(move m)?
+    assert notes(r) == "0@4.0 1@5.0 0@11.0 1@15.0 0@18.0 "
+    // The two machines are still at work; the two that broke them have ended.
+    assert r.unfinished == 2
+}

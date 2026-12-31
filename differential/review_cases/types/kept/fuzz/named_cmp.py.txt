@@ -1,0 +1,17 @@
+import subprocess
+names=open("named.txt").read().splitlines(); L=open("named.in").read().splitlines()
+K="start held granted stored got filled drawn met interrupted preempted cancel leave rejoin".split()
+import struct
+def f(b): return struct.unpack("<d",struct.pack("<Q",int(b)))[0]
+def dec(l):
+    o=[]
+    for w in l.split(" eids")[0].split():
+        if w.count(":")!=2: continue
+        p,t,v=w.split(":"); v,at=v.split("@"); t=int(t); o.append(f"{p}.{K[t] if t<13 else t}={f(v):g}@{f(at):g}")
+    return " ".join(o)
+for i,(n,l) in enumerate(zip(names,L)):
+    open("one.in","w").write(l+"\n")
+    a=subprocess.run(["./walk2","one.in"],capture_output=True,text=True); b=subprocess.run(["/Users/gernotohner/dev/blood/simpulse/.venv/bin/python","-I","walk2.py","run","one.in"],capture_output=True,text=True)
+    x,y=a.stdout.split(),b.stdout.split()
+    print("EMPTY "+a.stderr[:200]+b.stderr[-200:] if not x or not y else "same  " if x==y else "DIFFER",len(y),n); print("     ",dec(b.stdout)[:420])
+    if x!=y: print("BLOOD ",dec(a.stdout)[:420])

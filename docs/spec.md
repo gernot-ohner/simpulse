@@ -63,7 +63,7 @@ The lower layer is an event-scheduling core: a binary-heap future event list wit
 
 An entry in the event list is plain data: time, priority, sequence, the identifier of the thing to wake, and a tag saying why. It holds no closure. Blood stores only functions that capture nothing, and the type of a stored function cannot declare failures (verified, OPEN-5), so the kernel hands each event to a driver loop that dispatches on the identifier and tag.
 
-The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel takes it out of its slot, passes it to the trait's `step` function with the reason it was woken, and stores the state that `step` returns. In that step the process says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. M2 has the delay and the resource; events, conditions and interrupts belong to M3. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
+The upper layer gives the process view. A process is a value of a model-defined type, usually an enum with one variant per waiting point, that implements a `Process` trait. The kernel takes it out of its slot, passes it to the trait's `step` function with the reason it was woken, and stores the state that `step` returns. In that step the process says what it waits for: a delay, an event, all or any of several events, or a resource. An interrupt is one more reason to be resumed. The kernel is generic over the process type and dispatches statically, since Blood has no dynamic dispatch (documented); a model with several kinds of process wraps them in one enum.
 
 This replaces the design of draft 0.1, in which a process was a Blood task and the library supplied virtual time to the standard `sleep`, `race`, `all` and `with_timeout`. The spike ruled that out (verified, OPEN-1):
 
@@ -99,12 +99,14 @@ Services remain the right tool for what is called rarely and where a model shoul
 | Construct | Behaviour |
 | --- | --- |
 | `Resource(capacity)` | Units seized and released; FIFO queue |
-| `PriorityResource` | Queue ordered by priority, then arrival |
-| `PreemptiveResource` | A higher-priority request interrupts the current holder |
-| `Container` | A continuous or discrete level with put and get of amounts |
-| `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
+| `PriorityResource` | `sim.add_priority_resource` and `sim.request_with(r, pid, priority, preempt)`. The queue is ordered by priority (the smallest first), the time of the request, requests with `preempt` before those without, and the order of the calls. A plain `request` has priority 0 and `preempt` |
+| `PreemptiveResource` | `sim.add_preemptive_resource`. The first request in the queue, if it has `preempt`, takes the unit of the user with the greatest key, if that is greater than its own. The user is woken with `Wake.Preempted { resource, by, since }` and still has to release its `Unit` or leave its request, which frees nothing but makes a release event, as in SimPy |
+| `Container` | A level between 0 and a capacity, which can be infinite. `sim.fill` and `sim.draw` are SimPy's `put` and `get`. Two first-in-first-out queues; one event serves as many as it can from the head of one, and the first that cannot be served blocks the rest |
+| `Store` | At most `capacity` items, which leave in the order in which they came. An item is a key and a handle, `{ key: f64, handle: u64 }`. `sim.put` and `sim.get` are SimPy's; two first-in-first-out queues, and one event serves one operation at most. A get that is served as its process gives up or is interrupted loses its item, as in SimPy |
+| `FilterStore` | A `Store` with `sim.get_where`, which takes the oldest item with a given key, a key in a range or a given handle. A get that finds none keeps its place and blocks nobody, and one event serves every get it can. A filter for a store of another kind is the model error `NoFilters` |
+| `PriorityStore` | A `Store` that hands out the smallest key. Equal keys leave in the order of Python's `heapq`, which is not that of arrival; puts that wait for room enter in the order of the calls |
 
-`Resource` is built (M2). The other constructs belong to M3.
+All of these are built, `Resource` in M2 and the others in M3, in `resource.blood`, `priority.blood`, `container.blood` and `store.blood`. Sections 4 and 5 of `docs/m3-design.md` describe the parts they share and what each does.
 
 **Units.** A unit of a resource is a linear value of type `Unit` that must be released exactly once. It is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`). Blood lets only the package and namespace that declare a linear type construct it or take it apart (documented), so a model can neither forge a unit nor drop one. It can keep the unit in a state or hand it to `Sim.release`, and nothing else.
 
@@ -114,7 +116,17 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 
 **Releases.** A release is an event too. `Sim.release` frees the unit at once, so `in_use` drops in that step, but the next process in line is granted only when the release event is processed, after everything the releasing process schedules in the same step; and one request or one release grants at most one waiting process. Both rules are SimPy's (`resources/base.py`: a release event carries the callback that triggers the queue, and the trigger stops after one grant). The first version of M2 granted the next in line inside `release`. An independent review compared 5,000 random models with three resources against SimPy: the order of grants differed in 1,649 of them and the times of grants in 32. With one first-come-first-served queue the two rules cannot be told apart, which is why every oracle of section 4.2 passed. A model with two resources shows it: a process that releases the first resource, pauses for zero time and then requests the second reaches the second before the process that was waiting for the first (SimPy gives 5 and 15; the first version gave 15 and 5; verified in both). Release events wake no process, are not counted in `Report.events` and are not written to the trace, though each takes a sequence number.
 
-**One wake at a time.** A hold cannot be withdrawn, and `Wake.Held` does not say which hold ended. A process with two wakes coming, such as a request and a hold as a limit on its patience, receives both and has to tell them apart by its own state; a request cannot be withdrawn either, so reneging cannot be written yet. Cancellation, conditions and interrupts are M3. Until then a model keeps to one outstanding hold or request per process.
+**Tickets.** `Sim.hold` and `Sim.request` return a ticket, and the wake that ends the wait carries the same ticket: `Wake.Held { ticket }`, `Wake.Granted { resource, ticket }`. A process may therefore wait for several things at once and tell which of them happened. A wait can be given up. `Sim.cancel` takes a hold off the event list, which SimPy cannot do: there an abandoned timeout still happens and moves the clock. A request can be given up in SimPy's two ways, `cancel()` and leaving the `with` block, which are `Sim.cancel` and `Sim.leave`. They differ in two respects (rules 1.2 to 1.6 of `docs/simpy-semantics.md`). `leave` makes a release event, which serves the queue once, and it also takes back a unit that has been granted without the process having heard of it. `cancel` does neither: it returns `false` if the request has been granted, and the unit still arrives. In SimPy such a unit is lost. Reneging is a request and a hold in one step, where the first wake ends the other wait (`renege_tests.blood`). `docs/m3-design.md` has the reasons for this and the following decisions.
+
+**Interrupts.** `sim.interrupt(target, cause)` makes an urgent event at the current time, and the target is woken with `Wake.Interrupted { cause, by }`. The interrupt takes the target away from its holds: they still happen, as in SimPy, and wake nobody. `sim.rejoin(ticket)` waits for such a hold again, and says `false` if it is over, in which case the process goes on in the same step (SimPy: yielding the same timeout a second time). A request is different: it stays in its queue, as in SimPy, and its grant will still wake the process, unless the process cancels it. SimPy grants the unit to a process that no longer listens, and nobody ever gives it back (verified, rule 2.4 of `docs/simpy-semantics.md`); here a process that ignores the grant ends the run with `UncollectedGrant`. `machine_tests.blood` has the classic machine that breaks down, with times worked out by hand; `spike/simpy/machines.py` gives the same times.
+
+**The end of a process.** A process that calls `sim.end(pid, value)` in its last step is never woken again, whatever it was waiting for. Its end is a normal event, made when that step returns, and wakes the processes that called `sim.await_end(target, pid)` with `Wake.Ended { process, value, ticket }`. SimPy knows that a process is over because its generator returned; a state machine has to say it. A process that never calls `end` counts as alive.
+
+**Signals.** A signal is an `env.event()` of SimPy: it happens once and any number of processes can wait for it. `sim.fire(signal, value)` makes one normal event, and that wakes all who called `sim.wait(signal, pid)`, in the order in which they began to wait and with no other event in between. A process that waits for a signal whose event is over is stepped again as soon as its step returns, as a SimPy process goes on without a pause when it yields an event that has been processed.
+
+**Conditions.** `sim.any_of(pid, tickets)` and `sim.all_of(pid, tickets)` combine waits, conditions included, and return a ticket. The members no longer wake the process; when the condition is met, it makes an event of its own, and that wakes the process with `Wake.Met { ticket }`. `sim.happened(ticket)` tells which members have happened, and `sim.collect_for(ticket)` hands over the unit of a request among them. As in SimPy, nothing is cancelled when a condition is met, what happens between the decision and the wake counts too, and an inner condition that is not met before the outer one never will be. A unit that a condition brought and the process did not collect is an `UncollectedGrant`. A ticket can be in several conditions, and after an interrupt a process can go back to a condition or to a part of it (`docs/m3-design.md`, section 2).
+
+**Containers.** `sim.add_container(capacity, level)` makes one, `sim.fill(c, amount, pid)` and `sim.draw(c, amount, pid)` return tickets, the wakes are `Filled` and `Drawn`, and `sim.level(c)` reads the level. The behaviour is SimPy's, rules 8.1 to 8.11 of `docs/simpy-semantics.md`, including what looks accidental there: cancelling the operation that blocks a queue serves nobody, a draw that was served before its process gave up or was interrupted loses its amount, and a fill larger than the capacity blocks the fills behind it for ever. A fill is served if `capacity - level >= amount` in floating point, so a level can pass the capacity by a rounding error (1.7, 0.6 and 1.1 in `container_tests.blood`). Beyond SimPy, an amount, a capacity or a level that is not a number is a model error, and so is an infinite amount, which can leave the level not a number; SimPy accepts both.
 
 **Creating processes.** A process creates another with `sim.spawn(mut born, child)`. `born` is a list that the kernel passes to `step`, and the kernel adds the children to the model after the step. A new process starts at the current time, before the normal events of that time (section 3.2). Its start and every grant are scheduled with `Calendar.schedule_now`, which cannot fail because it takes no delay.
 
@@ -122,15 +134,27 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 
 - `BadDelay { pid }`: a process asked to hold for a negative or non-finite time.
 - `UncollectedGrant { pid, resource }`: a process was granted a unit and did not collect it. The unit goes back to the resource.
-- `BadCapacity`: a resource was created with no units.
+- `BadCapacity`: a resource was created with no units, or a store without room.
 - `RunIntoPast`: `run_until` was given a time earlier than the clock, or one that is not a number.
 - `OutOfSeries { series, index }`: a process read past the end of an input series.
-- `UnknownProcess { pid }`: a hold or a request named a process that does not exist, or a process was spawned through the simulation state outside a step.
+- `UnknownProcess { pid }`: a hold, a request or a question about its end named a process that does not exist, or a process was spawned through the simulation state outside a step.
+- `ActsForOther { pid, other }`: the step of a process asked for a hold or a request in the name of another process.
+- `NotYourTicket { pid, owner }`: the step of a process used the ticket of another process.
+- `UnknownTicket { pid }`: a ticket was used that names nothing in this model. It is from another one.
+- `EndedProcess { pid }`: a process that has ended was interrupted, or asked for a wait or its end in its last step after it had ended.
+- `SelfInterrupt { pid }`: a process interrupted itself.
+- `FiredTwice { signal }`: a signal was fired for the second time.
+- `UnknownSignal { signal }`: a signal was named that the model does not have.
+- `UnknownResource { resource }`, `UnknownContainer { container }`, `UnknownStore { store }`: a call named one that the model does not have.
+- `BadContainer`: a container was created with a capacity that is not greater than 0, or a level that is not between 0 and the capacity.
+- `BadAmount { pid }`: a process wanted to fill or draw an amount that is not greater than 0, or is infinite.
+- `NoPriorities { resource }`: `sim.request_with` named a resource made with `sim.add_resource`, which has no priorities.
+- `NoFilters { store }`: `sim.get_where` was given a filter other than `Any` for a store that is not a filter store.
 - `BadSpawn { pid }`: the step of a process put a child into its `born` list by hand.
 
 `Sim.failure` tells a model whether it has failed before it is finished. Two differences from SimPy are deliberate. `run_until(now)` is allowed and runs the urgent events of the current instant, where SimPy raises an error for any time not after the clock. And a second `run_until` stops at exactly its time, where SimPy computes `now + (at - now)` and can stop one unit in the last place later (for 0.3 and then 0.9 it stops at 0.9000000000000001); a run made in segments at times that are not exact in binary will therefore not match SimPy bit for bit in M3's differential tests, and those tests have to allow for it.
 
-**Ending a run.** A run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state may be linear, so the run ends by consuming every process: the process trait has a second function, `close`, which a model writes for its process type and which `Model.finish` calls on every process, whether or not it had finished its work. `close` receives the simulation state, and a state that holds a unit has to hand it back there, because the compiler accepts nothing else. In the prototype, a queue stopped in the middle of its run had every unit back after closing, for eight seeds, and the customers already served had the waiting times of the full run (verified). This settles OPEN-8. `finish` returns a `Report` with the final time (`now`), the number of wakes executed (`events`), the number of processes that still had a wake coming, waiting in a queue included (`unfinished`), the number of units taken back from processes (`units_reclaimed`), the values noted with `sim.observe` (`observations`) and the canonical text of the trace (`trace`).
+**Ending a run.** A run that stops at a time horizon leaves processes in the middle of their work, some of them holding units. Process state may be linear, so the run ends by consuming every process: the process trait has a second function, `close`, which a model writes for its process type and which `Model.finish` calls on every process, whether or not it had finished its work. `close` receives the simulation state, and a state that holds a unit has to hand it back there, because the compiler accepts nothing else. In the prototype, a queue stopped in the middle of its run had every unit back after closing, for eight seeds, and the customers already served had the waiting times of the full run (verified). This settles OPEN-8. `finish` returns a `Report` with the final time (`now`), the number of wakes executed (`events`), the number of processes that still waited for something, be it a hold, a unit, a signal, the end of a process or a condition (`unfinished`), the number of units taken back from processes (`units_reclaimed`), the values noted with `sim.observe` (`observations`) and the canonical text of the trace (`trace`).
 
 **Input series.** The simulation state can hold lists of numbers for a model, such as arrival times or service times: `Sim.add_series` stores one, and `Sim.series_len` and `Sim.series_value` read it. They exist because of a cost in Blood 0.0.28. When `match move` takes apart a value whose type contains something linear, as every process state that can hold a `Unit` does, only the binding written last in the arm's pattern is moved out. Every owned binding before it is deep-copied: a `Vec`, a `str`, a `Map`, a `Box` with its contents, or the `Vec` inside a linear struct. The order of the fields in the declaration does not matter, and a type with nothing linear in it is not affected (verified: `spike/copies` has the 20-line case, and `spike/run.sh` shows the copy with a copy budget). The first version of the example kept its two input lists in the state of the source process. A profile of it with `blood profile --alloc` attributed 60,002 list copies to the `match move` line for 30,000 customers, so every arrival copied both lists and the run was quadratic: 100,000 customers took 3.9 s and 1,000,000 took 432 s. With the lists in series, 1,000,000 take 128 ms (all verified). Blood's own agent skill lists "`match` copies enum payloads" among its pitfalls, without the conditions (documented); nothing in Blood's reference material states the rule, and `blood lint` does not report the case. It looks like a defect in the compiler and not a design decision, since it copies the contents of a linear value. A state may therefore own one buffer without cost if the pattern binds it last, and several if they sit in one struct bound last. The library does not rely on that: the rule is easy to break by reordering a pattern, a nested pattern copies even the last binding, and the copy budget of the tests counts list copies but not string copies (all verified). The rule for models stays that a state carries copyable values, ids and units, and that lists live in series.
 
@@ -216,7 +240,7 @@ The runner asks for `std.tasks.Tasks`, and the application's `main` provides `st
 
 ### 3.8 Trace
 
-Every executed event can be written to a trace sink as (time, priority, sequence, kind, process, resource, detail). The trace has a canonical text form. All exact oracles compare traces or quantities derived from them.
+Every executed event can be written to a trace sink as (time, priority, sequence, kind, process, resource, detail). The trace has a canonical text form. The detail depends on the kind of event: who sent an interrupt or took a unit away, which signal fired or which process ended. After an operation on a container it is the level, as the bits of the number; after a put the number of items in the store; after a get the item, as its handle exclusive-or the bits of its key, which is the handle alone if the key is 0. So two runs in which other amounts are moved or other items handed over have different traces, except for rare pairs of a key and a handle that give the same number. All exact oracles compare traces or quantities derived from them.
 
 ## 4. Verification plan
 
@@ -226,10 +250,10 @@ Blood's test runner generates random inputs from a seed and shrinks failures to 
 
 - The clock never decreases, and no event executes before its scheduled time.
 - Each executed event is the first, by (time, priority, sequence), of the events pending when it executes. The executed events of a whole run are sorted by time but not by the full key: an urgent event scheduled for the current time runs after a normal event that has already run at that time.
-- Units in use never exceed capacity, and container levels stay within bounds.
+- Units in use never exceed capacity. The level of a container is never negative. With amounts that add up exactly, such as whole numbers, it never exceeds the capacity either; with others it can be the next floating-point number after the capacity, and no more (section 3.5).
 - Every seize is matched by exactly one release by the end of a run that drains.
 - Arrivals equal departures plus entities in the system, at every event.
-- A FIFO resource serves requests in arrival order; a priority resource never serves a lower priority while a higher one waits.
+- A FIFO resource serves requests in arrival order; a priority resource without preemption never serves a lower priority while a higher one waits.
 - The time-weighted integral of units in use equals the sum of completed holding times plus the elapsed part of holds in progress.
 - The time-weighted mean number in system equals the arrival rate times the mean time in system when both are computed over the same finite window with the standard boundary correction.
 - The same seed yields a byte-identical trace, on every run, with any number of worker threads.
@@ -237,6 +261,8 @@ Blood's test runner generates random inputs from a seed and shrinks failures to 
 - The production event list and the naive reference kernel produce identical traces for any sequence of schedule, cancel and step operations.
 
 Two of these invariants are tested directly on the resource in M2 (verified): 1,000 random queues are stopped at a random time and inspected, then run to the end and inspected again. Units in use never exceed capacity, nobody waits while a unit is free, and at the end every unit is back. Planting a grant at capacity plus one in the real resource, or a release that wakes nobody, makes that test fail. The invariants on time-weighted integrals wait for the statistics of M4.
+
+M3 adds the same for resources with priorities, with and without preemption, and for containers: 2,000 random crowds each, stopped between two instants and inspected (verified). For a container the test also checks that nobody is first in line for something that is possible, and with whole amounts that the level is what went in less what went out. A filter store is compared with a list that tries every get on every item, over 60 random sequences of 500 calls. Plain stores and priority stores have no such test of their own; the differential test covers them.
 
 The heavy queue tests of sections 4.2, 4.3 and 4.8 do not run on the VM engine. Its step budget is too small for them (verified: 14 tests ended with `step_budget_exceeded`). They are tagged `slow` and CI skips that tag on the VM, where a shorter test applies every check of section 4.3 to 15 cases each. CI also skips one `native-only` test there, which counts buffer copies: the VM makes some that compiled code does not. The native and release runs include everything.
 
@@ -288,7 +314,7 @@ Scenarios are generated randomly and shrunk on failure. Comparison is exact on t
 
 The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
 
-A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes and 3 resources of capacity 1 or 2, each process a program of holds (some of zero length), requests, nested requests and releases. Each side logs every grant and every release in the order it happens, with process, step, resource and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. On 5,000 models (98,570 log entries) the two agree exactly; they also agreed on a further 200,000. It was shown able to fail: with the first version's release rule 1,506 of the 5,000 models differ, and with a trigger that grants every waiter it can, 7 do. It runs in CI in about a second. It has no JSON scenarios, no shrinking, no interrupts, and no stores; those remain M3.
+A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes, 6 resources of capacity 1 or 2 (3 plain, 2 that preempt, 1 with priorities only), a container of 5 and 6 stores (each of the three kinds with a capacity of 2 and of 8), each process a program of steps. Half of the models have 3 or 4 more processes that compete for one resource that preempts. Each side logs every wake of a process and every release in the order it happens, with process, step and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. The steps are holds (some of zero length), requests, nested requests, releases, requests with limited patience, with and without a condition, two requests at once, signals fired and waited for, waits for the end of a process, nested conditions, fills and draws of 1 to 4 on the container (on their own, with a time limit, or both at once), puts and gets with keys of 0 to 3 and all four filters (on their own, with a time limit, or two in one condition), and interrupts, after which the target gives its wait up in one of the two ways or goes back to it. Requests for the last three resources have a priority of 0 to 2, with or without `preempt`. A process that loses a unit gives it back at once or later, and does with its wait what it would do after an interrupt. The models without rivals also have two or three processes that tie random conditions out of whatever they have asked for, and go back to any part of them after an interrupt (`knots.blood`). A last process fires at time 9 the signals that nobody has fired, moves what is stuck in the stores, and empties the larger ones, so that the order of what is left in them is compared too. It has no JSON scenarios and no shrinking; when models differ it shows the one with the shortest log. It was shown able to fail, first with the release rule of the first version of M2 (1,506 of 5,000 models differed) and since then with faults planted for each new step; section 4.8 lists them. It runs in CI.
 
 The tests reach SimPy through files. The Python harness writes SimPy's traces beforehand, the traces are committed, and the tests read them; CI regenerates them and fails if they differ from what is committed. A native-engine test can also start a child process, so the tests could run Python themselves (verified), but then `blood test` would need a Python environment and would stop being reproducible from the repository alone. Both routes need `std.sys.Host`, which the VM engine refuses (verified), so the differential tests run on the native engine only. File paths in a test are relative to the directory `blood test` was started in, not to the package (verified), so these tests run from the repository root. This settles OPEN-10.
 
@@ -332,9 +358,110 @@ The harness itself was shown able to fail (verified). A last-in-first-out queue 
 
 Of the list at the head of this section, the tie, the grant at capacity plus one and the skipped release are covered. The skipped release exists only in the second queue, as the third unit that is never released, because in code that uses the library it does not compile: units are linear. The other three faults concern statistics, random streams and warm-up truncation, which belong to M4 and M5.
 
+The differential test of section 4.4 is checked by faults planted in the library, one at a time, and reverted. On 5,000 models:
+
+| Fault | Models that differ |
+| --- | --- |
+| `cancel` of a queued request makes a release event | 12 |
+| `cancel` takes back a request that has been granted | 540 |
+| `leave` of a queued request makes no release event | 15 |
+| `leave` of a granted request loses its unit | 373 |
+| A cancelled request at the head of the queue swallows a release | 734 |
+| A cancelled hold still wakes the process | the program stops at an assertion |
+| An interrupt is a normal event | 2,865 |
+| Interrupts are delivered last first | 623 |
+| An interrupt leaves the target waiting for its hold | the run ends in a model error |
+| An interrupt wakes a process that has ended | the program stops at an assertion |
+| A signal wakes those who wait for it last first | 590 |
+| Going back to a signal keeps the place in the line | 54 |
+| The event of a signal is urgent | 630 |
+| Waiting for a signal that is over never ends | 3,206 |
+| The event of a condition is urgent | 3,373 |
+| An inner condition outlives the outer one | 315 |
+| A request that lost in a condition is granted without a wake | the run ends in a model error |
+| A condition or a signal wakes a process that was interrupted | the program stops at an assertion |
+| `happened` is true for a request that is granted and not processed | the program stops at an assertion |
+| Conditions: of the conditions that a ticket is in, only the first hears of it | 1,074 |
+| Conditions: a ticket leaves the others when it joins a new one | 1,075 |
+| Conditions: only the end of the first condition around it kills an inner one | 1 |
+| Conditions: `any_of` with one member that is over is not met | 779 |
+| Conditions: a member of a dead condition cannot be used again | 7 |
+| Conditions: a unit that comes for a condition wakes a process that is away from it | 3 |
+| Conditions: a `cancel` that comes too late is not noted | the program stops at an assertion |
+| Conditions: giving one up before it is decided kills the inner ones | 0; one unit test fails |
+| Conditions: giving one up after it is decided saves the inner ones | 0; one unit test fails |
+| Conditions: `rejoin` that returns `false` does not count as having been told | 0; three unit tests fail |
+| A process that was ended before its start starts all the same | 0; one unit test fails |
+| Container: an operation that fits is served past a blocked head | 661 |
+| Container: cancelling an operation scans its queue | 131 |
+| Container: a fill fits if `level + amount <= capacity` | 0; two unit tests fail |
+| Container: a fill fits only if there is more room than it needs | 1,782 |
+| Container: the event of an operation scans its own queue, not the other one | 1,069 |
+| Container: the event of an operation scans no queue | 1,080 |
+| Container: a cancelled operation counts as the head and blocks its queue | 664 |
+| Container: an amount of 0 or NaN is accepted | 0; one unit test fails |
+| Container: a scan serves one operation at most | 51 |
+| Container: a fill serves draws in the step that makes it, and a draw fills | 295 |
+| Container: a new operation starts no scan if others wait | 585 |
+| Container: a new operation goes to the front of its queue | 845 |
+| Container: a draw that nobody hears of puts 1 back | 202 |
+| Container: an interrupt cancels the operation of its target | the program stops at an assertion |
+| Container: the other queue is scanned after the process is woken | 566 |
+| Container: a fill larger than the capacity is a model error | 0; one unit test fails |
+| Store: a scan lets in every put there is room for | 2 |
+| Store: a scan of a plain or a priority store serves every get it can | 6 |
+| Store: a scan of a filter store stops after the first get it serves | 3 |
+| Store: a get that finds nothing in a filter store blocks those behind it | 620 |
+| Store: a get that finds nothing loses its place | 212 |
+| Store: a filter store hands out the newest item that fits | 872 |
+| Store: the items older than the chosen one go to the end of a filter store | 13 |
+| Store: items with equal keys leave a priority store in the order of arrival | 206 |
+| Store: of two equal children in the heap, the left one moves up | 233 |
+| Store: the event of a put does not scan the gets | 5,000 |
+| Store: the event of a get does not scan the puts | 324 |
+| Store: a put serves the waiting gets in the step that makes it | 366 |
+| Store: a cancelled put counts as the head of the line | 56 |
+| Store: a cancelled get counts as the head of the line | 302 |
+| Store: cancelling a put scans the puts | 1 |
+| Store: a store takes one item more than its capacity | 1,325 |
+| Store: the best of the waiting puts enters a priority store first | 38 |
+| Store: an item that nobody hears of goes back to its store | 4,998 |
+| Store: the other queue is scanned after the process is woken | 538 |
+| Store: an operation that has been served can be cancelled | 0; two unit tests fail |
+| Store: the upper end of a range of keys does not belong to it | 85 |
+| Store: a preemption cancels the operations that its victim waits for | the program stops at an assertion |
+| Store: a new get in a filter store leaves the items that have just come in to nobody | 20 |
+| Store: a new get in a filter store looks only at the items that have just come in | 1,606 |
+| Store: a new get in a filter store is tried before those that wait | 31 |
+| Store: a scan of a filter store passes over the first new item | 4,918 |
+| Store: the items newer than the chosen one come back in another order | 3 |
+| Priorities: the time of the request comes before the priority | 2,295 |
+| Priorities: the `preempt` flag is not in the key | 548 |
+| Priorities: equal keys are served last first | 354 |
+| Priorities: an equal key is preempted (`>=` for `>`) | 425 |
+| Priorities: of users with equal keys the last loses its unit | 65 |
+| Priorities: the key of a user has the time of its grant | 547 |
+| Priorities: a request behind a blocked head preempts | 287 |
+| Priorities: a head without `preempt` preempts | 2,162 |
+| Priorities: a preemption raises `in_use` | 2,022 |
+| Priorities: the winner is granted before the victim is told | 0; one unit test fails |
+| Priorities: a scan goes on after a grant | 91 |
+| Priorities: the event of a release preempts nobody | 36 |
+| Priorities: `by` is the running process and not the one that asked | 21 |
+| Priorities: `since` is the time of the request | 1,088 |
+| Priorities: a victim that heard of no grant is granted its unit | 205 |
+| Priorities: a victim that goes back to its request hears nothing | the program stops at an assertion |
+| Priorities: a preempted unit in a condition stays with its ticket | 0; one unit test fails |
+| Priorities: leaving a lost request before the event of its grant makes no release event | 0; one unit test fails |
+| Priorities: leaving a lost request after the event of its grant makes no release event | 1 |
+| Priorities: releasing a lost unit makes no release event | 28 |
+| Priorities: releasing a lost unit frees one | the program stops at an integer overflow |
+| Priorities: a cancelled request at the head swallows a scan | 717 |
+| Priorities: a resource with priorities only preempts | 122 |
+
 ### 4.9 Compiler churn
 
-The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes detect behavioural change between versions; they are regression evidence only and are never treated as proof of correctness.
+The Blood version is pinned by the `toolchain` field of `workspace.blood`. The full suite reruns against each new compiler release before the pin moves. Stored trace hashes are to detect behavioural change between versions (none is stored yet). They see what a trace line holds (section 3.8) and nothing else, for example not the values that a model observes; they are regression evidence only and are never treated as proof of correctness.
 
 ## 5. Milestones
 
@@ -352,9 +479,10 @@ Status on 30 December 2026:
 - M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
 - M2 is complete and merged into `main`. It meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. It also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
-- M3 to M5 have not been started.
+- M3: every construct is built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions, `PriorityResource`, `PreemptiveResource`, `Container` and the three stores. The random models of section 4.4 use all of them and agree with SimPy.
+- M4 and M5 are not on `main`. Work on them exists on unmerged branches (`m4-random`, `m4-stats`, `m5-experiments`) and is not described here.
 
-The library has 164 tests, the example 4 and the differential package 4.
+The library has 469 tests, the example 4, the differential package 34 and `web/lab` 12.
 
 ## 6. Open questions
 
@@ -372,12 +500,25 @@ Answered by the spike on 30 December 2026, against Blood 0.0.28:
 - OPEN-9, on how much of the state-machine plumbing can be removed: all of it. `step` takes the state by value and returns the next one, the kernel does the swap, and the speed is unchanged (section 3.5).
 - OPEN-10, on how the differential tests reach SimPy: they read traces that the Python harness wrote beforehand and that are committed, on the native test engine (section 4.4).
 
-Open, found while building M2:
+Open, found while building M2 and M3:
 
 - OPEN-11, on how processes get integer-tick time: the process layer runs on doubles because Blood has no generic traits (section 3.1). The candidates are a second trait for ticks, or waiting until Blood has generic traits.
 - OPEN-12, on how processes share typed model data: a value of the model's own type that every process can read would have to be named in the `Process` trait, which again needs generic traits. Numeric series cover inputs for now (section 3.5).
-- OPEN-13, on who names the process in `sim.hold(pid, ..)` and `sim.request(r, pid)`: the model passes the pid by hand, although the kernel knows which process is running. A wrong pid that does not exist is a model error; a wrong pid that does exist silently wakes another process. The candidates are to drop the parameter and have the kernel fill it in, or to keep it for processes that act on behalf of others. Raised by the review of M2.
+- OPEN-13 (answered in M3: the parameter stays, and a step that names another process than its own is a model error), on who names the process in `sim.hold(pid, ..)` and `sim.request(r, pid)`: the model passes the pid by hand, although the kernel knows which process is running. A wrong pid that does not exist is a model error; a wrong pid that does exist silently wakes another process. The candidates are to drop the parameter and have the kernel fill it in, or to keep it for processes that act on behalf of others. Raised by the review of M2.
 - OPEN-14, on what a failed model returns: `Model.finish` fails with the error and the report is lost with it, trace and observations included, and the error does not carry the time at which it happened. A model can read `m.sim.trace` and `m.sim.observations` before finishing, but has to know to. The candidates are an error that carries the report, or a report that carries the error. Raised by the review of M2.
+- OPEN-15, on events that fail: SimPy's events and processes can fail, and the failure is raised in whoever waits. simpulse has no counterpart; a value stands for failure (`docs/m3-design.md`, section 6). Raised in M3.
+- OPEN-16, on `run(until=event)`: `Model.run_until` takes a time. A run that ends when a signal is over or a process has ended would need `Model.run_until_signal` or the like, with the rules of section 10 of `docs/simpy-semantics.md`. Raised in M3.
+- OPEN-17 (answered in M3: a ticket can be in any number of conditions, and one that is in a single condition costs nothing extra), on a ticket in two conditions, as in `(a & b) | (a & c)`.
+- OPEN-18, on records that are kept: some records are never used again, and a long run that makes many of them grows. The cases are:
+  - Open: a condition that can never be met.
+  - Open: a cancelled operation keeps its record and its place in the queue until it reaches the head. If the head is blocked for ever, all those behind it stay. That concerns the queue of a plain resource, both queues of a container, the puts of every store, and the gets of a plain or a priority store.
+  - Answered: cancelled requests behind better ones on a resource with priorities. They are dropped when they are more than those that wait. A million of them took 205 MB and take 1.5 MB now (verified).
+  - Answered: requests that a process lost to preemptions before it heard of the grant, and never gave up. The kernel keeps the latest 8 of each process, and frees the others when the process asks a resource with priorities again (`docs/m3-design.md`, section 6). A million of them took 94 MB and take 1.5 MB now (verified).
+  - Open: what a process has left behind after interrupts, a condition or the units and items that came for it, stays until the process goes back, cancels the condition or ends (`docs/m3-design.md`, section 2).
+  - Bounded: cancelled gets of a filter store go when the line has doubled.
+
+  Raised in M3.
+- OPEN-19, on the items of a store: an item is a number and a handle, and a filter is one of four values, because `Sim` is not generic and Blood does not store a predicate with captures. A predicate over several attributes has no counterpart (`docs/m3-design.md`, section 4). Raised in M3.
 
 The conditions under which `match move` copies the buffers of a process state are known (section 3.5). Whether Blood's developers regard the copy as a defect is not: it has not been reported to them. New questions found while building are added here with the next free number.
 

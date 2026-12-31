@@ -1,0 +1,63 @@
+"""reduce.py FILE LINENO [BIN]: shrinks a differing model."""
+import sys, subprocess, tempfile, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import walk2 as walk
+BIN = sys.argv[3] if len(sys.argv) > 3 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "walk2")
+def blood(lines):
+    with tempfile.NamedTemporaryFile("w", suffix=".in", delete=False) as f: f.write("\n".join(lines) + "\n")
+    try: out = subprocess.run([BIN, f.name], capture_output=True, text=True, timeout=120)
+    finally: os.unlink(f.name)
+    if out.returncode:
+        if len(lines) == 1: return [f"exit {out.returncode} {out.stderr.strip()[-200:]}"]
+        h = len(lines)//2
+        return blood(lines[:h]) + blood(lines[h:])
+    return out.stdout.split("\n")[:len(lines)]
+def simp(l):
+    try: return walk.play(l)
+    except Exception as e: return f"PYERR {type(e).__name__} {e}"
+def differs(lines):
+    b = blood(lines); return [(x.strip() != (p := simp(l)).strip() and not p.startswith("PYERR")) for x, l in zip(b, lines)]
+def parse(l):
+    g = [p.split() for p in l.split("|")]
+    return g[:3], [[p[i:i+5] for i in range(0, len(p), 5)] for p in g[3:]]
+def join(h, ps): return " | ".join([" ".join(x) for x in h] + [" ".join(w for o in p for w in o) for p in ps])
+def cands(l):
+    h, ps = parse(l)
+    for i in range(len(ps)):
+        if ps[i]: yield join(h, ps[:i] + [[]] + ps[i+1:])
+    if ps and not ps[-1]: yield join(h, ps[:-1])
+    for i, p in enumerate(ps):
+        for size in (8, 4, 2, 1):
+            for a in range(0, len(p) - size + 1, 1 if size < 3 else size):
+                yield join(h, ps[:i] + [p[:a] + p[a+size:]] + ps[i+1:])
+def simpler(l):
+    h, ps = parse(l)
+    for i, p in enumerate(ps):
+        for a, o in enumerate(p):
+            for j in range(1, 5):
+                for v in ("0", "1"):
+                    if float(o[j]) != float(v) and not (v == "1" and float(o[j]) == 0):
+                        yield join(h, ps[:i] + [p[:a] + [o[:j] + [v] + o[j+1:]] + p[a+1:]] + ps[i+1:])
+    for k in range(3):
+        for j in range(1, len(h[k]), 2):
+            if h[k][j] not in ("1",): 
+                h2 = [list(x) for x in h]; h2[k][j] = "1"; yield join(h2, ps)
+def reduce(l):
+    changed = True
+    while changed:
+        changed = False
+        for source in (cands, simpler):
+            cs = list(source(l))
+            for i in range(0, len(cs), 60):
+                part = cs[i:i+60]; d = differs(part)
+                if any(d): l = part[d.index(True)]; changed = True; break
+            if changed: break
+    return l
+if __name__ == "__main__":
+    l = open(sys.argv[1]).read().split("\n")[int(sys.argv[2]) - 1]
+    assert differs([l])[0], "does not differ"
+    l = reduce(l)
+    print(l); print(walk.show(l))
+    import re
+    dec = lambda s: re.sub(r":(\d+)@(\d+)", lambda m: f":{walk.unbits(int(m[1]))!r}@{walk.unbits(int(m[2]))!r}", s)
+    print("BLOOD", dec(blood([l])[0])); print("SIMPY", dec(simp(l)))

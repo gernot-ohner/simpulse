@@ -1,0 +1,266 @@
+namespace simpulse
+
+// What becomes of a condition and of what it has collected while its process is away: after an
+// interrupt, until the process goes back. docs/m3-design.md, "What a condition has collected".
+
+// Process 0 has unit 0 from 0 to 2. Process 1 waits for that unit, an item and 4, is
+// interrupted at 1 and then does `then`. The item comes at 3. Ticket 1 is the request, 2 the get
+// and 4 the condition.
+priv fn pulled_away(then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Get { s: 0, to: 2 }, .Hold { d: 4.0, to: 3 }, .AllOf { of: 321, to: 4 }, .Sleep]
+    for d in then { script.push(d) }
+    play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 2.0, to: 2 }, .Sleep, .Release],
+        script,
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }, .Hold { d: 2.0, to: 1 }, .Sleep, .Put { s: 0, handle: 7, to: 2 }],
+    ])
+}
+
+// The words of process 1 only.
+priv fn play_of_one(move m: Model<Player>) -> str {
+    let out = ""
+    for word in play(move m).split(" ") {
+        if word.starts_with("0:") || word.starts_with("2:") || word.is_empty() { continue }
+        out.push(word)
+        out.push(" ")
+    }
+    out
+}
+
+// Case 05_condition_collects_while_away, process p.
+test "a grant or an item for a condition does not disturb a process that is away from it" {
+    let log = play_of_one(pulled_away([.Hold { d: 2.5, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Sleep, .Collect { t: 1 }, .Release, .CollectItem { t: 2 }, .End]))
+    assert log == "1:hit0@1.0 1:hold5@3.5 1:rejoin4=1.0@3.5 1:met4@4.0 1:unit1=1.0@4.0 1:item2=7.0@4.0 "
+}
+
+// The same case, process q.
+test "a condition that is met while its process is away keeps what it has collected" {
+    let log = play_of_one(pulled_away([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Collect { t: 1 }, .Release, .CollectItem { t: 2 }, .End]))
+    assert log == "1:hit0@1.0 1:hold5@10.0 1:rejoin4=0.0@10.0 1:unit1=1.0@10.0 1:item2=7.0@10.0 "
+}
+
+// `rejoin` has told the process that the condition is over, so what it does not collect in this step is lost.
+test "a process that was told of its condition collects in the same step" {
+    let m = pulled_away([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 4 }, .CollectItem { t: 2 }, .Hold { d: 1.0, to: 6 }, .Sleep, .Look { t: 1 }])
+    let log = play_of_one(move m)
+    assert log == "1:hit0@1.0 1:hold5@10.0 1:rejoin4=0.0@10.0 1:item2=7.0@10.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+    let w = pulled_away([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Collect { t: 1 }, .Hold { d: 1.0, to: 6 }, .Sleep, .CollectItem { t: 2 }])
+    assert play_of_one(move w) == "1:hit0@1.0 1:hold5@10.0 1:rejoin4=0.0@10.0 1:unit1=1.0@10.0 1:hold6@11.0 1:item2=0.0@11.0 "
+}
+
+// Cancelling the condition says that the process does not come back.
+test "a condition that is cancelled hands its units to the process at once" {
+    let away: Vec<Do> = [.Hold { d: 1.5, to: 5 }, .Sleep, .Cancel { t: 4 }]
+    let forgets = pulled_away(away)
+    assert play_of_one(move forgets) == "1:hit0@1.0 1:hold5@2.5 1:cancel4=1.0@2.5 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+    away.push(.Leave { t: 1 })
+    away.push(.Leave { t: 2 })
+    let m = pulled_away(away)
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert m.sim.stored(StoreId { index: 0 }) == 1
+    assert play_of_one(move m) == "1:hit0@1.0 1:hold5@2.5 1:cancel4=1.0@2.5 1:leave1=1.0@2.5 1:leave2=1.0@2.5 "
+}
+
+test "a request can be given up while its condition is out of sight" {
+    let m = pulled_away([.Hold { d: 1.5, to: 5 }, .Sleep, .Leave { t: 1 }, .Rejoin { t: 4 }, .Sleep, .CollectItem { t: 2 }])
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    // The request had happened, and so the condition is met all the same.
+    assert play_of_one(move m) == "1:hit0@1.0 1:hold5@2.5 1:leave1=1.0@2.5 1:rejoin4=1.0@2.5 1:met4@4.0 1:item2=7.0@4.0 "
+}
+
+// SimPy loses the unit without a word.
+test "a unit that nobody can come back for is a model error" {
+    let ends = pulled_away([.Hold { d: 1.5, to: 5 }, .Sleep, .End])
+    ends.run()
+    assert ends.sim.in_use(ResourceId { index: 0 }) == 0
+    assert ends.sim.now() == 2.5
+    assert fault_of(move ends) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+    // It has not ended, but waits for nothing.
+    let stuck = pulled_away([.Hold { d: 1.5, to: 5 }, .Sleep])
+    stuck.run()
+    assert stuck.sim.failure().is_none()
+    assert fault_of(move stuck) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+    // It ends before the unit comes.
+    let early = pulled_away([.End])
+    early.run()
+    assert early.sim.now() == 2.0
+    assert fault_of(move early) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+}
+
+test "a unit left with a condition is no mistake as long as the process can come back" {
+    let m = pulled_away([.Hold { d: 90.0, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Collect { t: 1 }, .End])
+    m.run_until(50.0)
+    assert m.sim.in_use(ResourceId { index: 0 }) == 1
+    let r = Model.finish(move m)?
+    assert r.unfinished == 1
+}
+
+test "a request left with a condition is nothing the process waits for" {
+    let m = pulled_away([])
+    m.run_until(1.5)
+    // Process 0 has its unit and process 2 a hold. Process 1 would not hear of the grant.
+    assert Model.finish(move m)?.unfinished == 2
+}
+
+// Interrupted twice, the second time while it waits for the condition again.
+test "a process can leave its condition and go back to it more than once" {
+    let m = pulled_away([.Hold { d: 1.25, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Sleep, .Hold { d: 2.0, to: 5 }, .Sleep, .Rejoin { t: 4 }, .Collect { t: 1 }, .CollectItem { t: 2 }, .End])
+    m.spawn(player([.Hold { d: 3.5, to: 1 }, .Sleep, .Interrupt { pid: 1 }]))
+    let log = play_of_one(move m)
+    assert log == "1:hit0@1.0 1:hold5@2.25 1:rejoin4=1.0@2.25 3:hold1@3.5 1:hit0@3.5 1:hold5@5.5 1:rejoin4=0.0@5.5 1:unit1=1.0@5.5 1:item2=7.0@5.5 "
+}
+
+// Process 0 gets an item that comes at 2, and process 1 brings it. At 1 process 0 is interrupted.
+priv fn late_item(move first: Vec<Do>) -> Model<Player> {
+    play_model([first, [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Put { s: 0, handle: 7, to: 2 }]])
+}
+
+// Case 09_store_get_served_while_away, process p.
+test "an item that comes while the process is away waits at the ticket" {
+    let log = play(late_item([.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 3.0, to: 2 }, .Sleep, .Look { t: 1 }, .Rejoin { t: 1 }, .CollectItem { t: 1 }, .CollectItem { t: 1 }]))
+    assert log == "1:hold1@1.0 0:hit0@1.0 1:hold1@2.0 1:stored2@2.0 0:hold2@4.0 0:over1=1.0@4.0 0:rejoin1=0.0@4.0 0:item1=7.0@4.0 0:item1=0.0@4.0 "
+    // Told by `rejoin` and not collected.
+    let late = play(late_item([.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 3.0, to: 2 }, .Sleep, .Rejoin { t: 1 }, .Hold { d: 1.0, to: 2 }, .Sleep, .CollectItem { t: 1 }]))
+    assert late.ends_with("0:rejoin1=0.0@4.0 0:hold2@5.0 0:item1=0.0@5.0 ")
+}
+
+// The same case, process q. The interrupt at 1 finds the process in the hold.
+test "an item that comes after the condition is over waits at the ticket" {
+    let log = play(late_item([.Get { s: 0, to: 1 }, .Hold { d: 0.5, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Hold { d: 9.0, to: 4 }, .Sleep, .Hold { d: 2.0, to: 4 }, .Sleep, .CollectItem { t: 1 }]))
+    assert log == "0:met3@0.5 1:hold1@1.0 0:hit0@1.0 1:hold1@2.0 1:stored2@2.0 0:hold4@3.0 0:item1=7.0@3.0 "
+}
+
+test "an item that waits at a ticket can be used in a new condition" {
+    let log = play(late_item([.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 3.0, to: 2 }, .Sleep, .Hold { d: 1.0, to: 2 }, .AllOf { of: 21, to: 3 }, .Sleep, .CollectItem { t: 1 }]))
+    assert log.ends_with("0:hold2@4.0 0:met3@5.0 0:item1=7.0@5.0 ")
+}
+
+test "the records of items and units left behind are free when the process ends" {
+    let m = late_item([.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 3.0, to: 2 }, .Sleep, .End])
+    m.run()
+    assert m.sim.free_asks.len() == m.sim.asks.len()
+    assert Model.finish(move m)?.unfinished == 0
+    // The process ends before the item comes.
+    let w = late_item([.Get { s: 0, to: 1 }, .Sleep, .End])
+    w.run()
+    assert w.sim.free_asks.len() == w.sim.asks.len()
+    assert Model.finish(move w)?.unfinished == 0
+}
+
+// A process that cancels says that it does not want the item, even if it is too late. At 2 the
+// item comes, then the limit is over, then the get has it.
+test "an item that was cancelled too late is not kept" {
+    let m = play_model([
+        [.Hold { d: 2.0, to: 1 }, .Sleep, .Put { s: 0, handle: 7, to: 2 }],
+        [.Get { s: 0, to: 1 }, .Hold { d: 2.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Cancel { t: 1 }, .Hold { d: 9.0, to: 4 }, .Sleep, .CollectItem { t: 1 }],
+    ])
+    m.run_until(3.0)
+    assert m.sim.stored(StoreId { index: 0 }) == 0
+    assert m.sim.free_asks.len() == m.sim.asks.len()
+    assert play(move m) == "0:hold1@2.0 0:stored2@2.0 1:met3@2.0 1:cancel1=0.0@2.0 1:hold4@11.0 1:item1=0.0@11.0 "
+}
+
+// Process 1 is taken away from `request | 3` at 1. The condition is over at 3, and the request is
+// granted at 5, when process 0 gives the unit back.
+priv fn late_unit(then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Hold { d: 3.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep]
+    for d in then { script.push(d) }
+    play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 5.0, to: 2 }, .Sleep, .Release],
+        script,
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }],
+    ])
+}
+
+// Case 05_condition_loser_granted_while_away.
+test "a grant that comes after the condition is over does not disturb a process that is away" {
+    let log = play_of_one(late_unit([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 3 }, .Collect { t: 1 }, .Release, .Count { r: 0 }]))
+    assert log == "1:hit0@1.0 1:hold5@10.0 1:rejoin3=0.0@10.0 1:unit1=1.0@10.0 1:used0=0.0@10.0 1:queue0=0.0@10.0 "
+    // It has been told, and the unit is lost if it does not collect it.
+    let lost = play_of_one(late_unit([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 3 }, .Hold { d: 1.0, to: 5 }, .Sleep]))
+    assert lost == "1:hit0@1.0 1:hold5@10.0 1:rejoin3=0.0@10.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+}
+
+test "a request that its process left behind with a condition that is over is nothing it waits for" {
+    let m = late_unit([])
+    m.run_until(4.0)
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+// `late_unit` without the interrupt at 1: process 1 hears that the condition is over at 3, and is
+// interrupted at 4. The request is its own by then.
+test "an interrupt after the condition does not hide the grant of a request that lost it" {
+    let m = play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 5.0, to: 2 }, .Sleep, .Release],
+        [.Ask { r: 0, to: 1 }, .Hold { d: 3.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep, .Hold { d: 9.0, to: 4 }, .Sleep, .Rejoin { t: 4 }, .Sleep, .CollectNow, .Release, .Sleep],
+        [.Hold { d: 4.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }],
+    ])
+    assert play_of_one(move m) == "1:met3@3.0 1:hit0@4.0 1:rejoin4=1.0@4.0 1:granted1@5.0 1:unit0=1.0@5.0 1:hold4@12.0 "
+}
+
+// The get was served while the process was away, and it hears of the item by way of condition 6.
+test "an item that was used in a new condition is gone if the process does not collect it then" {
+    let then: Vec<Do> = [.Get { s: 0, to: 1 }, .Sleep, .Hold { d: 4.0, to: 4 }, .Sleep, .AllOf { of: 1, to: 6 }, .Sleep]
+    let takes = then.clone()
+    takes.push(.CollectItem { t: 1 })
+    assert play(late_item(move takes)).ends_with("0:met6@5.0 0:item1=7.0@5.0 ")
+    let waits = then.clone()
+    waits.push(.Hold { d: 1.0, to: 4 })
+    waits.push(.Sleep)
+    waits.push(.CollectItem { t: 1 })
+    assert play(late_item(move waits)).ends_with("0:met6@5.0 0:hold4@6.0 0:item1=0.0@6.0 ")
+}
+
+// Condition 4 is over when the process puts it into condition 7, and it hears of that at 12.
+test "a condition that is over brings its unit to a new one" {
+    let then: Vec<Do> = [.Hold { d: 9.0, to: 5 }, .Sleep, .Hold { d: 2.0, to: 6 }, .AllOf { of: 64, to: 7 }, .Sleep]
+    let takes = then.clone()
+    for d in [Do.Collect { t: 1 }, Do.Release, Do.CollectItem { t: 2 }] { takes.push(d) }
+    assert play_of_one(pulled_away(takes)) == "1:hit0@1.0 1:hold5@10.0 1:met7@12.0 1:unit1=1.0@12.0 1:item2=7.0@12.0 "
+    let waits = then.clone()
+    for d in [Do.Hold { d: 1.0, to: 5 }, Do.Sleep, Do.Collect { t: 1 }, Do.Release] { waits.push(d) }
+    assert play_of_one(pulled_away(waits)) == "1:hit0@1.0 1:hold5@10.0 1:met7@12.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+}
+
+// Each round process 0 is interrupted in a condition, gets the unit while it is away, and loses it
+// to process 1. The records go from the list of what is kept to that of what is lost.
+test "a unit that waits for its process can be lost to a preemption" {
+    let m = play_model([[], []])
+    let r = m.sim.add_preemptive_resource(1)
+    m.run()
+    let asks: Vec<Ticket> = []
+    let both: Vec<Ticket> = []
+    for i in 0..12 {
+        let t = m.sim.request_with(r, 0, 5, true)
+        both.push(m.sim.all_of(0, [t, m.sim.hold(0, 0.5)]))
+        asks.push(t)
+        m.sim.interrupt(0, 1.0)
+        m.run_until(i.to_f64() + 0.25)
+        assert m.sim.lives[0].kept == t.slot && m.sim.asks[t.slot].state == AskState.Parked
+        let u = m.sim.request_with(r, 1, 0, true)
+        m.sim.all_of(1, [u, m.sim.hold(1, 0.6)])
+        assert m.sim.lives[0].kept == NOTHING && m.sim.lives[0].lost == t.slot
+        m.run_until(i.to_f64() + 0.75)
+        assert m.sim.leave(u)
+        m.run_until(i.to_f64() + 1.0)
+    }
+    // As in SimPy the grant counted for the condition, and its unit is still there, though no good.
+    assert m.sim.happened(both[11]) && !m.sim.rejoin(both[11])
+    for i in 0..12 {
+        let got = match move m.sim.collect_for(asks[i]) {
+            .Some(unit) => {
+                m.sim.release(move unit)
+                true
+            }
+            .None => false
+        }
+        // The latest 8 at the last request, and the one that was lost after it.
+        assert got == (i >= 3)
+    }
+    assert m.sim.in_use(r) == 0
+    assert m.sim.lives[0].lost == NOTHING && m.sim.lives[0].parked == NOTHING
+    assert m.sim.free_asks.len() == m.sim.asks.len()
+    assert fault_of(move m) == .None
+}

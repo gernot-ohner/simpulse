@@ -1,0 +1,60 @@
+namespace simpulse
+
+// One process with many units at once: the work for each of them must not grow with their
+// number.
+
+priv linear enum Hoarder {
+    Idle { n: u64, r: ResourceId, backwards: bool },
+    Waiting { asks: Vec<Ticket>, backwards: bool },
+    Holding { units: Vec<Unit> },
+}
+
+impl Process for Hoarder {
+    fn step(move p: Hoarder, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Hoarder>) -> Hoarder {
+        match move p {
+            .Idle { n, r, backwards } => {
+                let asks: Vec<Ticket> = []
+                for _ in 0..n { asks.push(sim.request(r, pid)) }
+                sim.all_of(pid, asks)
+                .Waiting { asks, backwards }
+            }
+            .Waiting { asks, backwards } => {
+                let units = Vec.new_linear<Unit>()
+                let n = asks.len()
+                for i in 0..n {
+                    match move sim.collect_for(asks[if backwards { n - 1 - i } else { i }]) {
+                        .Some(unit) => units.push_linear(move unit),
+                        .None => {}
+                    }
+                }
+                sim.observe(n, units.len().to_f64())
+                .Holding { units }
+            }
+            .Holding { units } => .Holding { units }
+        }
+    }
+
+    fn close(move p: Hoarder, pid: u64, mut sim: Sim) {
+        match move p {
+            .Idle { .. } => {}
+            .Waiting { .. } => {}
+            .Holding { units } => { for unit in move units { sim.release(move unit) } }
+        }
+    }
+}
+
+// 2,000 units take 8 to 9 million steps. With a walk through the list for each it was 37 million.
+@budget(max_steps: 12000000)
+priv fn hoarding_within_budget(mut m: Model<Hoarder>) { let _ = m.run() }
+
+test "a process collects many units without looking through all of them for each" {
+    for backwards in [false, true] {
+        let m = Model.new<Hoarder>()
+        let r = m.sim.add_resource(2000)
+        m.spawn(.Idle { n: 2000, r, backwards })
+        hoarding_within_budget(mut m)
+        let report = Model.finish(move m)?
+        assert report.units_reclaimed == 2000
+        assert report.observations[0].value == 2000.0
+    }
+}

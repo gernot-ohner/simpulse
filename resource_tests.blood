@@ -255,3 +255,57 @@ test "finish takes back no more units than were out when the run stopped" {
         }
     }
 }
+
+// The model has resources 0 and 1. The first mistake is kept, so each call has a model of its own.
+test "a resource that the model does not have is a model error" {
+    for index in [2u64, std.u64.MAX] {
+        for call in 0..5 {
+            let m = idlers(1)
+            m.sim.add_resource(1)
+            m.sim.add_preemptive_resource(1)
+            let r = ResourceId { index }
+            match call {
+                0 => { assert m.sim.happened(m.sim.request(r, 0)) }
+                1 => { assert m.sim.happened(m.sim.request_with(r, 0, 0, true)) }
+                2 => { assert m.sim.in_use(r) == 0 }
+                3 => { assert m.sim.queue_len(r) == 0 }
+                // A unit of another model, which has more resources.
+                _ => { m.sim.release(Unit { resource: index, serial: 1 }) }
+            }
+            m.run()
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.UnknownResource { resource: index })
+        }
+    }
+}
+
+test "a resource, a container or a store can be found by its number" {
+    let m = idlers(0)
+    for i in 0..3 {
+        let r = m.sim.add_resource(1)
+        let c = m.sim.add_container(1.0, 0.0)
+        let s = m.sim.add_store(1)
+        assert r.number() == i && c.number() == i && s.number() == i
+    }
+    assert m.sim.resource_at(1) == ResourceId { index: 1 }
+    assert m.sim.container_at(1) == ContainerId { index: 1 }
+    assert m.sim.store_at(1) == StoreId { index: 1 }
+    assert m.sim.failure() is .None
+    let _ = Model.finish(move m)?
+}
+
+test "a number that is too large finds nothing and is a model error" {
+    let errors: [ModelError; 3] = [.UnknownResource { resource: 1 }, .UnknownContainer { container: 1 }, .UnknownStore { store: 1 }]
+    for call in 0..3 {
+        let m = idlers(0)
+        m.sim.add_resource(1)
+        m.sim.add_container(1.0, 0.0)
+        m.sim.add_store(1)
+        match call {
+            0 => { let _ = m.sim.resource_at(1) }
+            1 => { let _ = m.sim.container_at(1) }
+            _ => { let _ = m.sim.store_at(1) }
+        }
+        assert fault_of(move m) == .Some(errors[call])
+    }
+}

@@ -1,0 +1,41 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env schedule at=2.0 prio=1 eid=3 Timeout[p-2]
+0.0 env schedule at=3.0 prio=1 eid=4 Timeout[p-3]
+0.0 env schedule at=5.0 prio=1 eid=5 Timeout[p-5]
+0.0 env process prio=0 eid=1 Initialize[p]
+0.0 env schedule at=2.0 prio=1 eid=6 Timeout[q-2]
+0.0 env schedule at=3.0 prio=1 eid=7 Timeout[q-3]
+0.0 env schedule at=2.0 prio=1 eid=8 Timeout[q-2]
+0.0 env process prio=0 eid=2 Initialize[boss]
+0.0 env schedule at=1.0 prio=1 eid=9 Timeout[boss]
+1.0 env process prio=1 eid=9 Timeout[boss]
+1.0 env schedule at=1.0 prio=0 eid=10 Interruption[p]
+1.0 env schedule at=1.0 prio=0 eid=11 Interruption[p]
+1.0 env schedule at=1.0 prio=1 eid=12 Process[boss]
+1.0 env process prio=0 eid=10 Interruption[p]
+1.0 p interrupted
+1.0 env process prio=0 eid=11 Interruption[p]
+1.0 q interrupted
+1.0 env process prio=1 eid=12 Process[boss]
+2.0 env process prio=1 eid=3 Timeout[p-2]
+2.0 p resumed a=True
+2.0 env process prio=1 eid=6 Timeout[q-2]
+2.0 env process prio=1 eid=8 Timeout[q-2]
+2.0 env schedule at=2.0 prio=1 eid=13 Condition[q-outer]
+2.0 env process prio=1 eid=13 Condition[q-outer]
+3.0 env process prio=1 eid=4 Timeout[p-3]
+3.0 env schedule at=3.0 prio=1 eid=14 Condition[p-inner]
+3.0 env process prio=1 eid=7 Timeout[q-3]
+3.0 env process prio=1 eid=14 Condition[p-inner]
+3.0 p resumed inner=True
+5.0 env process prio=1 eid=5 Timeout[p-5]
+5.0 env schedule at=5.0 prio=1 eid=15 Condition[p-outer]
+5.0 env process prio=1 eid=15 Condition[p-outer]
+5.0 p resumed outer=True
+5.0 env schedule at=5.0 prio=1 eid=16 Process[p]
+5.0 env process prio=1 eid=16 Process[p]
+5.0 main run-returned None
+5.0 main at-the-end q-alive=True

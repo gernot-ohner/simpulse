@@ -1,0 +1,24 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[big]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[small]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[producer]
+0.0 env process prio=0 eid=0 Initialize[big]
+0.0 env process prio=0 eid=1 Initialize[small]
+0.0 env process prio=0 eid=2 Initialize[producer]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[producer]
+1.0 env process prio=1 eid=3 Timeout[producer]
+1.0 env schedule at=1.0 prio=1 eid=4 ContainerPut[producer]
+1.0 env process prio=1 eid=4 ContainerPut[producer]
+1.0 producer has-put-1 level=4 waiting=2
+1.0 env schedule at=2.0 prio=1 eid=5 Timeout[producer]
+2.0 env process prio=1 eid=5 Timeout[producer]
+2.0 env schedule at=2.0 prio=1 eid=6 ContainerPut[producer]
+2.0 env process prio=1 eid=6 ContainerPut[producer]
+2.0 env schedule at=2.0 prio=1 eid=7 ContainerGet[big]
+2.0 producer has-put-1 level=0 waiting=1
+2.0 env schedule at=2.0 prio=1 eid=8 Process[producer]
+2.0 env process prio=1 eid=7 ContainerGet[big]
+2.0 big got amount=5 level=0
+2.0 env schedule at=2.0 prio=1 eid=9 Process[big]
+2.0 env process prio=1 eid=8 Process[producer]
+2.0 env process prio=1 eid=9 Process[big]
+2.0 main run-returned None

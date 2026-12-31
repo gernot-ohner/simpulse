@@ -6,7 +6,7 @@ namespace simpulse
 
 // One thing a script scheduled: an event or a stop.
 @derive(Copy)
-priv struct Item {
+priv struct ListItem {
     time: f64,
     urgent: bool,
     seq: u64,
@@ -16,14 +16,14 @@ priv struct Item {
 }
 
 // Whether `a` must come before `b`: time, then urgent before normal, then sequence.
-priv fn item_first(a: Item, b: Item) -> bool {
+priv fn item_first(a: ListItem, b: ListItem) -> bool {
     if a.time != b.time { return a.time < b.time }
     if a.urgent != b.urgent { return a.urgent }
     a.seq < b.seq
 }
 
 // The index of the pending item that must come next, if any.
-priv fn next_item(items: Vec<Item>) -> Option<u64> {
+priv fn next_item(items: Vec<ListItem>) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..items.len() {
         if items[i].state != 0u8 { continue }
@@ -35,7 +35,7 @@ priv fn next_item(items: Vec<Item>) -> Option<u64> {
     best
 }
 
-priv fn pending_events(items: Vec<Item>) -> u64 {
+priv fn pending_events(items: Vec<ListItem>) -> u64 {
     let n = 0
     for it in items {
         if it.state == 0u8 && !it.stop { n = n + 1 }
@@ -44,7 +44,7 @@ priv fn pending_events(items: Vec<Item>) -> u64 {
 }
 
 priv fn broken_law(tr: Transcript) -> str {
-    let items: Vec<Item> = []
+    let items: Vec<ListItem> = []
     let clock = 0.0
     let expected_trace = ""
     for line in tr.lines {
@@ -52,7 +52,7 @@ priv fn broken_law(tr: Transcript) -> str {
         match line.answer {
             .Scheduled { seq } => {
                 match line.op {
-                    .Schedule { delay, urgent } => items.push(Item { time: clock + delay.to_f64(), urgent, seq, stop: false, state: 0u8 }),
+                    .Schedule { delay, urgent } => items.push(ListItem { time: clock + delay.to_f64(), urgent, seq, stop: false, state: 0u8 }),
                     _ => { return "an answer fits its operation" }
                 }
                 if items.len() > 1 && seq <= items[items.len() - 2].seq { return "sequence numbers increase" }
@@ -60,7 +60,7 @@ priv fn broken_law(tr: Transcript) -> str {
             }
             .StopSet { seq } => {
                 match line.op {
-                    .Stop { delay } => items.push(Item { time: clock + delay.to_f64(), urgent: true, seq, stop: true, state: 0u8 }),
+                    .Stop { delay } => items.push(ListItem { time: clock + delay.to_f64(), urgent: true, seq, stop: true, state: 0u8 }),
                     _ => { return "an answer fits its operation" }
                 }
                 if line.now != clock { return "setting a stop does not move the clock" }

@@ -1,0 +1,12 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[victim]
+0.0 main peek 0
+0.0 env process prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=5.0 prio=1 eid=1 Timeout[victim]
+0.0 env schedule at=0.0 prio=0 eid=2 Interruption[victim]
+0.0 env process prio=0 eid=2 Interruption[victim]
+0.0 env schedule at=0.0 prio=1 eid=3 Process[victim]
+0.0 env process prio=1 eid=3 Process[victim]
+0.0 main peek 5 alive=False
+5.0 env process prio=1 eid=1 Timeout[victim]
+5.0 main peek inf
+5.0 main step-raises EmptySchedule

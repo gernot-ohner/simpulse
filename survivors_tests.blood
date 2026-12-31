@@ -1,0 +1,265 @@
+namespace simpulse
+
+// Each of these fails with a fault that no other test noticed when the kernel was reviewed
+// (docs/reviews/m3-kernel.md, section 3).
+
+// --- ticket.blood
+
+test "the wait for a signal that is over can be cancelled in the same step" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .Cancel { t: 2 }, .Hold { d: 1.0, to: 1 }, .Sleep]])
+    assert play(move m) == "0:hold1@1.0 0:cancel2=1.0@1.0 0:hold1@2.0 "
+}
+
+test "an ended process cannot go back to a wait" {
+    let m = play_model([[.Hold { d: 5.0, to: 1 }, .Sleep]])
+    m.run_until(1.0)
+    let t = m.sim.hold(0, 9.0)
+    m.sim.end(0, 0.0)
+    assert !m.sim.rejoin(t)
+    assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 0 })
+}
+
+test "going back to a signal that is over says that the wake is coming" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .Rejoin { t: 2 }, .Sleep, .Hold { d: 1.0, to: 1 }, .Sleep]])
+    assert play(move m) == "0:hold1@1.0 0:rejoin2=1.0@1.0 0:signal2@1.0 0:hold1@2.0 "
+}
+
+// Process 0 was first in the line, and nothing has taken it away.
+test "going back to a wait that goes on keeps the place in the line" {
+    let m = play_model([
+        [.Wait { s: 0, to: 1 }, .Hold { d: 1.0, to: 2 }, .Sleep, .Rejoin { t: 1 }, .Sleep],
+        [.Wait { s: 0, to: 1 }, .Sleep],
+        [.Hold { d: 2.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ])
+    assert play(move m) == "0:hold2@1.0 0:rejoin1=1.0@1.0 2:hold1@2.0 0:signal1@2.0 1:signal1@2.0 "
+}
+
+test "going back to a member of a condition that the process waits for changes nothing" {
+    let m = play_model([[.Hold { d: 1.0, to: 1 }, .Hold { d: 2.0, to: 2 }, .AllOf { of: 21, to: 3 }, .Rejoin { t: 1 }, .Rejoin { t: 2 }, .Sleep, .Sleep]])
+    assert play(move m) == "0:rejoin1=1.0 0:rejoin2=1.0 0:met3@2.0 "
+}
+
+// The second request takes the place of the first one, and has to wait for process 1.
+priv fn stale_request(then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Release, .Hold { d: 2.0, to: 9 }, .Sleep, .Ask { r: 0, to: 2 }]
+    for d in then { script.push(d) }
+    play_model([script, [.Hold { d: 1.0, to: 1 }, .Sleep, .Ask { r: 0, to: 2 }, .Sleep, .CollectNow, .Hold { d: 3.0, to: 1 }, .Sleep, .Release]])
+}
+
+test "the ticket of an old request says nothing about the one that has its place" {
+    let looks = stale_request([.Look { t: 1 }, .Look { t: 2 }])
+    looks.run_until(3.0)
+    assert play_words(looks.sim) == "0:granted1 0:unit0=1.0 1:hold1@1.0 1:granted2@1.0 1:unit0=1.0@1.0 0:hold9@2.0 0:over1=1.0@2.0 0:over2=0.0@2.0 "
+    assert looks.sim.asks.len() == 1
+    let _ = fault_of(move looks)
+    let word = " 0:hold9@2.0 "
+    let late = "1:hold1@4.0 0:granted2@4.0 0:unit0=1.0@4.0 "
+    assert play(stale_request([.Cancel { t: 1 }, .Sleep, .CollectNow, .Release])).ends_with("${word}0:cancel1=0.0@2.0 $late")
+    assert play(stale_request([.Leave { t: 1 }, .Sleep, .CollectNow, .Release])).ends_with("${word}0:leave1=0.0@2.0 $late")
+    // Now the new one has its unit and the old ticket does not get it.
+    let units = play(stale_request([.Hold { d: 0.0, to: 3 }, .AllOf { of: 23, to: 4 }, .Sleep, .Collect { t: 1 }, .Collect { t: 2 }, .Release]))
+    assert units.ends_with("0:met4@4.0 0:unit1=0.0@4.0 0:unit2=1.0@4.0 ")
+}
+
+test "the ticket of an old condition says nothing about the one that has its place" {
+    let m = play_model([[.Hold { d: 1.0, to: 1 }, .AnyOf { of: 1, to: 2 }, .Sleep, .Hold { d: 1.0, to: 1 }, .AnyOf { of: 1, to: 3 }, .Look { t: 2 }, .Look { t: 3 }, .Sleep]])
+    m.run()
+    assert m.sim.groups.len() == 1
+    assert play_words(m.sim) == "0:met2@1.0 0:over2=1.0@1.0 0:over3=0.0@1.0 0:met3@2.0 "
+    let _ = fault_of(move m)
+}
+
+test "the ticket of an old wait for a signal says nothing about the one that has its place" {
+    let m = play_model([[.Wait { s: 0, to: 1 }, .Fire { s: 0 }, .Sleep, .Wait { s: 0, to: 2 }, .Rejoin { t: 1 }, .Rejoin { t: 2 }, .Sleep]])
+    m.run()
+    assert m.sim.listeners.len() == 1
+    assert play_words(m.sim) == "0:signal1 0:rejoin1=0.0 0:rejoin2=1.0 0:signal2 "
+    let _ = fault_of(move m)
+}
+
+// --- ask.blood and the look through what was not collected
+
+// A process gets unit 0, unit 1 and an item, in this order.
+priv fn three_things(then: Vec<Do>) -> str {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Ask { r: 1, to: 2 }, .Get { s: 0, to: 3 }, .AllOf { of: 321, to: 4 }, .Sleep]
+    for d in then { script.push(d) }
+    play(play_model([script, [.Put { s: 0, handle: 7, to: 1 }, .Sleep]]))
+}
+
+test "whatever a process collects, the unit that it leaves is found" {
+    let lost0 = "ModelError.UncollectedGrant { pid: 0, resource: 0 }"
+    let lost1 = "ModelError.UncollectedGrant { pid: 0, resource: 1 }"
+    // The one in the middle first, then the newest, and the other way round.
+    assert three_things([.Collect { t: 2 }, .CollectItem { t: 3 }, .Release]).ends_with(lost0)
+    assert three_things([.CollectItem { t: 3 }, .Collect { t: 2 }, .Release]).ends_with(lost0)
+    assert three_things([.Collect { t: 2 }, .Release]).ends_with(lost0)
+    // The oldest first.
+    assert three_things([.Collect { t: 1 }, .CollectItem { t: 3 }, .Release]).ends_with(lost1)
+    // The newest is the item, which is dropped without an error.
+    assert three_things([.Collect { t: 1 }, .Release]).ends_with(lost1)
+    assert three_things([.Collect { t: 1 }, .Collect { t: 2 }, .Release, .Release]).ends_with("0:unit1=1.0 0:unit2=1.0 ")
+}
+
+// --- model.blood
+
+test "a wait from outside for a signal that is over is served by the next run" {
+    let m = play_model([[.Fire { s: 0 }, .Sleep]])
+    m.run()
+    m.sim.wait(SignalId { index: 0 }, 0)
+    m.run()
+    assert play(move m) == "0:signal9 "
+}
+
+// Process 0 fires the signal again when it hears of it.
+test "nobody else hears of a signal after a model error" {
+    let m = play_model([[.Wait { s: 0, to: 1 }, .Sleep, .Fire { s: 0 }], [.Wait { s: 0, to: 1 }, .Sleep], [.Fire { s: 0 }]])
+    assert play(move m) == "0:signal1 ModelError.FiredTwice { signal: 0 }"
+}
+
+// The inner condition has fired at 2 when process 0 is interrupted, and its event is to come.
+test "a condition that is cancelled after it was decided does not count for the outer one" {
+    let m = play_model([
+        [.Hold { d: 2.0, to: 1 }, .AllOf { of: 1, to: 2 }, .Hold { d: 3.0, to: 3 }, .AllOf { of: 32, to: 4 }, .Sleep, .Cancel { t: 2 }, .Rejoin { t: 4 }, .Sleep],
+        [.Hold { d: 2.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }],
+    ])
+    m.run()
+    assert play_words(m.sim) == "1:hold1@2.0 0:hit0@2.0 0:cancel2=1.0@2.0 0:rejoin4=1.0@2.0 "
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+test "a process that ends does not hear of a signal that is over" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Wait { s: 0, to: 2 }, .End]])
+    assert play(move m) == "0:hold1@1.0 "
+}
+
+priv fn left_waiting(move m: Model<Player>) -> u64 fails { ModelError } { Model.finish(move m)?.unfinished }
+
+test "what a process has turned away from is not counted as unfinished" {
+    let hits: Vec<Do> = [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }]
+    let m = play_model([[.Wait { s: 0, to: 1 }, .Sleep], hits.clone()])
+    m.run()
+    assert left_waiting(move m)? == 0
+    let w = play_model([[.Wait { s: 0, to: 1 }, .AllOf { of: 1, to: 2 }, .Sleep], hits])
+    w.run()
+    assert left_waiting(move w)? == 0
+    // Process 1 ends while its request waits for the unit of process 0, which holds.
+    let e = play_model([[.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 9.0, to: 2 }, .Sleep], [.Hold { d: 1.0, to: 2 }, .Sleep, .Ask { r: 0, to: 1 }, .End]])
+    e.run_until(2.0)
+    assert left_waiting(move e)? == 1
+}
+
+test "a decided condition and an interrupt on its way count as unfinished" {
+    let m = play_model([[]])
+    m.run()
+    m.sim.any_of(0, [])
+    assert left_waiting(move m)? == 1
+    let w = play_model([[]])
+    w.run()
+    w.sim.interrupt(0, 1.0)
+    assert left_waiting(move w)? == 1
+}
+
+// --- signal.blood and interrupt.blood
+
+test "a signal cannot be fired again after its event" {
+    let m = play_model([[.Fire { s: 0 }, .Hold { d: 1.0, to: 1 }, .Sleep, .Fire { s: 0 }]])
+    assert play(move m) == "0:hold1@1.0 ModelError.FiredTwice { signal: 0 }"
+}
+
+test "the first pid that does not exist can be neither waited for nor interrupted" {
+    assert play(play_model([[.Await { pid: 1, to: 1 }]])) == "ModelError.UnknownProcess { pid: 1 }"
+    assert play(play_model([[.Interrupt { pid: 1 }]])) == "ModelError.UnknownProcess { pid: 1 }"
+}
+
+// --- condition.blood
+
+test "one member that is over is enough for any_of" {
+    let m = play_model([[.Hold { d: 1.0, to: 1 }, .Sleep, .Hold { d: 5.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep]])
+    assert play(move m) == "0:hold1@1.0 0:met3@1.0 "
+}
+
+test "a unit that has been put into a condition is not that of the wake any more" {
+    let m = play_model([[.Ask { r: 0, to: 1 }, .Sleep, .Hold { d: 1.0, to: 2 }, .AllOf { of: 21, to: 3 }, .CollectNow, .Sleep, .Collect { t: 1 }, .Release]])
+    assert play(move m) == "0:granted1 0:unit0=0.0 0:met3@1.0 0:unit1=1.0@1.0 "
+}
+
+// Process 0 was first in the line. It puts its wait into a condition at 1 and is behind process 1
+// then, whose hold of 0 comes before the event of the condition.
+test "a wait for a signal goes to the end of the line when it joins a condition" {
+    let m = play_model([
+        [.Wait { s: 0, to: 1 }, .Hold { d: 1.0, to: 2 }, .Sleep, .AllOf { of: 1, to: 3 }, .Sleep],
+        [.Wait { s: 0, to: 1 }, .Sleep, .Hold { d: 0.0, to: 2 }, .Sleep],
+        [.Hold { d: 2.0, to: 1 }, .Sleep, .Fire { s: 0 }],
+    ])
+    assert play(move m) == "0:hold2@1.0 2:hold1@2.0 1:signal1@2.0 1:hold2@2.0 0:met3@2.0 "
+}
+
+// The outer condition is decided at 2, and process 0 is interrupted before its event. The inner
+// one would be met at 4.
+test "a decided condition kills an inner one that the process has gone to" {
+    for forgets in [false, true] {
+        let script: Vec<Do> = [.Hold { d: 2.0, to: 1 }, .Hold { d: 4.0, to: 2 }, .AllOf { of: 2, to: 3 }, .AnyOf { of: 31, to: 4 }, .Sleep]
+        if forgets { script.push(.Cancel { t: 4 }) }
+        script.push(.Rejoin { t: 3 })
+        script.push(.Sleep)
+        let m = play_model([script, [.Hold { d: 2.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }]])
+        m.run()
+        assert play_words(m.sim).ends_with("0:rejoin3=1.0@2.0 ")
+        assert left_waiting(move m)? == 1
+    }
+}
+
+// The same with a third one around them, ticket 6, which is given up. Nobody can go back to the
+// decided one then without its ticket, and still its event kills the inner one.
+test "a decided condition kills an inner one even if the one around it was given up" {
+    let m = play_model([
+        [
+            .Hold { d: 2.0, to: 1 }, .Hold { d: 4.0, to: 2 }, .AllOf { of: 2, to: 3 }, .AnyOf { of: 31, to: 4 }, .Hold { d: 9.0, to: 5 }, .AllOf { of: 54, to: 6 }, .Sleep,
+            .Cancel { t: 6 }, .Rejoin { t: 3 }, .Sleep,
+        ],
+        [.Hold { d: 2.0, to: 1 }, .Sleep, .Interrupt { pid: 0 }],
+    ])
+    m.run()
+    assert play_words(m.sim).ends_with("0:cancel6=1.0@2.0 0:rejoin3=1.0@2.0 ")
+    assert left_waiting(move m)? == 1
+}
+
+// Tickets 1 and 2 are in the inner condition, which dies at 1.
+test "the members of a dead condition can be used again" {
+    let m = play_model([[
+        .Hold { d: 2.0, to: 1 }, .Hold { d: 5.0, to: 2 }, .AllOf { of: 21, to: 3 }, .Hold { d: 1.0, to: 4 }, .AnyOf { of: 43, to: 5 }, .Sleep, .AnyOf { of: 21, to: 6 }, .Sleep,
+    ]])
+    assert play(move m) == "0:met5@1.0 0:met6@2.0 "
+}
+
+// --- resource.blood
+
+test "a process cannot collect the unit of another one" {
+    let m = play_model([[], []])
+    m.run()
+    let t = m.sim.request(ResourceId { index: 0 }, 0)
+    m.sim.all_of(0, [t, m.sim.hold(0, 5.0)])
+    m.run_until(1.0)
+    m.sim.running = 1
+    let took = match move m.sim.collect_for(t) {
+        .Some(unit) => {
+            m.sim.release(move unit)
+            true
+        }
+        .None => false
+    }
+    m.sim.running = NOBODY
+    assert !took
+    assert fault_of(move m) == .Some(ModelError.NotYourTicket { pid: 1, owner: 0 })
+}
+
+test "an item is no unit" {
+    let m = play_model([[.Get { s: 0, to: 1 }, .AllOf { of: 1, to: 2 }, .Sleep, .Collect { t: 1 }, .CollectItem { t: 1 }], [.Put { s: 0, handle: 7, to: 1 }, .Sleep]])
+    assert play_of_first(move m) == "0:met2 0:unit1=0.0 0:item1=7.0 "
+}
+
+priv fn play_of_first(move m: Model<Player>) -> str {
+    let out = ""
+    for word in play(move m).split(" ") { if word.starts_with("0:") { out.push("$word ") } }
+    out
+}

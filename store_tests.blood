@@ -1,0 +1,540 @@
+namespace simpulse
+
+// Stores: section 9 of docs/simpy-semantics.md, and what the three kinds have in common. The
+// rules that belong to one kind only are in filter_store_tests.blood and
+// priority_store_tests.blood. A test that repeats a case of differential/simpy_cases names it.
+
+// One thing that a Trader does. `n` counts the waits it has asked for, from 0.
+@derive(Copy)
+priv enum Deed {
+    Put { key: f64, handle: u64 },
+    // Takes an item with `sim.get`, or with `sim.get_where`.
+    Take,
+    TakeWhere { filter: Filter },
+    Pause { delay: f64 },
+    Any { n: u64, or: u64 },
+    All { n: u64, and: u64 },
+    // Stops until the next wake.
+    Rest,
+    // Notes the number of items in the store.
+    Look,
+    Cancel { n: u64 },
+    Rejoin { n: u64 },
+    // Collects the item of a get in a condition.
+    Collect { n: u64 },
+    Strike { target: u64 },
+    End,
+}
+
+// A process that works through a list of deeds on one store and notes every wake. When the
+// list is over it only notes. (The lists in its state are copied on some wakes, which does
+// not matter in models of this size.)
+priv struct Trader {
+    store: StoreId,
+    next: u64,
+    asked: Vec<Ticket>,
+    deeds: Vec<Deed>,
+}
+
+// What a note is about: its key is the pid times 100 plus one of these.
+priv const T_PUT: u64 = 0
+priv const T_GOT: u64 = 1
+// The key of the item, right after T_GOT or T_TOOK.
+priv const T_KEY: u64 = 2
+priv const T_HELD: u64 = 3
+priv const T_MET: u64 = 4
+priv const T_STRUCK: u64 = 5
+priv const T_HAS: u64 = 6
+priv const T_CANCEL: u64 = 7
+priv const T_REJOIN: u64 = 8
+priv const T_TOOK: u64 = 9
+priv const T_NOTHING: u64 = 10
+priv const T_WORDS: [str; 11] = ["put", "got", "/", "held", "met", "struck", "has", "cancel", "rejoin", "took", "nothing"]
+
+priv fn note_item(mut sim: Sim, pid: u64, word: u64, item: Item) {
+    sim.observe(pid * 100 + word, item.handle.to_f64())
+    sim.observe(pid * 100 + T_KEY, item.key)
+}
+
+impl Process for Trader {
+    fn step(move t: Trader, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Trader>) -> Trader {
+        let Trader { store: mine, next, asked, deeds } = move t
+        let me = pid * 100
+        match wake {
+            .Stored { store, .. } => {
+                assert store == mine
+                sim.observe(me + T_PUT, 0.0)
+            }
+            .Got { store, item, .. } => {
+                assert store == mine
+                note_item(mut sim, pid, T_GOT, item)
+            }
+            .Held { .. } => { sim.observe(me + T_HELD, 0.0) }
+            .Met { .. } => { sim.observe(me + T_MET, 0.0) }
+            .Interrupted { .. } => { sim.observe(me + T_STRUCK, 0.0) }
+            _ => { assert wake == Wake.Start }
+        }
+        while next < deeds.len() {
+            let deed = deeds[next]
+            next += 1
+            match deed {
+                .Put { key, handle } => { asked.push(sim.put(mine, Item { key, handle }, pid)) }
+                .Take => { asked.push(sim.get(mine, pid)) }
+                .TakeWhere { filter } => { asked.push(sim.get_where(mine, filter, pid)) }
+                .Pause { delay } => { asked.push(sim.hold(pid, delay)) }
+                .Any { n, or } => { asked.push(sim.any_of(pid, [asked[n], asked[or]])) }
+                .All { n, and } => { asked.push(sim.all_of(pid, [asked[n], asked[and]])) }
+                .Rest => { break }
+                .Look => { sim.observe(me + T_HAS, sim.stored(mine).to_f64()) }
+                .Cancel { n } => { sim.observe(me + T_CANCEL, if sim.cancel(asked[n]) { 1.0 } else { 0.0 }) }
+                .Rejoin { n } => { sim.observe(me + T_REJOIN, if sim.rejoin(asked[n]) { 1.0 } else { 0.0 }) }
+                .Collect { n } => {
+                    if sim.collect_item(asked[n]) is .Some(item) {
+                        note_item(mut sim, pid, T_TOOK, item)
+                    } else {
+                        sim.observe(me + T_NOTHING, 0.0)
+                    }
+                }
+                .Strike { target } => { sim.interrupt(target, 1.0) }
+                .End => { sim.end(pid, 0.0) }
+            }
+        }
+        Trader { store: mine, next, asked, deeds }
+    }
+
+    fn close(move t: Trader, pid: u64, mut sim: Sim) {}
+}
+
+// Adds a process with these deeds.
+priv fn trade(mut m: Model<Trader>, store: StoreId, move deeds: Vec<Deed>) {
+    let _ = m.spawn(Trader { store, next: 0, asked: [], deeds })
+}
+
+// Runs the model and returns the notes: "0.0: p1.got7/2.0 " is item 7 with the key 2.0, which
+// process 1 got at time 0. The time is there only when it changes.
+priv fn trades(move m: Model<Trader>) -> str fails { ModelError } {
+    m.run()
+    let r = Model.finish(move m)?
+    let out = ""
+    let last = -1.0
+    for o in r.observations {
+        let time = o.time
+        if time != last { out.push("$time: ") }
+        last = time
+        let pid = o.key / 100
+        let about = o.key % 100
+        let word = T_WORDS[about]
+        let value = o.value
+        let number = o.value.to_u64()
+        out.push(match about {
+            T_KEY => "/$value ",
+            T_GOT => "p$pid.$word$number",
+            T_TOOK => "p$pid.$word$number",
+            T_HAS => "p$pid.$word$number ",
+            T_CANCEL => "p$pid.$word$number ",
+            T_REJOIN => "p$pid.$word$number ",
+            _ => "p$pid.$word "
+        })
+    }
+    out
+}
+
+// A producer of items 1 to n with the key 0, which it puts at time `at` in one step.
+priv fn supply(at: f64, n: u64) -> Vec<Deed> {
+    let deeds: Vec<Deed> = [.Pause { delay: at }, .Rest]
+    for i in 1..=n { deeds.push(.Put { key: 0.0, handle: i }) }
+    deeds
+}
+
+// Rule 9.1, case 09_store_fifo. An item is in the store during the call that puts it, and out
+// during the call that gets it.
+test "items leave a store in the order in which they came" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(std.u64.MAX)
+    trade(mut m, s, [.Put { key: 5.0, handle: 1 }, .Look, .Put { key: 3.0, handle: 2 }, .Look])
+    trade(mut m, s, [.Take, .Look, .Rest, .Take, .Look])
+    assert trades(move m)? == "0.0: p0.has1 p0.has2 p1.has1 p0.put p0.put p1.got1/5.0 p1.has0 p1.got2/3.0 "
+}
+
+// Rule 9.2, case 09_store_one_get_per_trigger. Between the two puts the producer begins a
+// hold of 0, and when that is over a second one. The second hold comes between the two gets,
+// so the first put has served only one of them.
+test "the event of a put serves one get of a store" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 0.0, handle: 1 }, .Pause { delay: 0.0 }, .Put { key: 0.0, handle: 2 }, .Rest, .Rest, .Pause { delay: 0.0 }])
+    assert trades(move m)? == "1.0: p2.held p2.put p2.held p2.put p0.got1/0.0 p2.held p1.got2/0.0 "
+}
+
+// The same on the other side: the two gets make room for two, and the event of the first lets
+// in one put.
+test "the event of a get lets one put into a store" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(2)
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }])
+    trade(mut m, s, [.Put { key: 0.0, handle: 3 }])
+    trade(mut m, s, [.Put { key: 0.0, handle: 4 }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Take, .Pause { delay: 0.0 }, .Take, .Look, .Rest, .Look, .Rest, .Pause { delay: 0.0 }])
+    assert trades(move m)? == "0.0: p0.put p0.put 1.0: p3.held p3.has0 p3.got1/0.0 p3.has1 p3.held p3.got2/0.0 p1.put p3.held p2.put "
+}
+
+// Rule 9.3, case 09_store_full. The get makes room at once; the put behind it enters when the
+// get's event is processed, before the consumer goes on.
+test "a put into a full store waits until the event of a get" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Put { key: 0.0, handle: 2 }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Take, .Look, .Rest, .Look])
+    assert trades(move m)? == "0.0: p0.put 1.0: p1.held p1.has0 p1.got1/0.0 p1.has1 p0.put "
+}
+
+// The queues are scanned from the head at every call: the put of process 1 comes when there
+// is room again, and lets process 0's in. The get of process 2 at 1 is still to be processed.
+test "a new put lets in the one that has waited longest" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Put { key: 0.0, handle: 2 }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Pause { delay: 1.0 }, .Rest, .Take, .Rest, .Look, .Put { key: 0.0, handle: 3 }, .Look, .Rest, .Take, .Rest, .Take])
+    assert trades(move m)? == "0.0: p0.put 1.0: p1.held p1.held p1.has0 p1.has1 p1.got1/0.0 p0.put p1.got2/0.0 p1.put p1.got3/0.0 "
+}
+
+// A get that finds an item at once serves the head of the line, and so does a get that comes
+// between a put and its event.
+test "a new get serves the one that has waited longest" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 0.0, handle: 1 }, .Take, .Put { key: 0.0, handle: 2 }])
+    assert trades(move m)? == "1.0: p1.held p1.put p0.got1/0.0 p1.put p1.got2/0.0 "
+}
+
+// Rule 9.5, case 09_store_cancel_put.
+test "a cancelled put does not deliver its item, and the next one moves up" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }, .Put { key: 0.0, handle: 3 }, .Rest, .Pause { delay: 1.0 }, .Rest, .Cancel { n: 1 }, .Cancel { n: 1 }, .Take, .Rest, .Take])
+    m.run()
+    assert m.sim.asks.len() == m.sim.free_asks.len()
+    assert trades(move m)? == "0.0: p0.put 1.0: p0.held p0.cancel1 p0.cancel0 p0.got1/0.0 p0.put p0.got3/0.0 "
+}
+
+// A cancelled get is not the head of the line, wherever it stands: process 0 cancels before
+// there is an item, process 1 is served, and process 2 cancels behind it.
+test "a cancelled get takes nothing and is in nobody's way" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take, .Pause { delay: 1.0 }, .Rest, .Cancel { n: 0 }])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Take, .Pause { delay: 1.0 }, .Rest, .Cancel { n: 0 }])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, supply(2.0, 3))
+    m.run()
+    assert m.sim.asks.len() == m.sim.free_asks.len()
+    assert m.sim.stored(s) == 1
+    assert trades(move m)? == "1.0: p0.held p0.cancel1 p2.held p2.cancel1 2.0: p4.held p4.put p4.put p4.put p1.got1/0.0 p3.got2/0.0 "
+}
+
+// Cancelling serves nobody (section 9, the table): the get that is cancelled makes no event,
+// and the put that waits behind a cancelled one enters only at the next scan.
+test "cancelling a put lets nobody in" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    // The get at 1 makes room; before its event, the first of the waiting puts is cancelled.
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }, .Put { key: 0.0, handle: 3 }, .Rest, .Pause { delay: 1.0 }, .Rest, .Take, .Cancel { n: 1 }, .Look, .Rest, .Look])
+    assert trades(move m)? == "0.0: p0.put 1.0: p0.held p0.cancel1 p0.has0 p0.got1/0.0 p0.has1 p0.put "
+}
+
+// Rule 9.6, case 09_store_renege_loses_item. At 5 the item is put, then the limit is over, then
+// the event of the put gives the item to the get, and only then is the condition processed.
+test "an item is lost when it comes at the moment at which patience ends" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, supply(5.0, 1))
+    trade(mut m, s, [.Take, .Pause { delay: 5.0 }, .Any { n: 0, or: 1 }, .Rest, .Collect { n: 0 }, .Cancel { n: 0 }, .Look])
+    m.run()
+    assert m.sim.asks.len() == m.sim.free_asks.len()
+    assert trades(move m)? == "5.0: p0.held p0.put p1.met p1.nothing p1.cancel0 p1.has0 "
+}
+
+// Rule 9.6 again: the get has taken the item when the interrupt comes, which is urgent and so
+// comes first. Process 1 does not hear of the item, unless it goes back to its get.
+test "an item is lost when an interrupt comes before the event of its get" {
+    for back in [false, true] {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(9)
+        trade(mut m, s, [.Take, .Rest, .Look, if back { .Rejoin { n: 0 } } else { .Cancel { n: 0 } }])
+        trade(mut m, s, supply(2.0, 1))
+        // Its hold of 0 is over after the event of the put, which serves the get, and before
+        // the event of the get.
+        trade(mut m, s, [.Pause { delay: 2.0 }, .Rest, .Pause { delay: 0.0 }, .Rest, .Strike { target: 0 }])
+        m.run()
+        assert m.sim.stored(s) == 0
+        let end = if back { "p0.rejoin1 p0.got1/0.0 " } else { "p0.cancel0 " }
+        assert trades(move m)? == "2.0: p1.held p2.held p1.put p2.held p0.struck p0.has0 $end"
+    }
+}
+
+// Rule 9.6 for a process that has left the get in the queue: the item goes to nobody, and the
+// next get does not have it. A put in the queue delivers its item all the same.
+test "what a process leaves in a queue still happens after an interrupt" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take, .Rest, .End])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Strike { target: 0 }, .Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }])
+    assert trades(move m)? == "1.0: p2.held p0.struck p2.put p2.put p1.got2/0.0 "
+    let w = Model.new<Trader>()
+    let one = w.sim.add_store(1)
+    trade(mut w, one, [.Put { key: 0.0, handle: 1 }, .Rest, .Put { key: 0.0, handle: 2 }, .Rest])
+    trade(mut w, one, [.Pause { delay: 1.0 }, .Rest, .Strike { target: 0 }, .Take, .Rest, .Take])
+    assert trades(move w)? == "0.0: p0.put 1.0: p1.held p0.struck p1.got1/0.0 p1.got2/0.0 "
+}
+
+// The table of section 9: the get that a put serves is scheduled before the producer goes on,
+// so the hold that the producer begins then ends after it.
+test "a put serves the waiting get before its producer goes on" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Pause { delay: 0.0 }])
+    assert trades(move m)? == "0.0: p1.put p0.got1/0.0 p1.held "
+}
+
+test "a get with a time limit is served or gives up" {
+    for early in [false, true] {
+        let patience = if early { 1.0 } else { 3.0 }
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(9)
+        trade(mut m, s, [.Take, .Pause { delay: patience }, .Any { n: 0, or: 1 }, .Rest, .Collect { n: 0 }, .Collect { n: 0 }, .Cancel { n: 0 }])
+        trade(mut m, s, supply(2.0, 1))
+        m.run()
+        let left = m.sim.stored(s)
+        let out = trades(move m)?
+        if !early {
+            assert left == 0
+            assert out == "2.0: p1.held p1.put p0.met p0.took1/0.0 p0.nothing p0.cancel0 "
+        } else {
+            assert left == 1
+            assert out == "1.0: p0.met p0.nothing p0.nothing p0.cancel1 2.0: p1.held p1.put "
+        }
+    }
+}
+
+// The other side of rule 9.6: a process that still waits for its get hears of it, although it
+// wanted to cancel. The get of process 2 is served by the event of the first put, after its
+// hold of 0 was made and before that is over.
+test "an item that comes too late to cancel its get still arrives" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }])
+    trade(mut m, s, [.Take, .Pause { delay: 0.0 }, .Rest, .Cancel { n: 0 }, .Look])
+    assert trades(move m)? == "0.0: p1.put p1.put p0.got1/0.0 p2.held p2.cancel0 p2.has0 p2.got2/0.0 "
+}
+
+test "a condition of two gets keeps the first item until the second comes" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Take, .Take, .All { n: 0, and: 1 }, .Rest, .Collect { n: 1 }, .Collect { n: 0 }])
+    trade(mut m, s, supply(1.0, 1))
+    trade(mut m, s, [.Pause { delay: 2.0 }, .Rest, .Put { key: 4.0, handle: 8 }])
+    m.run()
+    assert m.sim.asks.len() == m.sim.free_asks.len()
+    assert trades(move m)? == "1.0: p1.held p1.put 2.0: p2.held p2.put p0.met p0.took8/4.0 p0.took1/0.0 "
+}
+
+// Rule 9.15.
+test "a store needs room for at least one item" {
+    for i in 0..3 {
+        let m = Model.new<Trader>()
+        let s = match i {
+            0 => m.sim.add_store(0),
+            1 => m.sim.add_filter_store(0),
+            _ => m.sim.add_priority_store(0)
+        }
+        assert m.sim.stored(s) == 0
+        assert fault_of(move m) == .Some(ModelError.BadCapacity)
+    }
+}
+
+test "only a filter store has filters" {
+    for sorted in [false, true] {
+        let m = Model.new<Trader>()
+        m.sim.add_filter_store(1)
+        let s = if sorted { m.sim.add_priority_store(1) } else { m.sim.add_store(1) }
+        // `Any` is what `sim.get` does.
+        trade(mut m, s, [.Put { key: 1.0, handle: 0 }, .Rest, .TakeWhere { filter: .Any }, .Rest, .TakeWhere { filter: .KeyIs { key: 1.0 } }])
+        m.run()
+        assert m.sim.stored(s) == 0
+        assert fault_of(move m) == .Some(ModelError.NoFilters { store: 1 })
+    }
+}
+
+test "a process puts and gets for itself only, and not after its end" {
+    for i in 0..4 {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(1)
+        trade(mut m, s, [.End])
+        m.run()
+        let pid: u64 = if i < 2 { 0 } else { 5 }
+        if i % 2 == 0 { m.sim.put(s, Item { key: 0.0, handle: 0 }, pid) } else { m.sim.get(s, pid) }
+        assert m.sim.stored(s) == 0
+        let expected = if i < 2 { ModelError.EndedProcess { pid } } else { ModelError.UnknownProcess { pid } }
+        assert fault_of(move m) == .Some(expected)
+    }
+}
+
+test "a process that waits for a store is unfinished" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    trade(mut m, s, [.Take, .Rest, .Take])
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }])
+    m.run()
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+// Kinds 11 and 12, and the index of the store in place of a resource.
+test "the trace has a line for a put and for a get" {
+    let m = Model.new<Trader>()
+    m.sim.add_store(1)
+    let s = m.sim.add_store(2)
+    m.sim.trace.start()
+    trade(mut m, s, [.Put { key: 0.0, handle: 7 }, .Put { key: 0.0, handle: 8 }, .Take])
+    m.run()
+    let lines = Model.finish(move m)?.trace.lines()
+    // The last word is the number of items after a put, and the item after a get.
+    assert lines[1] == "0000000000000000 N 1 11 0 1 1"
+    assert lines[3] == "0000000000000000 N 3 12 0 1 7"
+}
+
+test "runs that hand over different items have different traces" {
+    let traces: Vec<str> = []
+    for item in [Item { key: 1.0, handle: 1 }, Item { key: 1.0, handle: 2 }, Item { key: 2.0, handle: 1 }, Item { key: 2.0, handle: 2 }] {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_store(1)
+        m.sim.trace.start()
+        trade(mut m, s, [.Put { key: item.key, handle: item.handle }, .Take])
+        m.run()
+        let trace = Model.finish(move m)?.trace
+        assert !traces.contains(trace)
+        traces.push(trace)
+    }
+}
+
+// Makers put `left` items one after the other and eaters take them, with states that hold
+// small values only.
+@derive(Copy)
+priv enum Hauler {
+    Maker { s: StoreId, left: u64 },
+    Eater { s: StoreId, left: u64, sum: u64 },
+    // Takes the item with the handle `next`, then the one before it, and so on.
+    Picker { s: StoreId, next: u64 },
+}
+
+impl Process for Hauler {
+    fn step(move h: Hauler, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Hauler>) -> Hauler {
+        match h {
+            .Maker { s, left } => {
+                if left == 0 { return h }
+                sim.put(s, Item { key: (left % 7).to_f64(), handle: left }, pid)
+                Hauler.Maker { s, left: left - 1 }
+            }
+            .Eater { s, left, sum } => {
+                let total = sum
+                if wake is .Got { item, .. } { total += item.handle }
+                if left == 0 {
+                    sim.observe(pid, total.to_f64())
+                    return h
+                }
+                sim.get(s, pid)
+                Hauler.Eater { s, left: left - 1, sum: total }
+            }
+            .Picker { s, next } => {
+                if next == 0 {
+                    sim.observe(pid, sim.stored(s).to_f64())
+                    return h
+                }
+                sim.get_where(s, .HandleIs { handle: next }, pid)
+                Hauler.Picker { s, next: next - 1 }
+            }
+        }
+    }
+
+    fn close(move h: Hauler, pid: u64, mut sim: Sim) {}
+}
+
+// Runs a producer and a consumer of `n` items through a store of kind `which`, under a budget
+// of no buffer copies. Returns the number of wakes and what the consumer noted.
+@budget(max_buffer_copies: 0)
+priv fn haul_within_copy_budget(which: u64, n: u64) -> (u64, f64) {
+    let m = Model.new<Hauler>()
+    let s = match which {
+        0 => m.sim.add_store(std.u64.MAX),
+        1 => m.sim.add_priority_store(std.u64.MAX),
+        2 => m.sim.add_filter_store(std.u64.MAX),
+        _ => m.sim.add_store(3)
+    }
+    m.spawn(Hauler.Maker { s, left: n })
+    // The items pile up before the consumer comes, except in the small store.
+    m.run()
+    m.spawn(if which == 2 { Hauler.Picker { s, next: n } } else { Hauler.Eater { s, left: n, sum: 0 } })
+    m.run()
+    let events = m.sim.executed
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    let .Ok(r) = move done else { return (0, 0.0) }
+    (events, if r.observations.len() == 1 { r.observations[0].value } else { -1.0 })
+}
+
+@tag("native-only")
+test "a store copies no buffer while thousands of items go through it" {
+    // Two starts, n puts, n gets.
+    for which in 0..4 {
+        let expected = if which == 2 { 0.0 } else { 8002000.0 }
+        let (events, seen) = haul_within_copy_budget(which, 4000)
+        assert events == 8002
+        assert seen == expected
+    }
+}
+
+// Rules 9.2 and 9.3. The put of process 1 waits for room, and process 2 makes some. The event of
+// the put of process 0 comes first and lets nobody in, so the hold that process 0 begins then is
+// over before process 1 hears of its put.
+test "the event of a put does not let in another one" {
+    for kind in 0..3 {
+        let m = Model.new<Trader>()
+        let s = match kind { 0 => m.sim.add_store(1), 1 => m.sim.add_filter_store(1), _ => m.sim.add_priority_store(1) }
+        trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Rest, .Pause { delay: 0.0 }])
+        trade(mut m, s, [.Put { key: 0.0, handle: 2 }])
+        trade(mut m, s, [.Take])
+        assert trades(move m)? == "0.0: p0.put p2.got1/0.0 p0.held p1.put "
+    }
+}
+
+// The slot of the put had an item in it before.
+test "a put in a condition brings no item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Put { key: 5.0, handle: 9 }, .Take, .Rest, .Rest, .Put { key: 3.0, handle: 1 }, .Pause { delay: 1.0 }, .Any { n: 2, or: 3 }, .Rest, .Collect { n: 2 }])
+    assert trades(move m)? == "0.0: p0.put p0.got9/5.0 p0.met p0.nothing "
+}
+
+test "a store that the model does not have is a model error" {
+    for index in [1u64, std.u64.MAX] {
+        for call in 0..4 {
+            let m = idlers(1)
+            m.sim.add_filter_store(5)
+            let s = StoreId { index }
+            match call {
+                0 => { assert m.sim.happened(m.sim.put(s, Item { key: 0.0, handle: 0 }, 0)) }
+                1 => { assert m.sim.happened(m.sim.get(s, 0)) }
+                2 => { assert m.sim.happened(m.sim.get_where(s, .KeyIs { key: 0.0 }, 0)) }
+                _ => { assert m.sim.stored(s) == 0 }
+            }
+            m.run()
+            assert m.sim.asks.is_empty()
+            assert fault_of(move m) == .Some(ModelError.UnknownStore { store: index })
+        }
+    }
+}

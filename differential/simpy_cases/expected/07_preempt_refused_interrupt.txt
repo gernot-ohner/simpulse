@@ -1,0 +1,23 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[careless]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[greedy]
+0.0 env process prio=0 eid=0 Initialize[careless]
+0.0 env schedule at=0.0 prio=1 eid=2 PriorityRequest[careless]
+0.0 env process prio=0 eid=1 Initialize[greedy]
+0.0 env schedule at=0.0 prio=1 eid=3 PriorityRequest[greedy]
+0.0 env process prio=1 eid=2 PriorityRequest[careless]
+0.0 env schedule at=0.0 prio=1 eid=4 Process[careless]
+0.0 env process prio=1 eid=3 PriorityRequest[greedy]
+0.0 env schedule at=1.0 prio=1 eid=5 Timeout[greedy]
+0.0 env process prio=1 eid=4 Process[careless]
+1.0 env process prio=1 eid=5 Timeout[greedy]
+1.0 greedy own RuntimeError(A process is not allowed to interrupt itself.) count=0 queue=1
+1.0 env schedule at=1.0 prio=1 eid=6 PriorityRequest[greedy]
+1.0 greedy own third-triggered=False count=1 queue=1
+1.0 greedy left RuntimeError(<Process(careless)> has terminated and cannot be interrupted.) count=0 queue=1
+1.0 env schedule at=1.0 prio=1 eid=7 PriorityRequest[greedy]
+1.0 greedy left third-triggered=False count=1 queue=1
+1.0 env schedule at=1.0 prio=1 eid=8 Process[greedy]
+1.0 env process prio=1 eid=6 PriorityRequest[greedy]
+1.0 env process prio=1 eid=7 PriorityRequest[greedy]
+1.0 env process prio=1 eid=8 Process[greedy]
+1.0 main run-returned None
