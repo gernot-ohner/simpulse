@@ -450,3 +450,120 @@ test "the lost requests of one process do not make the kernel forget those of an
     assert m.sim.leave(other)
     let _ = Model.finish(move m)?
 }
+
+// The difference of these two does not fit into an i64.
+test "the greatest and the smallest priority are compared correctly" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 0.0, std.i64.MAX, true, 5.0)
+    enter(mut m, r, 1.0, std.i64.MIN, true, 5.0)
+    assert ran(played(move m)?) == "0@0.0 !0@1.0 1@1.0 -1@6.0 "
+}
+
+// Rule 7.1. The user after the worst one is worse than the first, so comparing each user with the
+// first alone would choose it.
+test "the worst user is found between two others" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(3)
+    for priority in [5i64, 9, 7] { enter(mut m, r, 0.0, priority, true, 20.0) }
+    enter(mut m, r, 1.0, 0, true, 1.0)
+    assert ran(played(move m)?) == "0@0.0 1@0.0 2@0.0 !1@1.0 3@1.0 -3@2.0 -0@20.0 -2@20.0 "
+}
+
+// Rule 7.3. Process 1 asks first and has the greater pid.
+test "of users with equal keys the one granted first is preempted, whatever its pid" {
+    let m = idlers(3)
+    let r = m.sim.add_preemptive_resource(2)
+    let first = m.sim.request_with(r, 1, 5, true)
+    let second = m.sim.request_with(r, 0, 5, true)
+    let _ = m.sim.request_with(r, 2, 0, true)
+    assert m.sim.asks[first.slot].state == AskState.Struck
+    assert m.sim.asks[second.slot].state == AskState.Granted
+    let _ = Model.finish(move m)?
+}
+
+// Process 0 has collected its unit, and the slot of its request has gone to one of process 1 for
+// another resource, whose grant is on its way when process 2 preempts.
+test "a preemption leaves alone the request that has the slot of the victim's now" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    let other = m.sim.add_priority_resource(1)
+    enter_as(mut m, r, 5, 10.0, .Leave)
+    for _ in 0..2 { m.spawn(Rival.Idle) }
+    m.run_until(1.0)
+    let ask = m.sim.request_with(other, 1, 0, true)
+    assert ask.slot == m.sim.ranked[0].users[0].slot
+    let winner = m.sim.request_with(r, 2, 0, true)
+    assert m.sim.asks[ask.slot].state == AskState.Granted
+    assert m.sim.leave(ask)
+    assert m.sim.in_use(other) == 0
+    assert m.sim.leave(winner)
+    assert ran(played(move m)?) == "0@0.0 !0@1.0 "
+}
+
+@derive(Copy)
+priv enum Lurker {
+    // Asks and loses the unit. Goes back to the request then and does not collect the unit that
+    // is no longer good.
+    Careless { r: ResourceId, ask: Option<Ticket> },
+    // Asks within a condition, and forgets both after the preemption.
+    Grouped { r: ResourceId },
+    Taker { r: ResourceId },
+    // Is woken `left` times by a hold of 0, and looks for a unit each time.
+    Thief { left: u64 },
+}
+
+impl Process for Lurker {
+    fn step(move p: Lurker, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Lurker>) -> Lurker {
+        match p {
+            .Careless { r, ask } => {
+                if wake is .Start { return Lurker.Careless { r, ask: .Some(sim.request_with(r, pid, 9, true)) } }
+                if wake is .Preempted { .. } && ask is .Some(t) { assert sim.rejoin(t) }
+            }
+            .Grouped { r } => {
+                if wake is .Start {
+                    let ask = sim.request_with(r, pid, 9, true)
+                    let limit = sim.hold(pid, 0.0)
+                    sim.any_of(pid, [ask, limit])
+                }
+            }
+            .Taker { r } => {
+                if wake is .Start { sim.request_with(r, pid, 0, true) }
+                if sim.collect() is .Some(unit) { sim.release(move unit) }
+            }
+            .Thief { left } => {
+                if sim.collect() is .Some(unit) {
+                    sim.observe(GOT_UNIT + pid, sim.now())
+                    sim.release(move unit)
+                }
+                if left > 0 { sim.hold(pid, 0.0) }
+                if left > 0 { return Lurker.Thief { left: left - 1 } }
+            }
+        }
+        p
+    }
+
+    fn close(move p: Lurker, pid: u64, mut sim: Sim) {}
+}
+
+// Rule 7.10.
+test "a lost unit that its process does not collect is not there for the next one" {
+    let m = Model.new<Lurker>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Lurker.Careless { r, ask: .None })
+    m.spawn(Lurker.Thief { left: 3 })
+    m.spawn(Lurker.Taker { r })
+    m.run()
+    assert Model.finish(move m)?.observations.is_empty()
+}
+
+test "a condition with a lost request gives its record back" {
+    let m = Model.new<Lurker>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Lurker.Grouped { r })
+    m.spawn(Lurker.Taker { r })
+    m.run()
+    assert m.sim.groups.len() == 1
+    assert m.sim.free_groups.len() == 1
+    let _ = Model.finish(move m)?
+}
