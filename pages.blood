@@ -9,6 +9,9 @@ priv struct Pages {
     // the place of its values in `values` or of its only one in `same`. Empty as long as nothing has
     // gone: then a number is the place itself, and the kernel does not have to look here.
     starts: Vec<u64>,
+    // The pages whose records are still there, from the oldest to the newest. A search looks at these alone:
+    // `starts` grows as long as the model runs.
+    here: Vec<u64>,
     // The places of pages that have gone, not yet used again.
     free: Vec<u64>,
     // The values of whole pages, each in a list of its own so that no room is lost.
@@ -22,7 +25,7 @@ priv const PER_PAGE: u64 = 256
 priv const GONE: u64 = 1 << 62
 priv const ALIKE: u64 = 1 << 63
 
-priv fn no_pages() -> Pages { Pages { starts: [], free: [], values: [], same: [], limit: 1 } }
+priv fn no_pages() -> Pages { Pages { starts: [], here: [], free: [], values: [], same: [], limit: 1 } }
 
 // Where the record with number `i` is, or NOTHING if it has gone.
 @inline(always)
@@ -66,8 +69,15 @@ priv fn set_limit(mut p: Pages, len: u64) { p.limit = 2 * (len / PER_PAGE - p.fr
 
 // From now on there is a list of pages, up to the one before number `i`.
 priv fn need_pages(mut p: Pages, i: u64) {
-    if p.starts.is_empty() { for page in 0..i / PER_PAGE { p.starts.push(page * PER_PAGE) } }
+    if !p.starts.is_empty() { return }
+    for page in 0..i / PER_PAGE {
+        p.starts.push(page * PER_PAGE)
+        p.here.push(page)
+    }
 }
+
+// After a search has moved the pages that stay to the front of `here`, `n` of them.
+priv fn keep_pages(mut p: Pages, n: u64) { while p.here.len() > n { let _ = p.here.pop() catch { NotFound { .. } => 0 } } }
 
 // Finds a place for number `i`, the next one that is given out. It is the length of the list,
 // `len`, or that of a record that has gone.
@@ -75,6 +85,7 @@ priv fn new_place(mut p: Pages, i: u64, len: u64) -> u64 {
     if p.starts.is_empty() { return i }
     if i % PER_PAGE == 0 {
         let start = p.free.pop() catch { NotFound { .. } => len }
+        p.here.push(p.starts.len())
         p.starts.push(start)
     }
     place_in(p, i)

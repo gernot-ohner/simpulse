@@ -649,3 +649,25 @@ test "a process that closes quietly is closed once, and early only if it has end
     for o in Model.finish(move m)?.observations { times[o.key] += 1 }
     for n in times { assert n == 1 }
 }
+
+// Otherwise the work of a run would grow with the square of its length. Two pages at a time are begun
+// here, and one is never over: that of the process that waits for the ends, or the first signal.
+test "a search for records looks only at pages whose records are there" {
+    let m = bystanders(1)
+    m.sim.add_signal()
+    for _ in 0..200 {
+        burn(mut m, 256, 0.0)
+        assert m.sim.signal_pages.here.len() <= 4
+    }
+    assert m.sim.signal_pages.starts.len() == 201 && m.sim.signals.len() <= 4 * PER_PAGE
+    let _ = Model.finish(move m)?
+
+    let flies = Model.new<Mayfly>()
+    flies.spawn(Mayfly.Queen)
+    flies.run()
+    // The queen and the drones keep 6 pages of the 12.
+    let pages = flies.sim.far[0].pages
+    assert pages.starts.len() == 12 && pages.here.len() == flies.sim.far[0].lives.len() / PER_PAGE - pages.free.len()
+    for i in 0..pages.here.len() { assert pages.starts[pages.here[i]] < GONE && (i == 0 || pages.here[i - 1] < pages.here[i]) }
+    let _ = Model.finish(move flies)?
+}

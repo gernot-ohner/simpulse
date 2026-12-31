@@ -73,14 +73,20 @@ pub fn Sim.add_signal(mut sim: Sim) -> SignalId {
 @inline(never)
 priv fn sweep_signals(mut sim: Sim) {
     need_pages(mut sim.signal_pages, sim.signal_count)
-    for page in 0..sim.signal_pages.starts.len() {
+    let kept: u64 = 0
+    for i in 0..sim.signal_pages.here.len() {
+        let page = sim.signal_pages.here[i]
         let start = sim.signal_pages.starts[page]
         // The one that is being told is still looked at after each process that it wakes.
-        if start >= GONE || sim.telling / (2 * PER_PAGE) == page { continue }
-        if !is_page_over(sim.signals, start) { continue }
+        if sim.telling / (2 * PER_PAGE) == page || !is_page_over(sim.signals, start) {
+            sim.signal_pages.here[kept] = page
+            kept += 1
+            continue
+        }
         let value = sim.signals[start].value
         if is_page_alike(sim.signals, start) { retire_alike(mut sim.signal_pages, page, value) } else { retire(mut sim.signal_pages, page, values_of_page(sim.signals, start)) }
     }
+    keep_pages(mut sim.signal_pages, kept)
     set_limit(mut sim.signal_pages, sim.signals.len())
 }
 
