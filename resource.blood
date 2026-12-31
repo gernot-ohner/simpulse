@@ -95,6 +95,16 @@ pub fn Sim.in_use(mut sim: Sim, r: ResourceId) -> u64 { if has_resource(mut sim,
 /// The number of processes waiting for a unit of `r`.
 pub fn Sim.queue_len(mut sim: Sim, r: ResourceId) -> u64 { if has_resource(mut sim, r.index) { sim.resources[r.index].waiting } else { 0 } }
 
+/// The number of this resource: how many the model had when it was added. For tables of a model, such
+/// as a series that says where each customer goes; `Sim.resource_at` is the way back.
+pub fn ResourceId.number(r: ResourceId) -> u64 { r.index }
+
+/// The resource with this number. If there is none, that is a model error.
+pub fn Sim.resource_at(mut sim: Sim, number: u64) -> ResourceId {
+    let _ = has_resource(mut sim, number)
+    ResourceId { index: number }
+}
+
 // Whether there is a resource `index`. If not, that is a model error.
 priv fn has_resource(mut sim: Sim, index: u64) -> bool {
     if index < sim.resources.len() { return true }

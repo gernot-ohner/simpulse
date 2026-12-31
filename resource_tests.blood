@@ -278,3 +278,34 @@ test "a resource that the model does not have is a model error" {
         }
     }
 }
+
+test "a resource, a container or a store can be found by its number" {
+    let m = idlers(0)
+    for i in 0..3 {
+        let r = m.sim.add_resource(1)
+        let c = m.sim.add_container(1.0, 0.0)
+        let s = m.sim.add_store(1)
+        assert r.number() == i && c.number() == i && s.number() == i
+    }
+    assert m.sim.resource_at(1) == ResourceId { index: 1 }
+    assert m.sim.container_at(1) == ContainerId { index: 1 }
+    assert m.sim.store_at(1) == StoreId { index: 1 }
+    assert m.sim.failure() is .None
+    let _ = Model.finish(move m)?
+}
+
+test "a number that is too large finds nothing and is a model error" {
+    let errors: [ModelError; 3] = [.UnknownResource { resource: 1 }, .UnknownContainer { container: 1 }, .UnknownStore { store: 1 }]
+    for call in 0..3 {
+        let m = idlers(0)
+        m.sim.add_resource(1)
+        m.sim.add_container(1.0, 0.0)
+        m.sim.add_store(1)
+        match call {
+            0 => { let _ = m.sim.resource_at(1) }
+            1 => { let _ = m.sim.container_at(1) }
+            _ => { let _ = m.sim.store_at(1) }
+        }
+        assert fault_of(move m) == .Some(errors[call])
+    }
+}

@@ -68,6 +68,16 @@ pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 /// What container `c` holds.
 pub fn Sim.level(mut sim: Sim, c: ContainerId) -> f64 { if has_container(mut sim, c.index) { sim.containers[c.index].level } else { 0.0 } }
 
+/// The number of this container: how many the model had when it was added. For tables of a model, such
+/// as a series that says where each customer goes; `Sim.container_at` is the way back.
+pub fn ContainerId.number(c: ContainerId) -> u64 { c.index }
+
+/// The container with this number. If there is none, that is a model error.
+pub fn Sim.container_at(mut sim: Sim, number: u64) -> ContainerId {
+    let _ = has_container(mut sim, number)
+    ContainerId { index: number }
+}
+
 // Whether there is a container `index`. If not, that is a model error.
 priv fn has_container(mut sim: Sim, index: u64) -> bool {
     if index < sim.containers.len() { return true }
