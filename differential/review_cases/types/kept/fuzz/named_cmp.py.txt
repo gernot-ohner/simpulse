@@ -11,7 +11,7 @@ def dec(l):
     return " ".join(o)
 for i,(n,l) in enumerate(zip(names,L)):
     open("one.in","w").write(l+"\n")
-    a=subprocess.run(["./walk2","one.in"],capture_output=True,text=True); b=subprocess.run(["/Users/gernotohner/dev/blood/simpulse/.venv/bin/python","-I","walk2.py","run","one.in"],capture_output=True,text=True)
+    a=subprocess.run(["./walk2","one.in"],capture_output=True,text=True); b=subprocess.run(["REPO/.venv/bin/python","-I","walk2.py","run","one.in"],capture_output=True,text=True)
     x,y=a.stdout.split(),b.stdout.split()
     print("EMPTY "+a.stderr[:200]+b.stderr[-200:] if not x or not y else "same  " if x==y else "DIFFER",len(y),n); print("     ",dec(b.stdout)[:420])
     if x!=y: print("BLOOD ",dec(a.stdout)[:420])

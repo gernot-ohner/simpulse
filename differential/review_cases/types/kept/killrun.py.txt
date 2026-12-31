@@ -1,5 +1,5 @@
 import sys,os,subprocess,re
-S="/private/tmp/claude-502/s/183535959691/scratchpad/m3-types-review"; sys.path.insert(0,S)
+S="SCRATCH/m3-types-review"; sys.path.insert(0,S)
 from mutants import X
 D=S+"/ms"; B=os.path.expanduser("~/.blood/bin/blood")
 for id,f,what,old,new,nth in X:
