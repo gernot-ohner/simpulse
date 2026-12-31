@@ -1,0 +1,228 @@
+namespace simpulse
+
+// Experiments run in turn. parallel_tests.blood compares them with the ones run by workers.
+
+@derive(Copy, Eq, Show)
+priv struct ExpMeasures { wait: f64, waiting: f64, busy: f64 }
+
+impl Measures for ExpMeasures {
+    fn list(m: ExpMeasures) -> Vec<Measure> {
+        [Measure { name: "mean wait", value: m.wait }, Measure { name: "customers waiting", value: m.waiting }, Measure { name: "servers busy", value: m.busy }]
+    }
+}
+
+// The queue of queueing_tests.blood as a replication: arrivals from stream 0, services from
+// stream 1, customers without end until the replication stops.
+priv fn exp_queue(servers: u64, gap: Dist, service: Dist, r: Replication) -> ExpMeasures fails { ModelError } {
+    let m = Model.new<StatActor>()
+    let pool = m.sim.add_resource(servers)
+    m.spawn(StatActor.Source { left: std.u64.MAX, arrivals: r.stream(0), services: r.stream(1), gap: gap.clone(), service: service.clone(), servers: pool, note: .None })
+    r.run(mut m)
+    let report = Model.finish(move m)?
+    ExpMeasures { wait: r.mean(report, STAT_WAIT), waiting: r.time_mean(report, STAT_WAITING, 0.0), busy: r.time_mean(report, STAT_BUSY, 0.0) }
+}
+
+priv fn exp_plan(replications: u64) -> Experiment {
+    Experiment { replications, warm_up: 20.0, stop_time: 120.0, seed: RngState.default(), level: 0.95 }
+}
+
+// Measures that need no simulation, all different.
+priv fn exp_made_up(index: u64) -> ExpMeasures {
+    let x = index.to_f64()
+    ExpMeasures { wait: 1.0 / (x + 7.0), waiting: x * x, busy: 5.0 - x }
+}
+
+test "experiment: records are in the order of the index and each measure has its own estimate" {
+    let results = exp_plan(6).run() { r => try exp_fine(r) }?
+    assert results.records == [exp_made_up(i) for i in 0..6]
+    assert results.estimates.len() == 3
+    let names = ["mean wait", "customers waiting", "servers busy"]
+    for k in 0..3 { assert results.estimates[k].name == names[k] }
+    assert results.estimate("mean wait")? == Tally.from_values([exp_made_up(i).wait for i in 0..6]).estimate(0.95)?
+    assert results.estimate("customers waiting")? == Tally.from_values([exp_made_up(i).waiting for i in 0..6]).estimate(0.95)?
+    assert results.estimate("servers busy")? == Tally.from_values([exp_made_up(i).busy for i in 0..6]).estimate(0.95)?
+    assert (try results.estimate("mean weight")) == .Err(EstimateError.NoSuchMeasure)
+}
+
+@derive(Copy, Eq, Show)
+priv struct ExpFault { at: u64 }
+
+priv fn exp_fine(r: Replication) -> ExpMeasures fails { ExpFault } { exp_fails_at([], r)? }
+
+priv fn exp_fails_at(bad: Vec<u64>, r: Replication) -> ExpMeasures fails { ExpFault } {
+    if bad.contains(r.index) { fail ExpFault { at: r.index } }
+    exp_made_up(r.index)
+}
+
+test "experiment: the level of the description is that of the estimates" {
+    let e = Experiment { level: 0.8, ..exp_plan(6) }
+    let wait = e.run() { r => try exp_fine(r) }?.estimate("mean wait")?
+    assert wait.level == 0.8
+    assert wait == Tally.from_values([exp_made_up(i).wait for i in 0..6]).estimate(0.8)?
+}
+
+test "experiment: replication n starts each stream of the seed at substream n" {
+    let seed = RngState.new(9, 8, 7, 6, 5, 4)?
+    let e = Experiment { seed, ..exp_plan(5) }
+    for index in 0..5 {
+        for n in 0..3 {
+            let s = e.replication(index).stream(n)
+            let want = RngStream.nth(seed, n)
+            for _ in 0..index { want.reset_next_substream() }
+            for _ in 0..5 { assert std.f64.to_bits(s.next()) == std.f64.to_bits(want.next()) }
+        }
+    }
+}
+
+test "experiment: a replication gets its index, the warm-up and the stop time" {
+    let e = exp_plan(4)
+    let _ = e.run() { r =>
+        assert r == e.replication(r.index)
+        assert r.warm_up == 20.0 && r.stop_time == 120.0
+        try exp_fine(r)
+    }?
+}
+
+// A process that notes the numbers 1, 2, 3, .. at the times 10, 20, 30, .. and ends after
+// `left` of them.
+@derive(Copy)
+priv enum ExpClock { Ticking { n: u64, left: u64 }, Done }
+
+impl Process for ExpClock {
+    fn step(move c: ExpClock, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<ExpClock>) -> ExpClock {
+        match c {
+            .Ticking { n, left } => {
+                if wake != Wake.Start { sim.observe(1, n.to_f64()) }
+                if left == 0 { return ExpClock.Done }
+                sim.hold(pid, 10.0)
+                ExpClock.Ticking { n: n + 1, left: left - 1 }
+            }
+            .Done => ExpClock.Done
+        }
+    }
+    fn close(move c: ExpClock, pid: u64, mut sim: Sim) {}
+}
+
+priv fn exp_clock_report(r: Replication) -> Report fails { ModelError } {
+    let m = Model.new<ExpClock>()
+    m.spawn(ExpClock.Ticking { n: 0, left: 8 })
+    r.run(mut m)
+    Model.finish(move m)?
+}
+
+test "experiment: the measures of a replication leave the warm-up out" {
+    let r = Experiment { warm_up: 30.0, stop_time: 65.0, ..exp_plan(2) }.replication(0)
+    let report = exp_clock_report(r)?
+    assert report.now == 65.0
+    // Noted from time 30 on: 3, 4, 5, 6. The value 3 lasts from 30 to 40, and 6 to 65.
+    assert r.mean(report, 1) == 4.5
+    assert r.time_mean(report, 1, 0.0) == (30.0 + 40.0 + 50.0 + 30.0) / 35.0
+    // Nothing was noted under this key.
+    assert std.f64.is_nan(r.mean(report, 2))
+    assert r.time_mean(report, 2, 7.0) == 7.0
+}
+
+test "experiment: without a stop time a replication runs until nothing is left to happen" {
+    let r = Experiment { replications: 2, seed: RngState.default() }.replication(1)
+    assert r.warm_up == 0.0
+    let report = exp_clock_report(r)?
+    assert report.now == 80.0
+    assert r.mean(report, 1) == 4.5
+}
+
+test "experiment: a run that ends before its warm-up has no measures" {
+    let r = Experiment { warm_up: 100.0, stop_time: std.f64.INFINITY, ..exp_plan(2) }.replication(0)
+    let report = exp_clock_report(r)?
+    assert std.f64.is_nan(r.mean(report, 1)) && std.f64.is_nan(r.time_mean(report, 1, 0.0))
+}
+
+test "experiment: a description that makes no sense is refused before anything runs" {
+    let fine = exp_plan(3)
+    let bad = [
+        (Experiment { replications: 0, ..fine }, ExperimentError.NoReplications),
+        (Experiment { warm_up: -1.0, ..fine }, ExperimentError.BadWarmUp),
+        (Experiment { warm_up: std.f64.NAN, ..fine }, ExperimentError.BadWarmUp),
+        (Experiment { warm_up: std.f64.INFINITY, ..fine }, ExperimentError.BadWarmUp),
+        (Experiment { stop_time: 20.0, ..fine }, ExperimentError.BadStopTime),
+        (Experiment { stop_time: std.f64.NAN, ..fine }, ExperimentError.BadStopTime),
+        (Experiment { level: 95.0, ..fine }, ExperimentError.BadLevel),
+        (Experiment { level: 1.0, ..fine }, ExperimentError.BadLevel),
+        (Experiment { level: std.f64.NAN, ..fine }, ExperimentError.BadLevel),
+    ]
+    for (e, want) in bad {
+        let runs: u64 = 0
+        let got = try e.run() { r =>
+            runs += 1
+            try exp_fine(r)
+        }
+        assert got is .Err(error) && error == want
+        assert runs == 0
+    }
+}
+
+test "experiment: the first replication that fails ends the experiment and is named" {
+    let runs: u64 = 0
+    let got = try exp_plan(10).run() { r =>
+        runs += 1
+        try exp_fails_at([7, 4], r)
+    }
+    assert got is .Err(error) && error == ExperimentError.Failed { replication: 4, reason: "ExpFault { at: 4 }" }
+    assert runs == 5
+}
+
+test "experiment: a measure that one replication does not have loses its estimate and no other" {
+    let results = exp_plan(5).run() { r => try exp_with_a_gap(r) }?
+    assert results.records.len() == 5
+    assert (try results.estimate("mean wait")) == .Err(EstimateError.NotFinite)
+    assert results.estimate("servers busy")? == Tally.from_values([exp_made_up(i).busy for i in 0..5]).estimate(0.95)?
+    let single = exp_plan(1).run() { r => try exp_fine(r) }?
+    assert (try single.estimate("mean wait")) == .Err(EstimateError.TooFew { count: 1 })
+}
+
+priv fn exp_with_a_gap(r: Replication) -> ExpMeasures fails { ExpFault } {
+    let m = exp_fine(r)?
+    if r.index == 2 { ExpMeasures { wait: std.f64.NAN, ..m } } else { m }
+}
+
+// A record whose list of measures is not the same for every replication.
+@derive(Copy)
+priv struct ExpFickle { index: u64 }
+
+impl Measures for ExpFickle {
+    fn list(m: ExpFickle) -> Vec<Measure> { [Measure { name: if m.index == 3 { "b" } else { "a" }, value: 1.0 }] }
+}
+
+test "experiment: records that list different measures are refused" {
+    let got = try exp_plan(5).run() { r => exp_fickle(r) }
+    assert got is .Err(error) && error == ExperimentError.MeasuresDiffer { replication: 3 }
+}
+
+priv fn exp_fickle(r: Replication) -> Result<ExpFickle, ExpFault> { .Ok(ExpFickle { index: r.index }) }
+
+test "experiment: the table has a line for each measure, with two digits of the half-width" {
+    let results = exp_plan(5).run() { r => try exp_with_a_gap(r) }?
+    // The numbers 0, 1, 4, 9, 16 have mean 6 and standard error sqrt(8.7); 5 to 1 have mean 3
+    // and standard error sqrt(0.5). The critical value is 2.776445.
+    let want = """
+        measure            mean  half-width  interval at level 0.95
+        mean wait             -           -  none: EstimateError.NotFinite
+        customers waiting   6.0         8.2  -2.2 to 14.2
+        servers busy        3.0         2.0  1.0 to 5.0
+
+        """
+    assert results.table() == want
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "experiment: the example queue agrees with queueing theory" {
+    let gap = Dist.exponential(1.0 / 1.5)?
+    let service = Dist.exponential(1.0)?
+    let e = Experiment { replications: 30, warm_up: 500.0, stop_time: 20500.0, seed: RngState.default(), level: 0.999999 }
+    let results = e.run() { r => try exp_queue(2, gap, service, r) }?
+    let theory = stat_erlang_c(StatQueue { servers: 2, arrival_rate: 1.5, service_rate: 1.0, customers: 0, warm_up: 0.0 })
+    assert results.estimate("mean wait")?.contains(theory.wait)
+    assert results.estimate("customers waiting")?.contains(theory.waiting)
+    assert results.estimate("servers busy")?.contains(theory.busy)
+    assert (results.estimate("mean wait")?.relative_precision() ?? 1.0) < 0.15
+}

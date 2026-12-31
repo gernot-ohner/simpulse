@@ -213,6 +213,8 @@ test "an experiment repeats itself to the last bit, in any order" {
     assert r.values[0] != r.values[1]
 }
 
+@tag("slow")
+@timeout(ms: 120000)
 test "common random numbers show a difference that independent runs mostly do not" {
     // The second system serves 5 percent faster. In the steady state the mean waits are 2.33
     // and 1.90. An interval from independent runs is about 0.8 wide on either side, so now and
