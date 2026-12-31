@@ -1,0 +1,22 @@
+0.0 env schedule at=0.0 prio=1 eid=0 Event[good]
+0.0 env schedule at=0.0 prio=1 eid=1 Event[bad]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[a]
+0.0 env schedule at=0.0 prio=0 eid=3 Initialize[b]
+0.0 env process prio=0 eid=2 Initialize[a]
+0.0 env schedule at=1.0 prio=1 eid=4 Timeout[a]
+0.0 env process prio=0 eid=3 Initialize[b]
+0.0 env schedule at=1.0 prio=1 eid=5 Timeout[b]
+0.0 env process prio=1 eid=0 Event[good]
+0.0 env process prio=1 eid=1 Event[bad]
+1.0 env process prio=1 eid=4 Timeout[a]
+1.0 a begins
+1.0 a got v
+1.0 a caught ValueError(e)
+1.0 a got v
+1.0 env schedule at=1.0 prio=1 eid=6 Process[a]
+1.0 env process prio=1 eid=5 Timeout[b]
+1.0 b runs
+1.0 env schedule at=1.0 prio=1 eid=7 Process[b]
+1.0 env process prio=1 eid=6 Process[a]
+1.0 env process prio=1 eid=7 Process[b]
+1.0 main run-returned None

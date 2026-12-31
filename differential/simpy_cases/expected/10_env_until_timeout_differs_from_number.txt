@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[ticker]
+0.0 env schedule at=1.0 prio=0 eid=1 Event[stop]
+0.0 env process prio=0 eid=0 Initialize[ticker]
+0.0 env schedule at=5.0 prio=1 eid=2 Timeout[ticker]
+1.0 env process prio=0 eid=1 Event[stop]
+1.0 env schedule at=1.0 prio=-1 eid=3 Event[stop]
+1.0 main run-returned None
+1.0 env schedule at=5.0 prio=1 eid=4 Timeout[until]
+1.0 env process prio=-1 eid=3 Event[stop]
+5.0 env process prio=1 eid=2 Timeout[ticker]
+5.0 ticker ticks
+5.0 env schedule at=10.0 prio=1 eid=5 Timeout[ticker]
+5.0 env process prio=1 eid=4 Timeout[until]
+5.0 env schedule at=5.0 prio=-1 eid=6 Timeout[until]
+5.0 main run-returned None
+5.0 env schedule at=10.0 prio=0 eid=7 Event[stop]
+5.0 env process prio=-1 eid=6 Timeout[until]
+10.0 env process prio=0 eid=7 Event[stop]
+10.0 env schedule at=10.0 prio=-1 eid=8 Event[stop]
+10.0 main run-returned None

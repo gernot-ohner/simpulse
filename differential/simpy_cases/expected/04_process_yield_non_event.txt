@@ -1,0 +1,4 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 main run-raised RuntimeError alive=True
+0.0 main run-returned None

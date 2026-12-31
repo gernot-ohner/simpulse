@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[parent]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[bystander]
+0.0 env process prio=0 eid=0 Initialize[parent]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[child]
+0.0 env process prio=0 eid=1 Initialize[bystander]
+0.0 env schedule at=3.0 prio=1 eid=3 Timeout[bystander]
+0.0 env process prio=0 eid=2 Initialize[child]
+0.0 env schedule at=3.0 prio=1 eid=4 Timeout[child]
+3.0 env process prio=1 eid=3 Timeout[bystander]
+3.0 bystander runs
+3.0 env schedule at=3.0 prio=1 eid=5 Process[bystander]
+3.0 env process prio=1 eid=4 Timeout[child]
+3.0 child returns
+3.0 env schedule at=3.0 prio=1 eid=6 Process[child]
+3.0 env process prio=1 eid=5 Process[bystander]
+3.0 env process prio=1 eid=6 Process[child]
+3.0 parent got 42
+3.0 env schedule at=3.0 prio=1 eid=7 Process[parent]
+3.0 env process prio=1 eid=7 Process[parent]
+3.0 main run-returned None
