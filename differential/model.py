@@ -44,8 +44,15 @@ class Gen:
             self.trade(program)
 
     def trade(self, program):
-        which, way = self.pick(3), self.pick(6)
-        deal = self.deal(which == 1)
+        which = self.pick(6)
+        if self.pick(4) == 0:
+            putting = self.pick(2) == 0
+            for _ in range(3 + self.pick(4)):
+                item = self.new_item(self.pick(2)) if putting else 0
+                program.append(DEALS * item + STORE_EITHER + 10 * which + 4 * self.pick(2))
+            return
+        way = self.pick(6)
+        deal = self.deal(which % 3 == 1)
         if way < 2:
             step = STORE_WAIT
         elif way == 2:
@@ -76,10 +83,11 @@ class Gen:
         return 10 * (10 * (self.made - 1) + key) + 4
 
     def clear_stores(self):
-        for i in range(6):
-            which = i % 3
+        for which in range(6):
             yield STORE_EITHER + 10 * which + 4
-            yield DEALS * self.new_item(which) + STORE_EITHER + 10 * which + 4
+            yield DEALS * self.new_item(which % 3) + STORE_EITHER + 10 * which + 4
+        for i in range(18):
+            yield STORE_EITHER + 10 * (3 + i // 6)
 
     def take(self, program, resource):
         way = self.pick(4)
@@ -175,7 +183,7 @@ def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
     signals = [env.event() for _ in range(3)]
-    stores = [simpy.Store(env, 2), simpy.FilterStore(env, 2), simpy.PriorityStore(env, 2)]
+    stores = [kind(env, room) for room in (2, 8) for kind in (simpy.Store, simpy.FilterStore, simpy.PriorityStore)]
     processes = []
     log = []
 
@@ -227,7 +235,7 @@ def run(capacities, programs):
                     note(f"<b{which}={ask.value.key}:{ask.value.handle}")
 
             if code % DEALS >= STORE_WAIT:
-                form, partner = kind % DEALS, (r + 1) % 3 if duration < 3 else r
+                form, partner = kind % DEALS, (r + 1) % 6 if duration < 3 else r
                 first = ask_store(stores[r], code // DEALS)
                 if form == STORE_WAIT:
                     asks, awaited = [(r, first)], first
@@ -360,7 +368,7 @@ def describe(code):
            f"get item {what} from b{r}", f"put item {what // 10} key {what % 10} into b{r}"][deal % 10]
     loser = "leave" if (d % 3 == 2 if form == STORE_PAIR else d >= 4) else "cancel"
     return ask + {STORE_WAIT: "", STORE_RACE: f" against {d}", STORE_EITHER: f" or {d % 4} ({loser})",
-                  STORE_PAIR: f" {'or' if d % 3 else 'and'} get from b{(r + 1) % 3 if d < 3 else r}" + (f" ({loser})" if d % 3 else "")}[form]
+                  STORE_PAIR: f" {'or' if d % 3 else 'and'} get from b{(r + 1) % 6 if d < 3 else r}" + (f" ({loser})" if d % 3 else "")}[form]
 
 
 def show(seed):

@@ -506,9 +506,7 @@ impl simpulse.Process for Runner {
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
     for _ in 0..3 { m.sim.add_signal() }
-    m.sim.add_store(2)
-    m.sim.add_filter_store(2)
-    m.sim.add_priority_store(2)
+    add_stores(mut m.sim)
     for units in b.capacities {
         let _ = m.sim.add_resource(units)
     }

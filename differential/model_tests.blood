@@ -6,9 +6,10 @@ test "seed 1 gives a fixed model" {
     assert b.capacities == [1, 2, 1]
     assert b.programs.len() == 5
     assert b.programs[0] == [510, 3, 300, 610, 200]
-    assert b.programs[3] == [511, 2, 821, 2, 220]
-    // At the end it moves what is stuck in the stores.
-    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 4043204, 3214]
+    assert b.programs[2] == [420, 511, 1, 5043244, 6043244, 7043240, 120, 916, 220, 423, 600, 815, 3, 210, 2, 805, 200]
+    // At the end it moves what is stuck in the stores, and then empties the larger ones.
+    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 9043204, 3214]
+    assert b.programs[4].len() == 34
 }
 
 // Process 0 takes the only unit for 2. Process 1 asks at 0 and process 2 at 1, so they are
