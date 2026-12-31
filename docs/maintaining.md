@@ -74,27 +74,21 @@ A new version took under a minute to reach the address; in the first seconds som
 
 `web/build.sh` rebuilds `lab.wasm`; it needs `wasm-ld` from LLVM 21 or later (`BLOOD_WASM_LD` names it), which CI does not have. The file is therefore committed, with a fingerprint of its sources in `web/site/lab.wasm.sources`. CI runs `web/sources.sh --check`, which fails when the library or the model has changed without a rebuild, then `node web/site/engine.test.mjs` and `node web/site/page.test.mjs`. The second also drives the page in headless Chrome.
 
-## When the repository goes public
+## Releasing
 
-The page keeps quiet about this repository while it is private. The first screen shows the release status. The install command, updated status and links to the source, guides, examples and tests live in `web/when-public/`, outside the published files. `web/release.mjs` renders those fragments in memory for `web/go-public.mjs` and for the page tests, which exercise the public layout on a temporary copy. `node web/go-public.mjs --check` prints `private` or `public`.
+A release is a tag: Blood has no central registry, and `blood pkg add` reads the package straight from this repository at the tag. Version 0.1.0 was the first; the repository became public on 31 December 2026.
 
-1. Make the repository public, and turn on private vulnerability reporting in its settings, because [SECURITY.md](../SECURITY.md) points to it.
-2. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`.
-3. Try the command of [Install](../README.md#install) in a new package, without your own access to the repository.
-4. Run `node web/go-public.mjs`. Running it again changes nothing.
-5. In [Install](../README.md#install) of the README, delete the paragraph that begins "simpulse is not released yet", with its command for a commit, and remove the section [Before the release](#before-the-release) here.
-6. Run `node web/site/page.test.mjs`. It tests the page in the state it is in, and fails when the page, the README, this file and `package.blood` disagree about the version.
-7. Commit, and republish the page as described above.
+The page has two states. Until the first release it did not name this repository. The install command, the status and the links to the source, guides, examples and tests live in `web/when-public/`, and `node web/go-public.mjs` puts them into `web/site/index.html` and `web/site/lab.html`; running it again changes nothing. `web/release.mjs` renders the same fragments in memory for that script and for the page tests. `node web/go-public.mjs --check` prints `private` or `public`, and it prints `public` since the release commit of 0.1.0.
 
-## Before the release
+The order matters: the tag must point at a tree that already describes itself as released, because that tree is what `blood pkg add` gives people.
 
-simpulse can be installed as described under [Install](../README.md#install) once this repository is public and the release is tagged `v0.1.0`. Until then only people with access can install it, and with a commit in place of the tag, after `gh auth login` and `gh auth setup-git`:
+1. Make the release commit. Set `version` in `package.blood`, and the version in the README's install command, in `web/when-public/install.html` and in `web/when-public/status.html`. Run `node web/go-public.mjs` and `node web/site/page.test.mjs`; the test fails when the page, the README, this file and `package.blood` disagree about the version. Merge to `main`.
+2. Wait until CI is green on that commit.
+3. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`, with the new version in place of 0.1.0.
+4. Try the command of [Install](../README.md#install) in a new package, in an environment without your own access to GitHub: an empty `HOME` and an empty `BLOOD_PKG_CACHE`. Then `blood check` and `blood run` with the README's first model.
+5. Republish the page as described above.
 
-```sh
-blood pkg add github:gernot-ohner/simpulse@<40-digit commit> --caps Scheduler
-```
-
-This was done on 30 December 2026 in a fresh package made with `blood new`, against commit 8466774 of this repository, which did not need `--caps` yet, and with the program of [The kernel](concepts.md#the-kernel): adding, `blood check`, `blood test` and `blood run` all worked. `ci/check_docs.py` repeats adding and `blood check` with the first model, from a local clone in place of GitHub.
+Private vulnerability reporting must stay on in the repository's settings, because [SECURITY.md](../SECURITY.md) points to it.
 
 ## Map of the repository
 

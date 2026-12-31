@@ -14,8 +14,6 @@ blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
 
 The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library.
 
-**simpulse is not released yet, and the tag `v0.1.0` does not exist yet.** Until it does, only people with access to the repository can add it, after `gh auth login` and `gh auth setup-git`, and with a commit in place of the tag: `blood pkg add github:gernot-ohner/simpulse@<40-digit commit> --caps Scheduler`.
-
 ## A first model
 
 A shop: a customer comes every 4 minutes on average and needs a clerk for 6 minutes on average, both at random. How long do customers wait with two clerks, and with three? Put this into `main.blood` and call `blood run`:
