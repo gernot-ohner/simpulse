@@ -147,14 +147,15 @@ test "cancelled gets are dropped although the store stays empty" {
         let m = Model.new<Trader>()
         let s = if filtering { m.sim.add_filter_store(9) } else { m.sim.add_store(9) }
         let deeds: Vec<Deed> = []
-        for i in 0..10 {
-            deeds.push(.Take)
+        for i in 0..100 {
+            deeds.push(if filtering { .TakeWhere { filter: .KeyIs { key: 1.0 } } } else { .Take })
             deeds.push(.Cancel { n: i })
         }
         trade(mut m, s, move deeds)
         m.run()
-        assert m.sim.stores[s.index].gets.len() == 1
-        assert m.sim.asks.len() == 2
+        // A filter store looks for them only when its line has grown.
+        assert m.sim.stores[s.index].gets.len() <= if filtering { 9 } else { 1 }
+        assert m.sim.asks.len() <= if filtering { 10 } else { 2 }
         assert Model.finish(move m)?.unfinished == 0
     }
 }
@@ -166,4 +167,164 @@ test "a filter for a handle passes over older items with greater handles" {
     m.run()
     assert m.sim.stored(s) == 2
     assert trades(move m)? == "0.0: p0.put p0.put p0.put p0.got4/0.0 "
+}
+
+// `waiting` gets that find nothing, and then `items` puts that suit none of them. The two tests
+// below need less than half of the budget, and four times as much if a scan tries everything.
+@budget(max_steps: 10000000)
+priv fn crowd_within_step_budget(waiting: u64, items: u64) -> u64 {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(std.u64.MAX)
+    for _ in 0..waiting { trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }]) }
+    for _ in 0..items { trade(mut m, s, [.Put { key: 2.0, handle: 0 }]) }
+    m.run()
+    let stored = m.sim.stored(s)
+    let _: Result<Report, ModelError> = try Model.finish(move m)
+    stored
+}
+
+// If each call tried all that wait it would be half a million tries.
+test "a get does not try the others again while nothing has come in" {
+    assert crowd_within_step_budget(1000, 0) == 0
+}
+
+// Every put has to be shown to all that wait, which is 20,000 tries. If they looked at the
+// other items again as well it would be two million.
+test "a waiting get looks at each item once" {
+    assert crowd_within_step_budget(100, 200) == 200
+}
+
+// The queues and the items of a filter store in the simplest form. Every scan tries every get
+// on every item, as SimPy does (9.7 to 9.9).
+priv struct PlainFilters {
+    capacity: u64,
+    items: Vec<Item>,
+    puts: Vec<(Ticket, Item)>,
+    gets: Vec<(Ticket, Filter)>,
+    // What the operations served so far got, in their order; a put has no item.
+    served: Vec<(Ticket, Option<Item>)>,
+}
+
+priv fn suits(filter: Filter, item: Item) -> bool {
+    if filter is .KeyIs { key } { return item.key == key }
+    if filter is .KeyBetween { low, high } { return item.key >= low && item.key <= high }
+    if filter is .HandleIs { handle } { return item.handle == handle }
+    true
+}
+
+priv fn PlainFilters.try_puts(mut f: PlainFilters) {
+    if f.puts.is_empty() || f.items.len() >= f.capacity { return }
+    let (t, item) = f.puts[0]
+    let _ = f.puts.try_remove(0)
+    f.items.push(item)
+    f.served.push((t, .None))
+}
+
+priv fn PlainFilters.try_gets(mut f: PlainFilters) {
+    let still: Vec<(Ticket, Filter)> = []
+    for (t, filter) in f.gets {
+        let at: u64 = 0
+        while at < f.items.len() && !suits(filter, f.items[at]) { at += 1 }
+        if at < f.items.len() {
+            f.served.push((t, .Some(f.items[at])))
+            let _ = f.items.try_remove(at)
+        } else {
+            still.push((t, filter))
+        }
+    }
+    f.gets = still
+}
+
+// Puts, gets and cancels at random, with the events of what was served in between, some of them
+// late. Returns how many gets were served and the greatest number that waited.
+priv fn filter_at_random(seed: u64, capacity: u64, keys: u64) -> (u64, u64) fails { ModelError } {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(capacity)
+    trade(mut m, s, [.Rest])
+    let f = PlainFilters { capacity, items: [], puts: [], gets: [], served: [] }
+    let state = seed
+    let told: u64 = 0
+    let longest: u64 = 0
+    let taken: u64 = 0
+    for step in 0..500 {
+        state = (state * 48271) % 2147483647
+        let roll = state / 16 % 100
+        let key = (state / 7 % keys).to_f64()
+        if roll < 25 {
+            let item = Item { key, handle: step }
+            f.puts.push((m.sim.put(s, item, 0), item))
+            f.try_puts()
+        } else if roll < 60 {
+            let filter = match state / 64 % 8 {
+                0 => Filter.Any,
+                1 => Filter.KeyBetween { low: key, high: key + 1.0 },
+                2 => Filter.HandleIs { handle: step - state / 3 % 20 % (step + 1) },
+                _ => Filter.KeyIs { key }
+            }
+            f.gets.push((m.sim.get_where(s, filter, 0), filter))
+            f.try_gets()
+        } else if roll < 70 && !f.gets.is_empty() {
+            let at = state / 1600 % f.gets.len()
+            let (t, _) = f.gets[at]
+            assert m.sim.cancel(t)
+            let _ = f.gets.try_remove(at)
+        } else if roll < 73 && !f.puts.is_empty() {
+            let at = state / 1600 % f.puts.len()
+            let (t, _) = f.puts[at]
+            assert m.sim.cancel(t)
+            let _ = f.puts.try_remove(at)
+        } else if told < f.served.len() {
+            // The event of an operation that was served before.
+            let (t, got) = f.served[told]
+            told += 1
+            after_store_ask(mut m.sim, m.sim.asks[t.slot])
+            if got is .None { f.try_gets() } else { f.try_puts() }
+        }
+        // The same is served, and the same items are left.
+        let waiting: u64 = 0
+        for a in m.sim.asks { if a.state == AskState.Queued { waiting += 1 } }
+        assert waiting == f.gets.len() + f.puts.len()
+        for (t, got) in f.served {
+            assert m.sim.asks[t.slot].state == AskState.Granted
+            if got is .Some(item) { assert m.sim.goods[t.slot] == item }
+        }
+        assert m.sim.stored(s) == f.items.len()
+        for i in 0..f.items.len() { assert m.sim.stores[s.index].items.get(i) is .Some(item) && item == f.items[i] }
+        assert m.sim.stores[s.index].gets.len() <= 2 * std.num.max(longest, f.gets.len()) + 8
+        longest = std.num.max(longest, f.gets.len())
+    }
+    for (_, got) in f.served { if got.is_some() { taken += 1 } }
+    let _ = Model.finish(move m)?
+    (taken, longest)
+}
+
+test "a filter store agrees with one that tries everything every time" {
+    let taken: u64 = 0
+    let longest: u64 = 0
+    for seed in 1..61 {
+        let (t, l) = filter_at_random(seed * 7919, 1 + seed % 7, 2 + seed % 5)?
+        taken += t
+        longest = std.num.max(longest, l)
+    }
+    // Not a test of an empty store.
+    assert taken > 3000
+    assert longest > 20
+}
+
+// `n` items leave a filter store, the newest first.
+@budget(max_steps: 80000000)
+priv fn unload_within_step_budget(n: u64) -> u64 {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(n)
+    trade(mut m, s, [.Rest])
+    for i in 0..n { m.sim.put(s, Item { key: 0.0, handle: i }, 0) }
+    for i in 0..n { m.sim.get_where(s, .HandleIs { handle: n - 1 - i }, 0) }
+    let left = m.sim.stored(s)
+    let _: Result<Report, ModelError> = try Model.finish(move m)
+    left
+}
+
+// The search passes all the others, but they stay where they are.
+test "taking the newest item does not move the others" {
+    assert unload_within_step_budget(1000) == 0
 }

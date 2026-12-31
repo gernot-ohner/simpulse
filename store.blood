@@ -41,7 +41,14 @@ priv struct Store {
     // In the order of the calls. A cancelled ask stays until a scan comes across it.
     puts: std.VecDeque<Offer>,
     gets: std.VecDeque<Wish>,
+    // For a filter store. No get in line wants any of the first `refused` items.
+    refused: u64,
+    // For a filter store. When the line of gets is this long, the cancelled ones are dropped.
+    sweep_at: u64,
 }
+
+// A filter store never looks for cancelled gets in a line that is shorter than this.
+priv const SHORT_LINE: u64 = 8
 
 // The slot of an ask to put an item in, and the item.
 @derive(Copy)
@@ -67,7 +74,7 @@ pub fn Sim.add_priority_store(mut sim: Sim, capacity: u64) -> StoreId { new_stor
 
 priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
     if capacity == 0 { fault(mut sim, .BadCapacity) }
-    sim.stores.push(Store { kind, capacity, items: std.VecDeque.new(), sorted: PyHeap.new(), puts: std.VecDeque.new(), gets: std.VecDeque.new() })
+    sim.stores.push(Store { kind, capacity, items: std.VecDeque.new(), sorted: PyHeap.new(), puts: std.VecDeque.new(), gets: std.VecDeque.new(), refused: 0, sweep_at: SHORT_LINE })
     StoreId { index: sim.stores.len() - 1 }
 }
 
@@ -107,7 +114,14 @@ pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Tick
         return void_ticket(pid)
     }
     let ticket = new_ask(mut sim, .Get, s.index, pid)
-    sim.stores[s.index].gets.push_back(Wish { slot: ticket.slot, filter })
+    let wish = Wish { slot: ticket.slot, filter }
+    if sim.stores[s.index].kind == StoreKind.Filtering {
+        scan_filters(mut sim, s.index)
+        if !try_wish(mut sim, s.index, wish, 0) { sim.stores[s.index].gets.push_back(wish) }
+        sim.stores[s.index].refused = sim.stores[s.index].items.len()
+        return ticket
+    }
+    sim.stores[s.index].gets.push_back(wish)
     scan_gets(mut sim, s.index)
     ticket
 }
@@ -174,11 +188,31 @@ priv fn scan_puts(mut sim: Sim, index: u64) {
     }
 }
 
-// Gives items of store `index` to those who wait for one. In a filter store a scan tries every
-// get, from the oldest to the newest, and one that finds nothing keeps its place (9.7 to 9.9).
-// In the other kinds it tries only the first in line (9.2).
+// Gives items of store `index` to those who wait for one: to every get of a filter store that
+// finds something (9.7 to 9.9), and to the first in line of the other kinds (9.2).
 priv fn scan_gets(mut sim: Sim, index: u64) {
-    let all = sim.stores[index].kind == StoreKind.Filtering
+    if sim.stores[index].kind == StoreKind.Filtering { return scan_filters(mut sim, index) }
+    loop {
+        let .Some(wish) = sim.stores[index].gets.pop_front() else { return }
+        if sim.asks[wish.slot].state == AskState.Cancelled {
+            free_ask(mut sim, wish.slot)
+            continue
+        }
+        if !try_wish(mut sim, index, wish, 0) { sim.stores[index].gets.push_front(wish) }
+        return
+    }
+}
+
+// One scan of the gets of filter store `index`. SimPy tries every get, from the oldest to the
+// newest, on every item. Here each get is tried only on the items that have come in since the
+// last scan. The result is the same: a get that is still in line was tried on all the others and
+// wanted none of them, a filter never changes its mind, and taking an item out makes no other
+// one fit. If nothing has come in there is nothing to try.
+//
+// The cancelled gets go in passing, or when the line has doubled since the last time.
+priv fn scan_filters(mut sim: Sim, index: u64) {
+    let from = sim.stores[index].refused
+    if from == sim.stores[index].items.len() && sim.stores[index].gets.len() < sim.stores[index].sweep_at { return }
     // The gets that stay go to the back, one after the other, so that a whole round leaves them
     // in their order.
     for _ in 0..sim.stores[index].gets.len() {
@@ -187,16 +221,19 @@ priv fn scan_gets(mut sim: Sim, index: u64) {
             free_ask(mut sim, wish.slot)
             continue
         }
-        if sim.stores[index].pick(wish.filter) is .Some(item) {
-            put_goods(mut sim, wish.slot, item)
-            serve(mut sim, wish.slot)
-        } else if all {
-            sim.stores[index].gets.push_back(wish)
-        } else {
-            sim.stores[index].gets.push_front(wish)
-        }
-        if !all { return }
+        if !try_wish(mut sim, index, wish, from) { sim.stores[index].gets.push_back(wish) }
     }
+    sim.stores[index].refused = sim.stores[index].items.len()
+    sim.stores[index].sweep_at = 2 * sim.stores[index].gets.len() + SHORT_LINE
+}
+
+// Serves the get if it finds something in store `index`. Its filter looks at the items from
+// position `from` on.
+priv fn try_wish(mut sim: Sim, index: u64, wish: Wish, from: u64) -> bool {
+    let .Some(item) = sim.stores[index].pick(wish.filter, from) else { return false }
+    put_goods(mut sim, wish.slot, item)
+    serve(mut sim, wish.slot)
+    true
 }
 
 // Takes the item in, unless the store is full.
@@ -206,20 +243,28 @@ priv fn Store.accept(mut s: Store, item: Item) -> bool {
     true
 }
 
-// Takes out the item that a get with this filter receives now.
-priv fn Store.pick(mut s: Store, filter: Filter) -> Option<Item> {
+// Takes out the item that a get with this filter receives now: from a priority store the
+// smallest, and from the others the first that fits from position `from` on.
+priv fn Store.pick(mut s: Store, filter: Filter, from: u64) -> Option<Item> {
     if s.kind == StoreKind.Sorted {
         let .Some(e) = s.sorted.pop() else { return .None }
         return .Some(Item { key: e.priority, handle: e.item })
     }
-    for at in 0..s.items.len() {
+    for at in from..s.items.len() {
         let .Some(seen) = s.items.get(at) else { return .None }
         if !filter.admits(seen) { continue }
-        // The older items go round to the back, and return to the front when the chosen one
-        // is out. For a get that takes any item there are none.
-        for _ in 0..at { if s.items.pop_front() is .Some(older) { s.items.push_back(older) } }
-        let chosen = s.items.pop_front()
-        for _ in 0..at { if s.items.pop_back() is .Some(older) { s.items.push_front(older) } }
+        // The items on the shorter side of it go round to the other end, and return when it is
+        // out. For the oldest and for the newest item there are none.
+        let newer = s.items.len() - at - 1
+        if at <= newer {
+            for _ in 0..at { if s.items.pop_front() is .Some(older) { s.items.push_back(older) } }
+            let chosen = s.items.pop_front()
+            for _ in 0..at { if s.items.pop_back() is .Some(older) { s.items.push_front(older) } }
+            return chosen
+        }
+        for _ in 0..newer { if s.items.pop_back() is .Some(last) { s.items.push_front(last) } }
+        let chosen = s.items.pop_back()
+        for _ in 0..newer { if s.items.pop_front() is .Some(last) { s.items.push_back(last) } }
         return chosen
     }
     .None
