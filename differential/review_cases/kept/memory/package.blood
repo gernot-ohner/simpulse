@@ -1,0 +1,6 @@
+Package {
+    name: "mem"
+    version: "0.1.0"
+    entry: "mem.main"
+    deps: [Dep { name: "simpulse" }]
+}

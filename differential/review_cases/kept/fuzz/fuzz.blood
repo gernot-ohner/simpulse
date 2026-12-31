@@ -1,0 +1,307 @@
+namespace fuzz
+
+@overflow(wrap)
+priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+@derive(Copy)
+priv struct Rng { s: u64 }
+priv fn Rng.pick(mut g: Rng, n: u64) -> u64 {
+    g.s = lcg(g.s)
+    (g.s >> 33) % n
+}
+
+// kinds: 0 hold 1 signal 2 end 3 request 4 fill 5 draw 6 any 7 all
+@derive(Copy)
+priv struct Node { kind: u64, what: u64, t: simpulse.Ticket, first: u64 }
+
+pub linear struct Actor {
+    g: Rng,
+    left: u64,
+    flags: u64,
+    janitor: bool,
+    // 0 start, 1 waiting for the last node, 2 detour
+    mode: u64,
+    nodes: Vec<Node>,
+    kept: Vec<Node>,
+    units: Vec<simpulse.Unit>,
+}
+
+priv const RES: u64 = 2
+priv const SIGS: u64 = 5
+
+priv fn note(pid: u64, v: u64, mut sim: simpulse.Sim) { sim.observe(pid, v.to_f64()) }
+
+priv fn world(sim: simpulse.Sim) -> u64 {
+    let w = sim.level(simpulse.ContainerId { index: 0 }).to_u64()
+    for r in 0..RES {
+        w = w * 10 + sim.in_use(simpulse.ResourceId { index: r })
+        w = w * 100 + sim.queue_len(simpulse.ResourceId { index: r })
+    }
+    w
+}
+
+priv fn bits(nodes: Vec<Node>, sim: simpulse.Sim) -> u64 {
+    let b: u64 = 1
+    for n in nodes { b = b * 2 + (if sim.happened(n.t) { 1 } else { 0 }) }
+    b
+}
+
+priv fn has_ask(nodes: Vec<Node>, first: u64, last: u64) -> bool {
+    for i in first..last + 1 { if nodes[i].kind == 3 { return true } }
+    false
+}
+
+priv fn leaf(mut g: Rng, mut kept: Vec<Node>, at: u64, pid: u64, mut sim: simpulse.Sim) -> Node {
+    if kept.len() > 0 && g.pick(3) == 0 {
+        let k = kept.pop() catch { NotFound { .. } => { return Node { kind: 0, what: 0, t: sim.hold(pid, 0.0), first: at } } }
+        k.first = at
+        return k
+    }
+    let kind = g.pick(6)
+    if kind == 0 {
+        let d = g.pick(4)
+        return Node { kind, what: d, t: sim.hold(pid, d.to_f64()), first: at }
+    }
+    if kind == 1 {
+        let s = g.pick(SIGS)
+        return Node { kind, what: s, t: sim.wait(simpulse.SignalId { index: s }, pid), first: at }
+    }
+    if kind == 2 {
+        let p = g.pick(4)
+        return Node { kind, what: p, t: sim.await_end(p, pid), first: at }
+    }
+    if kind == 3 {
+        let r = g.pick(RES)
+        return Node { kind, what: r, t: sim.request(simpulse.ResourceId { index: r }, pid), first: at }
+    }
+    let a = 1 + g.pick(3)
+    let c = simpulse.ContainerId { index: 0 }
+    if kind == 4 { return Node { kind, what: a, t: sim.fill(c, a.to_f64(), pid), first: at } }
+    Node { kind, what: a, t: sim.draw(c, a.to_f64(), pid), first: at }
+}
+
+priv fn tree(mut g: Rng, mut kept: Vec<Node>, mut nodes: Vec<Node>, depth: u64, flags: u64, pid: u64, mut sim: simpulse.Sim) {
+    let first = nodes.len()
+    let n = 1 + g.pick(3)
+    if g.pick(12) == 0 { n = 0 }
+    let kids: Vec<simpulse.Ticket> = []
+    for _ in 0..n {
+        if depth > 0 && g.pick(3) == 0 {
+            tree(mut g, mut kept, mut nodes, depth - 1, flags, pid, mut sim)
+        } else {
+            let l = leaf(mut g, mut kept, nodes.len(), pid, mut sim)
+            nodes.push(l)
+        }
+        kids.push(nodes[nodes.len() - 1].t)
+        if g.pick(8) == 0 && flags % 2 == 0 { kids.push(nodes[nodes.len() - 1].t) }
+    }
+    let kind = 6 + g.pick(2)
+    let t = if kind == 6 { sim.any_of(pid, kids) } else { sim.all_of(pid, kids) }
+    nodes.push(Node { kind, what: 0, t, first })
+}
+
+// Deals with the leaves outside first..=last: collects or leaves requests, cancels operations
+// on the container if `drop`, except node `spare`.
+priv fn settle(mut g: Rng, flags: u64, nodes: Vec<Node>, first: u64, last: u64, drop: bool, spare: u64, leave: bool, mut units: Vec<simpulse.Unit>, pid: u64, mut sim: simpulse.Sim) {
+    for i in 0..nodes.len() {
+        if i >= first && i <= last { continue }
+        let n = nodes[i]
+        if n.kind == 3 {
+            if sim.happened(n.t) && !leave {
+                if sim.collect_for(n.t) is .Some(u) {
+                    note(pid, 1000 + n.what, mut sim)
+                    units.push_linear(move u)
+                } else { note(pid, 1100, mut sim) }
+            } else {
+                if !sim.leave(n.t) { note(pid, 1200, mut sim) }
+            }
+        }
+        if (n.kind == 4 || n.kind == 5) && drop && i != spare { sim.cancel(n.t) }
+        if flags / 8 % 2 == 1 && (n.kind < 3 || n.kind > 5) {
+            let inside = spare < nodes.len() && i >= nodes[spare].first && i <= spare
+            if !inside && g.pick(3) == 0 { sim.cancel(n.t) }
+        }
+    }
+}
+
+// Which node to keep for later, or nodes.len().
+priv fn choose(mut g: Rng, nodes: Vec<Node>, inner: bool) -> u64 {
+    let n = nodes.len()
+    let j = g.pick(n + 1)
+    if j == n { return n }
+    if nodes[j].kind == 3 || has_ask(nodes, nodes[j].first, j) { return n }
+    if !inner && nodes[j].kind >= 6 && j < n - 1 { return n }
+    j
+}
+
+priv fn sub(nodes: Vec<Node>, j: u64) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let base = nodes[j].first
+    for i in base..j + 1 {
+        let n = nodes[i]
+        n.first -= base
+        out.push(n)
+    }
+    out
+}
+
+impl simpulse.Process for Actor {
+    fn step(move p: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        let Actor { g, left, flags, janitor, mode, nodes, kept, units } = move p
+        let cause: u64 = 99
+        if mode > 0 {
+            if wake is .Interrupted { cause: c, .. } { cause = c.to_u64() }
+            note(pid, 2000 + cause, mut sim)
+            note(pid, 100000 + bits(nodes, sim), mut sim)
+            note(pid, 10000000 + world(sim), mut sim)
+        }
+        // Each turn deals with one wake, or with a wait that turned out to be over.
+        let over = mode == 1 && cause == 99
+        if mode == 2 || (cause != 99 && mode == 1) {
+            let last = nodes.len() - 1
+            let c = if mode == 2 { 1 } else { cause % 4 }
+            if c == 2 && has_ask(nodes, 0, last) { c = 1 }
+            if c == 3 {
+                let j = g.pick(last + 1)
+                if j == last || (nodes[j].kind >= 6 && flags / 2 % 2 == 0) { c = 1 } else {
+                    settle(mut g, flags, nodes, nodes[j].first, j, g.pick(2) == 0, last + 1, true, mut units, pid, mut sim)
+                    nodes = sub(nodes, j)
+                    c = 1
+                }
+            }
+            if c == 0 {
+                let k = choose(mut g, nodes, flags / 2 % 2 == 1)
+                settle(mut g, flags, nodes, last + 1, last + 1, g.pick(2) == 0 && (k > last || nodes[k].kind < 6), k, true, mut units, pid, mut sim)
+                if k <= last { kept.push(nodes[k]) }
+            }
+            if c == 2 {
+                let _ = sim.hold(pid, g.pick(3).to_f64())
+                return Actor { g, left, flags, janitor, mode: 2, nodes, kept, units }
+            }
+            if c == 1 {
+                let root = nodes[nodes.len() - 1].t
+                if sim.rejoin(root) { return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units } }
+                note(pid, 3000, mut sim)
+                note(pid, 100000 + bits(nodes, sim), mut sim)
+                over = true
+            }
+        }
+        if over {
+            let last = nodes.len() - 1
+            let j = g.pick(last + 1)
+            let drop = g.pick(2) == 0
+            if j < last && nodes[j].kind >= 6 && !sim.happened(nodes[j].t) && (flags / 4 % 2 == 1 || !has_ask(nodes, nodes[j].first, j)) {
+                note(pid, 3100 + j, mut sim)
+                settle(mut g, flags, nodes, nodes[j].first, j, drop, last + 1, false, mut units, pid, mut sim)
+                nodes = sub(nodes, j)
+                sim.rejoin(nodes[nodes.len() - 1].t)
+                return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
+            }
+            let k = choose(mut g, nodes, true)
+            settle(mut g, flags, nodes, last + 1, last + 1, drop && (k > last || nodes[k].kind < 6), k, false, mut units, pid, mut sim)
+            if k <= last { kept.push(nodes[k]) }
+        }
+        nodes = []
+        while left > 0 {
+            left -= 1
+            if janitor {
+                if left % 2 == 0 {
+                    nodes.push(Node { kind: 0, what: 1, t: sim.hold(pid, 1.0), first: 0 })
+                    return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
+                }
+                let target = g.pick(5)
+                let c = g.pick(4)
+                if target != pid && !sim.has_ended(target) { sim.interrupt(target, c.to_f64()) }
+                continue
+            }
+            let op = g.pick(12)
+            if op < 2 {
+                let d = g.pick(3)
+                nodes.push(Node { kind: 0, what: d, t: sim.hold(pid, d.to_f64()), first: 0 })
+                return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
+            }
+            if op == 2 {
+                let s = g.pick(SIGS)
+                if sim.signal_value(simpulse.SignalId { index: s }) is .None { sim.fire(simpulse.SignalId { index: s }, 1.0) }
+                continue
+            }
+            if op == 3 {
+                let target = g.pick(4)
+                let c = g.pick(4)
+                if target != pid && !sim.has_ended(target) { sim.interrupt(target, c.to_f64()) }
+                continue
+            }
+            if op < 7 {
+                if pop(mut units) is .Some(u) {
+                    note(pid, 1300 + u.resource().index, mut sim)
+                    sim.release(move u)
+                }
+                continue
+            }
+            if op == 7 {
+                nodes.push(leaf(mut g, mut kept, 0, pid, mut sim))
+                // One that is over already cannot be waited for directly.
+                let t = nodes[0].t
+                if !sim.rejoin(t) {
+                    note(pid, 4000, mut sim)
+                    nodes = []
+                    continue
+                }
+                return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
+            }
+            if op == 8 && left > 2 {
+                left -= 2
+                sim.spawn(mut born, new_actor(g.pick(1000000), 1 + g.pick(3), flags, false))
+                continue
+            }
+            tree(mut g, mut kept, mut nodes, g.pick(4), flags, pid, mut sim)
+            return Actor { g, left, flags, janitor, mode: 1, nodes, kept, units }
+        }
+        while pop(mut units) is .Some(u) {
+            note(pid, 1300 + u.resource().index, mut sim)
+            sim.release(move u)
+        }
+        sim.end(pid, 0.0)
+        Actor { g, left, flags, janitor, mode: 0, nodes, kept, units }
+    }
+    fn close(move p: Actor, pid: u64, mut sim: simpulse.Sim) {
+        let Actor { g: _, left: _, flags: _, janitor: _, mode: _, nodes: _, kept: _, units } = move p
+        for u in move units { sim.release(move u) }
+    }
+}
+
+priv fn new_actor(seed: u64, left: u64, flags: u64, janitor: bool) -> Actor {
+    Actor { g: Rng { s: seed }, left, flags, janitor, mode: 0, nodes: [], kept: [], units: Vec.new_linear<simpulse.Unit>() }
+}
+
+pub fn run(seed: u64, flags: u64) -> str {
+    let g = Rng { s: seed }
+    let m = simpulse.Model.new<Actor>()
+    for _ in 0..SIGS { m.sim.add_signal() }
+    let _ = m.sim.add_container(1.0 + g.pick(4).to_f64(), 1.0)
+    for _ in 0..RES { m.sim.add_resource(1 + g.pick(3)) }
+    for i in 0..4 { let _ = m.spawn(new_actor(g.pick(1000000000), 2 + g.pick(7), flags, false)) }
+    let _ = m.spawn(new_actor(g.pick(1000000000), 60, flags, true))
+    if flags / 16 % 2 == 1 { for t in 1..60 { m.run_until(t.to_f64()) } }
+    m.run_until(200.0)
+    let log = ""
+    for o in m.sim.observations {
+        let v = o.value.to_u64()
+        let k = o.key
+        let t = o.time
+        log.push(" $k:$v@$t")
+    }
+    let r = try simpulse.Model.finish(move m)
+    match r {
+        .Ok(_) => {}
+        .Err(e) => { {
+            let w = std.text.show(e)
+            log.push(" ERROR[$w]") } }
+    }
+    log
+}
+
+priv fn pop(mut units: Vec<simpulse.Unit>) -> Option<simpulse.Unit> {
+    let u = units.pop_linear() catch { NotFound { .. } => { return .None } }
+    .Some(u)
+}
