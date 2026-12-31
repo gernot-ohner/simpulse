@@ -46,9 +46,10 @@ pub const PAIR: u64 = 1000
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 
-// `count` is the number of processes in the model, `made` that of the items it puts into stores.
+// `count` is the number of processes in the model, `made` that of the items it puts into stores,
+// and `hot` the store that it uses most.
 @derive(Copy)
-priv struct Gen { state: u64, count: u64, made: u64 }
+priv struct Gen { state: u64, count: u64, made: u64, hot: u64 }
 
 // A number below `n`. model.py draws the same numbers in the same order.
 priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
@@ -128,11 +129,12 @@ priv fn Gen.program(mut g: Gen) -> Vec<u64> {
 /// processes, and one that fires at time 9 what has not been fired by then and moves what is
 /// stuck in the stores.
 pub fn generate(seed: u64) -> Blueprint {
-    let g = Gen { state: seed, count: 0, made: 0 }
+    let g = Gen { state: seed, count: 0, made: 0, hot: 0 }
     let capacities: Vec<u64> = []
     for _ in 0..3 { capacities.push(1 + g.pick(2)) }
     let programs: Vec<Vec<u64>> = []
     g.count = 2 + g.pick(4)
+    g.hot = g.pick(6)
     for _ in 0..g.count { programs.push(g.program()) }
     let last: Vec<u64> = [HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]
     clear_stores(mut g, mut last)
