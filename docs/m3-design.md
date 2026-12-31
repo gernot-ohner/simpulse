@@ -107,7 +107,7 @@ Without `any_of`, a process may keep both tickets itself and give the other up w
 In SimPy a condition lives as long as somebody holds the object, and so do the unit and the item in its value. A process can be interrupted in `both = req & get`, pause, and yield `both` again an hour later; whatever came in the meantime is there, and none of it disturbed the pause (cases `05_condition_collects_while_away`, `09_store_get_served_while_away`). There is no reference counting here, so the rule is about what the process does:
 
 1. As long as the process waits for a condition, what arrives stays with the tickets.
-2. After an interrupt it still does, and nothing that arrives for the condition wakes the process. That includes the condition itself, which can be met while the process is away.
+2. After an interrupt it still does, and nothing that arrives for the condition wakes the process. That includes the condition itself, which can be met while the process is away, and a request that lost it and is granted later (case `05_condition_loser_granted_while_away`).
 3. The process comes back with `rejoin`. If the condition is still to come, rule 1 holds again. If it is over, `rejoin` returns `false`, and now the process has been told.
 4. The process has been told of a condition when it gets `Met`, when `rejoin` returns `false`, or when it cancels the condition. What it does not collect, or `leave`, in that step is lost: a unit goes back and is an `UncollectedGrant`, an item is dropped.
 5. When the process ends, everything that is still kept for it is lost in the same way. So are the units kept for a process that waits for nothing when the model finishes, because it cannot come back. A process that still waits for something could, and is no mistake.

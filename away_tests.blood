@@ -161,3 +161,30 @@ test "an item that was cancelled too late is not kept" {
     assert m.sim.free_asks.len() == m.sim.asks.len()
     assert play(move m) == "0:hold1@2.0 0:stored2@2.0 1:met3@2.0 1:cancel1=0.0@2.0 1:hold4@11.0 1:item1=0.0@11.0 "
 }
+
+// Process 1 is taken away from `request | 3` at 1. The condition is over at 3, and the request is
+// granted at 5, when process 0 gives the unit back.
+priv fn late_unit(then: Vec<Do>) -> Model<Player> {
+    let script: Vec<Do> = [.Ask { r: 0, to: 1 }, .Hold { d: 3.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep]
+    for d in then { script.push(d) }
+    play_model([
+        [.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Hold { d: 5.0, to: 2 }, .Sleep, .Release],
+        script,
+        [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }],
+    ])
+}
+
+// Case 05_condition_loser_granted_while_away.
+test "a grant that comes after the condition is over does not disturb a process that is away" {
+    let log = play_of_one(late_unit([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 3 }, .Collect { t: 1 }, .Release, .Count { r: 0 }]))
+    assert log == "1:hit0@1.0 1:hold5@10.0 1:rejoin3=0.0@10.0 1:unit1=1.0@10.0 1:used0=0.0@10.0 1:queue0=0.0@10.0 "
+    // It has been told, and the unit is lost if it does not collect it.
+    let lost = play_of_one(late_unit([.Hold { d: 9.0, to: 5 }, .Sleep, .Rejoin { t: 3 }, .Hold { d: 1.0, to: 5 }, .Sleep]))
+    assert lost == "1:hit0@1.0 1:hold5@10.0 1:rejoin3=0.0@10.0 ModelError.UncollectedGrant { pid: 1, resource: 0 } "
+}
+
+test "a request that its process left behind with a condition that is over is nothing it waits for" {
+    let m = late_unit([])
+    m.run_until(4.0)
+    assert Model.finish(move m)?.unfinished == 1
+}
