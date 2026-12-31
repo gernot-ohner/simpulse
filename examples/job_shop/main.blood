@@ -1,0 +1,70 @@
+namespace job_shop
+
+/// The customer's shop: a job every 50 minutes, two hours of work give or take an hour and a half,
+/// one job in five in a rush, a breakdown every 40 running hours and two hours to repair it.
+pub fn customers_shop(mills: u64) -> Shop fails { simpulse.DistError } {
+    Shop {
+        mills,
+        gap: simpulse.Dist.exponential(50.0 / 60.0)?,
+        work: lognormal(2.0, 1.5)?,
+        rush_share: 0.2,
+        uptime: simpulse.Dist.exponential(40.0)?,
+        repair: simpulse.Dist.exponential(2.0)?,
+    }
+}
+
+// "186.5 +/- 5.8 min". `scale` turns the estimate into the unit in which it is shown.
+priv fn shown(e: simpulse.Estimate, scale: f64, digits: u64, unit: str) -> str {
+    let mean = std.text.fmt_f64_fixed(e.mean * scale, digits)
+    let half_width = std.text.fmt_f64_fixed(e.half_width * scale, digits)
+    "$mean +/- $half_width $unit"
+}
+
+priv fn line(label: str, cells: [str]) -> str {
+    let space = std.text.Char(' ')
+    let out = ""
+    std.text.push_pad_end(mut out, label, 28, space)
+    for cell in cells { std.text.push_pad_start(mut out, cell, 20, space) }
+    out.push("\n")
+    out
+}
+
+/// What the fourth mill buys. Both shops run through the same years: the same jobs come at the same
+/// times, and mills 1 to 3 break down after the same running hours. What the years have in common
+/// cancels when they are compared one by one, so the interval of the difference is short.
+pub fn answer(replications: u64) -> str needs { std.tasks.Tasks } fails { simpulse.DistError, simpulse.ExperimentError, simpulse.EstimateError } {
+    // The run begins with an empty shop, which no customer meets. The first three weeks do not count.
+    let year = 8760.0
+    let warm_up = 500.0
+    let experiment = simpulse.Experiment { replications, warm_up, stop_time: warm_up + year, seed: simpulse.RngState.default() }
+    let three = customers_shop(3)?
+    let four = customers_shop(4)?
+    let workers = std.tasks.Tasks.width()
+    let now = experiment.run_parallel(workers) { r => try run_shop(three, r) }?
+    let then = experiment.run_parallel(workers) { r => try run_shop(four, r) }?
+
+    let out = "What does a fourth mill buy? Means over $replications simulated years, with 95% intervals.\n\n"
+    out.push(line("", ["3 mills", "4 mills", "saved"]))
+    let normal = simpulse.compare_paired([w.normal for w in now.records], [w.normal for w in then.records], experiment.level)?
+    out.push(line("wait of a normal job", [shown(e, 60.0, 1, "min") for e in [now.estimate(NORMAL)?, then.estimate(NORMAL)?, normal]]))
+    let rush = simpulse.compare_paired([w.rush for w in now.records], [w.rush for w in then.records], experiment.level)?
+    out.push(line("wait of a rush job", [shown(e, 60.0, 1, "min") for e in [now.estimate(RUSH)?, then.estimate(RUSH)?, rush]]))
+    let long = simpulse.compare_paired([w.long for w in now.records], [w.long for w in then.records], experiment.level)?
+    out.push(line("normal jobs that wait > 8 h", [shown(e, 100.0, 2, "%") for e in [now.estimate(LONG)?, then.estimate(LONG)?, long]]))
+    out
+}
+
+/// blood run job_shop.main
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.ExperimentError, simpulse.EstimateError } {
+    let text = try { provide { std.tasks.PoolTasks } { answer(100)? } } catch {
+        // A failure that leaves `main` prints the name of its type and nothing else. Caught here, a
+        // mistake in the model says what it is, in which process and in which replication.
+        simpulse.ExperimentError.Failed { replication, reason } => {
+            std.sys.Stdio.eprintln("replication $replication failed: $reason")
+            return 1
+        }
+        _ => ?
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}

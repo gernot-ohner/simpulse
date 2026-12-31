@@ -1,0 +1,122 @@
+namespace job_shop
+
+// The example against queueing theory. The formulas are written out here and use nothing of
+// simpulse. The level is high because the seed is fixed: a test should fail for a wrong model and
+// not for an unlucky one.
+
+priv const GAP: f64 = 50.0 / 60.0
+priv const WORK: f64 = 2.0
+// The work that arrives, in mills: 2.4 of them would be busy all the time.
+priv const LOAD: f64 = WORK / GAP
+
+// Erlang C: the probability that a job finds all of `c` machines busy, for a load of `a` machines.
+priv fn erlang_c(c: u64, a: f64) -> f64 {
+    let term: f64 = 1.0
+    let sum: f64 = 0.0
+    for k in 0..c {
+        sum += term
+        term *= a / (k + 1).to_f64()
+    }
+    let waiting = term * c.to_f64() / (c.to_f64() - a)
+    waiting / (sum + waiting)
+}
+
+/// A mill that never breaks down: no run lasts as long as its first stretch.
+priv fn never() -> simpulse.Dist fails { simpulse.DistError } { simpulse.Dist.constant(1.0e12)? }
+
+// A shop with exponential milling times and without breakdowns, which theory knows.
+priv fn plain_shop(mills: u64, rush_share: f64) -> Shop fails { simpulse.DistError } {
+    Shop {
+        mills,
+        gap: simpulse.Dist.exponential(GAP)?,
+        work: simpulse.Dist.exponential(WORK)?,
+        rush_share,
+        uptime: never()?,
+        repair: simpulse.Dist.constant(1.0)?,
+    }
+}
+
+priv fn experiment(replications: u64, stop_time: f64) -> simpulse.Experiment {
+    simpulse.Experiment { replications, warm_up: 500.0, stop_time, seed: simpulse.RngState.default(), level: 0.999 }
+}
+
+// `want` lies in the interval, and the interval is narrow enough for that to mean something.
+priv fn agrees(e: simpulse.Estimate, want: f64) -> bool { e.contains(want) && e.half_width < 0.1 * want }
+
+test "the formula itself: Erlang C in two textbook cases" {
+    // One machine: the probability of waiting is the load.
+    assert std.f64.abs(erlang_c(1, 0.8) - 0.8) < 1.0e-12
+    // Two machines and a load of 1: 1/3.
+    assert std.f64.abs(erlang_c(2, 1.0) - 1.0 / 3.0) < 1.0e-12
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "one kind of job, no breakdowns: Erlang C" {
+    for mills in 3..=4 {
+        let shop = plain_shop(mills, 0.0)?
+        let results = experiment(40, 20000.0).run() { r => try run_shop(shop, r) }?
+        let rate = (mills.to_f64() - LOAD) / WORK
+        assert agrees(results.estimate(NORMAL)?, erlang_c(mills, LOAD) / rate)
+        if mills == 3 {
+            // The wait of a job that has to wait is exponential. With four mills a long one is too rare to count.
+            let long = results.estimate(LONG)?
+            let want = erlang_c(mills, LOAD) * std.f64.exp(-LONG_WAIT * rate)
+            assert long.contains(want)
+            assert long.half_width < 0.15 * want
+        }
+    }
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "rush jobs that do not stop the others: Cobham's formula" {
+    let shop = plain_shop(3, 0.2)?
+    let results = experiment(40, 20000.0).run() { r => try run_shop(shop, r) }?
+    let use = LOAD / 3.0
+    let rush = erlang_c(3, LOAD) * WORK / 3.0 / (1.0 - 0.2 * use)
+    assert agrees(results.estimate(RUSH)?, rush)
+    assert agrees(results.estimate(NORMAL)?, rush / (1.0 - use))
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "one mill that breaks down: Pollaczek and Khinchine" {
+    // A job keeps the mill for its work and for a random number of repairs, one per 5 running hours.
+    let gap = 4.0
+    let uptime = 5.0
+    let repair = 2.0
+    let shop = Shop { gap: simpulse.Dist.exponential(gap)?, uptime: simpulse.Dist.exponential(uptime)?, repair: simpulse.Dist.exponential(repair)?, ..plain_shop(1, 0.0)? }
+    let results = experiment(40, 40000.0).run() { r => try run_shop(shop, r) }?
+    let stretch = 1.0 + repair / uptime
+    let mean = WORK * stretch
+    // The variance of the work, stretched, and that of the repairs in it.
+    let variance = WORK * WORK * stretch * stretch + WORK / uptime * 2.0 * repair * repair
+    let want = (variance + mean * mean) / (2.0 * gap * (1.0 - mean / gap))
+    assert agrees(results.estimate(NORMAL)?, want)
+}
+
+test "a job goes on after the repair with the work that was left, and an idle mill does not wear" {
+    // Jobs at 5, 10, .. 30 need 4 hours each. The mill fails after every 5 running hours, for 2 hours.
+    // By hand: they start at 5, 10, 16, 22, 28 and 32, so they wait 0, 0, 1, 2, 3 and 2 hours.
+    let shop = Shop {
+        mills: 1,
+        gap: simpulse.Dist.constant(5.0)?,
+        work: simpulse.Dist.constant(4.0)?,
+        rush_share: 0.0,
+        uptime: simpulse.Dist.constant(5.0)?,
+        repair: simpulse.Dist.constant(2.0)?,
+    }
+    let day = simpulse.Experiment { replications: 1, stop_time: 33.0, seed: simpulse.RngState.default() }
+    assert std.f64.abs(run_shop(shop, day.replication(0))?.normal - 8.0 / 6.0) < 1.0e-12
+}
+
+test "lognormal takes the mean and the deviation of the times themselves" {
+    // The quantiles in the middle of 200,000 slices of equal probability.
+    let work = lognormal(2.0, 1.5)?
+    let n: u64 = 200000
+    let times = simpulse.Tally.new()
+    for i in 0..n { times.add(work.quantile((i.to_f64() + 0.5) / n.to_f64())) }
+    assert std.f64.abs((times.mean() ?? 0.0) - 2.0) < 1.0e-3
+    assert std.f64.abs((times.std_dev() ?? 0.0) - 1.5) < 1.0e-2
+}
