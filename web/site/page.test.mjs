@@ -1817,7 +1817,7 @@ browserTest('the home page navigates to the lab and back, and its expandable not
   });
 });
 
-browserTest('the hero replay runs live in WebAssembly when switching server counts or re-running', () =>
+browserTest('the hero replay runs live in WebAssembly when switching server counts', () =>
   withPage('/', { still: true }, async (page) => {
     await page.until(`document.querySelector('.replay').dataset.source === 'browser'`);
     assert.match(await page.text('replay-status'), /^Simulated in [\d.,]+ ms$/);
@@ -1833,10 +1833,10 @@ browserTest('the hero replay runs live in WebAssembly when switching server coun
     await page.until(`document.getElementById('compare-label').textContent === '2 servers' && document.querySelectorAll('.replay .wait b')[1].textContent.endsWith('h')`);
     const twoWait = await page.evaluate(`document.querySelectorAll('.replay .wait b')[1].textContent`);
     assert.ok(parseFloat(twoWait) > 10, `expected overloaded 2-server wait > 10 h, got ${twoWait}`);
-    // Re-run with fresh arrivals produces a different simulated wait.
-    const leftBefore = await page.evaluate(`document.querySelectorAll('.replay .wait b')[0].textContent`);
-    await click(page, '#rerun-replay');
-    await page.until(`document.querySelectorAll('.replay .wait b')[0].textContent !== ${JSON.stringify(leftBefore)}`);
+    // Switching back to 4 servers gives the exact same wait every time.
+    await click(page, '[data-compare="4"]');
+    await page.until(`document.getElementById('compare-label').textContent === '4 servers' && document.querySelectorAll('.replay .wait b')[1].textContent === '31.0\\u00a0min'`);
+    assert.equal(await page.evaluate(`document.getElementById('rerun-replay')`), null);
     assert.deepEqual(page.problems, []);
   }));
 
@@ -2039,7 +2039,7 @@ browserTest('there is one h1 and no heading level is skipped on both pages', asy
       const links = state === 'public' ? ['GitHub'] : [];
       const install = state === 'public' ? ['copy-command'] : [];
       const guides = state === 'public' ? ['SimPy-to-simpulse table', 'Porting guide', 'Concepts', 'Experiments', 'Examples', 'Differential tests'] : [];
-      const expected = ['brand', 'Overview', 'Queue lab', ...links, 'try', '#port', '2', '4', '5', 'rerun-replay', 'play-replay', ...install,
+      const expected = ['brand', 'Overview', 'Queue lab', ...links, 'try', '#port', '2', '4', '5', 'play-replay', ...install,
         ...guides, 'Resources, interrupts and conditions', 'Random streams and statistics', 'Experiments and confidence intervals',
         'Queue lab'];
       await page.evaluate('scrollTo(0,0)');

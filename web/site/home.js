@@ -66,17 +66,16 @@ function runReplay(counts, seed) {
 /**
  * The file has a still picture of the initial 3 vs 4 run, recorded from the engine, and it stays
  * when the engine or motion is not to be had. Once loaded, visitors can switch the right-hand
- * server count (2, 4, or 5) or re-run with new arrivals to see simpulse compute live in WebAssembly.
+ * server count (2, 4, or 5) to see simpulse compute live in WebAssembly.
  */
 function connectReplay() {
   const card = document.querySelector('.replay');
   const views = [...card.querySelectorAll('.view')];
   const hosts = views.map((view) => view.querySelector('.lane'));
   const playButton = byId('play-replay');
-  const rerunButton = byId('rerun-replay');
   const pickerButtons = [...card.querySelectorAll('[data-compare]')];
   let compareServers = Number(hosts[1].dataset.servers);
-  let seed = REPLAY_MODEL.seed;
+  const seed = REPLAY_MODEL.seed;
   let results = null;
   let onScreen = false;
   let playing = false;
@@ -135,7 +134,6 @@ function connectReplay() {
     if (on) frame ??= requestAnimationFrame(advance);
   };
   const offerControls = () => {
-    rerunButton.hidden = !results;
     playButton.hidden = !results || stillness.matches;
     if (results && stillness.matches) {
       setPlaying(false);
@@ -169,10 +167,6 @@ function connectReplay() {
   };
 
   playButton.addEventListener('click', () => setPlaying(!playing));
-  rerunButton.addEventListener('click', () => {
-    seed = seed === REPLAY_MODEL.seed ? 1042 : (seed * 1664525 + 1013904223) % 1_000_000;
-    execute(!stillness.matches);
-  });
   pickerButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = Number(btn.dataset.compare);
