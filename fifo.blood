@@ -1,0 +1,41 @@
+namespace simpulse
+
+// A queue of small values: a list, and how many of its values have been taken. It costs less
+// than `std.VecDeque`, which turns a second list round whenever its first one is empty, and
+// that is at almost every value if the queue is short.
+priv struct Fifo<T: std.Copy + std.Storable> {
+    // Empty when the queue is.
+    list: Vec<T>,
+    // The position of the first value of the queue in `list`.
+    head: u64,
+}
+
+priv fn new_fifo<T: std.Copy + std.Storable>() -> Fifo<T> { Fifo { list: [], head: 0 } }
+
+priv fn fifo_len<T: std.Copy + std.Storable>(q: Fifo<T>) -> u64 { q.list.len() - q.head }
+
+// Removes and returns the first value. There must be one.
+priv fn take_first<T: std.Copy + std.Storable>(mut q: Fifo<T>) -> T {
+    let first = q.list[q.head].clone()
+    q.head += 1
+    if q.head == q.list.len() {
+        q.list.clear()
+        q.head = 0
+    } else if q.head >= 32 && q.head >= q.list.len() / 2 {
+        close_up(mut q)
+    }
+    first
+}
+
+// Gives up the room of the values that have been taken, which matters if the queue is never
+// empty. It moves no more values than have been taken since the last time.
+@cold
+priv fn close_up<T: std.Copy + std.Storable>(mut q: Fifo<T>) {
+    let left = q.list.len() - q.head
+    for i in 0..left {
+        let x = q.list[q.head + i].clone()
+        q.list[i] = x
+    }
+    q.list.truncate(left)
+    q.head = 0
+}

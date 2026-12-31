@@ -203,6 +203,6 @@ test "a list of posts that is never empty stays short and in order" {
         assert c.step() == Step.Event(Event { time: 0.0, priority: .Normal, seq: i, target: i, tag: 0 })
         post(mut c, .Normal, 10 + i, 0)
         assert c.len() == 10
-        assert c.normal.list.len() < 1100
+        assert c.normal.list.len() < 100
     }
 }
