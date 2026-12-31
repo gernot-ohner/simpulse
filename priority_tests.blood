@@ -668,3 +668,53 @@ test "equal keys are served in the order of the calls and not of the pids" {
     assert served == [2, 1, 3]
     let _ = Model.finish(move m)?
 }
+
+// The resource invariants of spec 4.1 on resources with priorities, with and without
+// preemption. A random crowd is stopped at a random time, and then run to the end. For the
+// resource that does not preempt, nobody is served while a better request waits. With
+// preemption that does not hold: a unit can go to a worse request than one that was preempted
+// and asks again later, and a preemption can be late (7.13).
+@tag("slow")
+test "a resource with priorities never overbooks, and serves nobody while a better request waits" {
+    verify.property(seed: 5406, trials: 2000) { mut t =>
+        let preemptive = t.pick(2) == 1
+        let capacity = 1 + t.pick(3)
+        let m = Model.new<Rival>()
+        let r = if preemptive { m.sim.add_preemptive_resource(capacity) } else { m.sim.add_priority_resource(capacity) }
+        let upshots: [Upshot; 5] = [.Leave, .GoOn, .Retry, .LeaveLater, .Cancel]
+        let crowd: Vec<(f64, i64, bool)> = []
+        for _ in 0..1 + t.pick(20) {
+            let at = eighths(t.pick(60))
+            let priority = t.pick(4).to_i64()
+            let preempt = t.pick(3) > 0
+            crowd.push((at, priority, preempt))
+            m.spawn(Rival.Coming { at, bid: Bid { r, priority, preempt, work: eighths(t.pick(30)), upshot: upshots[t.pick(5)] } })
+        }
+        // Between two instants, when every event of the first one is over.
+        m.run_until(eighths(t.pick(100)) + 0.0625)
+        let ok = m.sim.in_use(r) <= capacity
+        if m.sim.queue_len(r) > 0 && m.sim.in_use(r) < capacity { ok = false }
+        if preemptive && m.sim.ranked[0].users.len() != m.sim.in_use(r) { ok = false }
+        m.run()
+        if m.sim.in_use(r) != 0 || m.sim.queue_len(r) != 0 { ok = false }
+        let done: Result<Report, ModelError> = try Model.finish(move m)
+        let .Ok(rep) = move done else { return false }
+        if rep.units_reclaimed != 0 || rep.unfinished != 0 { return false }
+        if preemptive { return ok }
+        let granted: Vec<f64> = []
+        for pid in 0..crowd.len() {
+            let times = noted(rep, GOT_UNIT + pid)
+            if times.len() != 1 { return false }
+            granted.push(times[0])
+        }
+        for i in 0..crowd.len() {
+            for j in 0..crowd.len() {
+                let (asked, priority, _) = crowd[j]
+                let (since, rank, _) = crowd[i]
+                let waited = asked < granted[i] && granted[i] < granted[j]
+                if waited && (priority < rank || (priority == rank && asked < since)) { ok = false }
+            }
+        }
+        ok
+    }
+}
