@@ -8,7 +8,8 @@ import sys
 import simpy
 
 MASK = (1 << 64) - 1
-HOLD, REQUEST, RELEASE = 0, 10, 20
+HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
+FIRE, WAIT, AWAIT, EITHER, BOTH, PAIR = 500, 600, 700, 800, 900, 1000
 
 
 class Gen:
@@ -20,75 +21,228 @@ class Gen:
         return (self.state >> 33) % n
 
     def pause(self, program):
+        if self.pick(4) == 0:
+            target = self.pick(self.count)
+            program.append(INTERRUPT + 10 * target + self.pick(4))
+        other = self.pick(10)
+        if other < 2:
+            program.append(FIRE + 10 * self.pick(3) + other)
+        if other == 2:
+            program.append(WAIT + 10 * self.pick(3))
+        if other == 3:
+            program.append(AWAIT + 10 * self.pick(self.count))
+        if other == 4:
+            signal = self.pick(3)
+            program.append(BOTH + 10 * signal + self.pick(8))
         d = self.pick(6)
         if d < 4:
             program.append(HOLD + d)
+
+    def take(self, program, resource):
+        way = self.pick(4)
+        if way < 2:
+            patience = self.pick(8)
+            program.append((RACE if way == 0 else EITHER) + 10 * resource + patience)
+        else:
+            program.append(REQUEST + 10 * resource)
 
     def program(self):
         program = []
         for _ in range(1 + self.pick(3)):
             self.pause(program)
             outer = self.pick(3)
-            program.append(REQUEST + outer)
+            if self.pick(6) == 0:
+                program.append(PAIR + 10 * outer)
+                self.pause(program)
+                program += [RELEASE + 10 * outer, RELEASE + 10 * ((outer + 1) % 3)]
+                continue
+            self.take(program, outer)
             self.pause(program)
             if self.pick(2) == 0:
                 inner = (outer + 1 + self.pick(2)) % 3
-                program.append(REQUEST + inner)
+                self.take(program, inner)
                 self.pause(program)
                 outer_first = self.pick(2) == 0
-                program.append(RELEASE + (outer if outer_first else inner))
+                program.append(RELEASE + 10 * (outer if outer_first else inner))
                 self.pause(program)
-                program.append(RELEASE + (inner if outer_first else outer))
+                program.append(RELEASE + 10 * (inner if outer_first else outer))
             else:
-                program.append(RELEASE + outer)
+                program.append(RELEASE + 10 * outer)
         return program
 
 
 def generate(seed):
     g = Gen(seed)
     capacities = [1 + g.pick(2) for _ in range(3)]
-    return capacities, [g.program() for _ in range(2 + g.pick(4))]
+    g.count = 2 + g.pick(4)
+    programs = [g.program() for _ in range(g.count)]
+    return capacities, programs + [[HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]]
+
+
+class First(simpy.Event):
+    """Resumes the process that waits for it from within the callback of the first of
+    `events`, and has that event as its value. SimPy's own `a | b` is an event of its own,
+    which is processed later; two waits that a simpulse process has at once are not."""
+
+    def __init__(self, env, events):
+        super().__init__(env)
+        for event in events:
+            event.callbacks.append(self._first)
+
+    def _first(self, event):
+        if self.callbacks is None:
+            return
+        callbacks, self.callbacks = self.callbacks, None
+        self._ok, self._value = True, event
+        for callback in callbacks:
+            callback(self)
+
+
+def leave(resource, request):
+    """What leaving `with resource.request() as request` does."""
+    request.cancel()
+    resource.release(request)
 
 
 def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
+    signals = [env.event() for _ in range(3)]
+    processes = []
     log = []
 
     def runner(pid, program):
         held = {}
         for at, code in enumerate(program):
-            if code < REQUEST:
-                yield env.timeout(code - HOLD)
-            elif code < RELEASE:
-                r = code - REQUEST
-                held[r] = resources[r].request()
-                yield held[r]
-                log.append(f" p{pid}.{at}+r{r}@{float(env.now)}")
-            else:
-                r = code - RELEASE
-                log.append(f" p{pid}.{at}-r{r}@{float(env.now)}")
+            kind, r, duration = code // 100 * 100, code // 10 % 10, code % 10
+
+            def note(what):
+                log.append(f" p{pid}.{at}{what}@{float(env.now)}")
+
+            struck = None
+
+            def wait(event):
+                """Yields `event`, again after an interrupt with an odd cause. Returns its
+                value, or None after an interrupt with an even cause."""
+                nonlocal struck
+                while True:
+                    try:
+                        return (yield event)
+                    except simpy.Interrupt as interrupt:
+                        note(f"!{interrupt.cause}")
+                        struck = interrupt.cause
+                        if struck % 2 == 0:
+                            return None
+
+            def give_up(request, by_cancel):
+                """Leaves the `with` block of the request, or only cancels it. If it is too late
+                for that, waits for the unit and gives it back."""
+                if not by_cancel:
+                    leave(resources[r], request)
+                    return
+                request.cancel()
+                if request.processed:
+                    # Granted in a condition, without the process knowing.
+                    resources[r].release(request)
+                while request.triggered and not request.processed:
+                    try:
+                        yield request
+                        note(f"^r{r}")
+                        resources[r].release(request)
+                    except simpy.Interrupt as interrupt:
+                        note(f"!{interrupt.cause}")
+
+            if kind == HOLD:
+                if (yield from wait(env.timeout(duration, "over"))):
+                    note("=")
+            elif kind == REQUEST:
+                request = resources[r].request()
+                yield from wait(request)
+                # A grant has no value. An interrupt gets here only before the grant does.
+                if request.processed:
+                    held[r] = request
+                    note(f"+r{r}")
+                else:
+                    yield from give_up(request, struck == 2)
+            elif kind == RACE:
+                request = resources[r].request()
+                winner = yield from wait(First(env, [request, env.timeout(duration % 4)]))
+                if winner is request:
+                    held[r] = request
+                    note(f"+r{r}")
+                elif winner is None:
+                    yield from give_up(request, struck == 2)
+                else:
+                    note(f"~r{r}")
+                    yield from give_up(request, duration >= 4)
+            elif kind == FIRE:
+                if not signals[r].triggered:
+                    signals[r].succeed(duration)
+            elif kind == WAIT:
+                yield from wait(signals[r])
+                if signals[r].processed:
+                    note(f"*s{r}={signals[r].value}")
+            elif kind == AWAIT:
+                if r != pid:
+                    yield from wait(processes[r])
+                    if processes[r].processed:
+                        note(f"%p{r}={processes[r].value}")
+            elif kind == EITHER:
+                request, limit = resources[r].request(), env.timeout(duration % 4)
+                result = yield from wait(request | limit)
+                if result is None:
+                    yield from give_up(request, struck == 2)
+                else:
+                    note(f"?{(request in result) + 2 * (limit in result)}")
+                    if request in result:
+                        held[r] = request
+                    else:
+                        yield from give_up(request, duration >= 4)
+            elif kind == BOTH:
+                members = [signals[r], env.timeout(duration % 4)]
+                inner = condition = members[0] & members[1]
+                if duration >= 4:
+                    members.append(env.timeout(3))
+                    condition = inner | members[2]
+                result = yield from wait(condition)
+                if result is not None:
+                    note(f"?{sum(1 << i for i, event in enumerate(members) if event in result)}")
+                    if duration == 7 and not inner.processed:
+                        if (yield from wait(inner)) is not None:
+                            note("?9")
+            elif kind == PAIR:
+                pair = [resources[i].request() for i in (r, (r + 1) % 3)]
+                result = yield from wait(pair[0] & pair[1])
+                if result is None:
+                    leave(resources[r], pair[0])
+                    leave(resources[(r + 1) % 3], pair[1])
+                else:
+                    note(f"?{(pair[0] in result) + 2 * (pair[1] in result)}")
+                    held[r], held[(r + 1) % 3] = pair
+            elif kind == INTERRUPT:
+                if r != pid and processes[r].is_alive:
+                    processes[r].interrupt(duration)
+            elif r in held:
+                note(f"-r{r}")
                 resources[r].release(held.pop(r))
+        return len(program) % 10
 
     for pid, program in enumerate(programs):
-        env.process(runner(pid, program))
+        processes.append(env.process(runner(pid, program)))
     env.run()
     return "".join(log)
+
+
+NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}",
+         INTERRUPT: "interrupt p{r} with {d}", FIRE: "fire s{r} with {d}", WAIT: "wait s{r}", AWAIT: "await p{r}",
+         EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next"}
 
 
 def show(seed):
     capacities, programs = generate(seed)
     print("capacities:", *(f"r{r}={units}" for r, units in enumerate(capacities)))
     for pid, program in enumerate(programs):
-        steps = []
-        for code in program:
-            if code < REQUEST:
-                steps.append(f"hold {code - HOLD}")
-            elif code < RELEASE:
-                steps.append(f"request r{code - REQUEST}")
-            else:
-                steps.append(f"release r{code - RELEASE}")
-        print(f"p{pid}:", ", ".join(steps))
+        print(f"p{pid}:", ", ".join(NAMES[code // 100 * 100].format(r=code // 10 % 10, d=code % 10) for code in program))
 
 
 if __name__ == "__main__":
