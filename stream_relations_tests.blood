@@ -1,0 +1,205 @@
+namespace simpulse
+
+// The relations of spec 4.3 that need streams, on the queue of queueing_tests.blood.
+
+// Runs a queue with several sources of customers. Source `k` has arrival rate `rates[k]` and
+// the streams `arrivals[k]` and `services[k]`, and notes its gaps under REL_DRAWS + 2k and its
+// services under the next key. With `customers` 0 the sources go on until time `stop`.
+priv const REL_DRAWS: u64 = 10
+
+priv fn rel_run(servers: u64, rates: Vec<f64>, move arrivals: Vec<RngStream>, move services: Vec<RngStream>, customers: u64, stop: f64) -> Report fails { ModelError, DistError } {
+    let service = Dist.exponential(1.0)?
+    let gaps: Vec<Dist> = []
+    for rate in rates { gaps.push(Dist.exponential(1.0 / rate)?) }
+    let m = Model.new<StatActor>()
+    let r = m.sim.add_resource(servers)
+    let left = if customers == 0 { std.u64.MAX } else { customers }
+    for k in 0..rates.len() {
+        m.spawn(StatActor.Source { left, arrivals: arrivals[k].clone(), services: services[k].clone(), gap: gaps[k].clone(), service: service.clone(), servers: r, note: .Some(REL_DRAWS + 2 * k) })
+    }
+    if customers == 0 { m.run_until(stop) } else { m.run() }
+    Model.finish(move m)?
+}
+
+// --- The seed of one stream ----------------------------------------------------------------
+
+// Two sources share two servers. The streams are, in this order, the gaps and services of
+// source 0 and those of source 1; `changed` names one that comes from another seed.
+priv fn rel_with_changed(changed: Option<u64>, index: u64) -> Report fails { ModelError, DistError, BadSeed } {
+    let streams: Vec<RngStream> = []
+    for n in 0..4 {
+        let seed = if changed == .Some(n) { RngState.new(1, 22, 333, 4444, 55555, 666666)? } else { RngState.default() }
+        let s = RngStream.nth(seed, n)
+        s.reset_to_substream(index)
+        streams.push(s)
+    }
+    rel_run(2, [0.9, 0.6], [streams[0].clone(), streams[2].clone()], [streams[1].clone(), streams[3].clone()], 200, 0.0)?
+}
+
+// What was drawn from stream `n`, in order.
+priv fn rel_draws(r: Report, n: u64) -> Vec<u64> {
+    let key = REL_DRAWS + n
+    [std.f64.to_bits(o.value) for o in r.observations if o.key == key]
+}
+
+test "the seed of one stream changes no bit of what the other streams give" {
+    for index in 0..5 {
+        let base = rel_with_changed(.None, index)?
+        for changed in 0..4 {
+            let r = rel_with_changed(.Some(changed), index)?
+            for n in 0..4 {
+                let draws = rel_draws(r, n)
+                assert draws.len() == 200
+                assert (draws == rel_draws(base, n)) == (n != changed)
+            }
+            // The customers do not wait as they did, so the change reached the queue.
+            assert r.tally(STAT_WAIT, 0.0) != base.tally(STAT_WAIT, 0.0)
+        }
+    }
+}
+
+// --- Two Poisson sources and one ---------------------------------------------------------
+
+// Two sources of rates a and b make a Poisson process of rate a + b. So a queue fed by both
+// behaves like a queue fed by one source of rate a + b: M/M/2 with utilisation 0.75, whose
+// steady state is known. The measures of each queue have to agree with the theory and with
+// those of the other queue.
+//
+// There are fifteen comparisons here. Each interval has level 1 - 5e-8, so that together they
+// fail for a correct library with probability below 10^-6. The seeds are fixed as well.
+priv const REL_LEVEL: f64 = 0.99999995
+
+priv fn rel_poisson(rates: Vec<f64>, experiment: u64, index: u64, stop: f64) -> Report fails { ModelError, DistError } {
+    let arrivals: Vec<RngStream> = []
+    let services: Vec<RngStream> = []
+    for k in 0..rates.len() {
+        arrivals.push(stat_stream(4 * experiment + 2 * k, index))
+        services.push(stat_stream(4 * experiment + 2 * k + 1, index))
+    }
+    rel_run(2, rates, move arrivals, move services, 0, stop)?
+}
+
+// Five measures of a run after time 1,000: the mean wait, the share of customers who wait and
+// of those who wait longer than 2, the mean numbers of customers waiting and of servers busy.
+priv fn rel_measures(r: Report) -> Vec<f64> fails { BadTime } {
+    let waited = Tally.new()
+    let long = Tally.new()
+    for o in r.observations {
+        if o.key == STAT_WAIT && o.time >= 1000.0 {
+            waited.add(if o.value > 0.0 { 1.0 } else { 0.0 })
+            long.add(if o.value > 2.0 { 1.0 } else { 0.0 })
+        }
+    }
+    let none = std.f64.NAN
+    [
+        r.tally(STAT_WAIT, 1000.0).mean() ?? none,
+        waited.mean() ?? none,
+        long.mean() ?? none,
+        r.time_weighted(STAT_WAITING, 0.0, 1000.0)?.mean() ?? none,
+        r.time_weighted(STAT_BUSY, 0.0, 1000.0)?.mean() ?? none,
+    ]
+}
+
+@tag("slow")
+@timeout(ms: 300000)
+test "two Poisson sources of rates 0.9 and 0.6 are as good as one of rate 1.5" {
+    let split: Vec<Vec<f64>> = [[], [], [], [], []]
+    let whole: Vec<Vec<f64>> = [[], [], [], [], []]
+    for i in 0..40 {
+        let two = rel_measures(rel_poisson([0.9, 0.6], 20, i, 40000.0)?)?
+        let one = rel_measures(rel_poisson([1.5], 21, i, 40000.0)?)?
+        for k in 0..5 {
+            split[k].push(two[k])
+            whole[k].push(one[k])
+        }
+    }
+    // A customer waits with probability 9/14, and then for an exponential time of mean 2.
+    let t = stat_erlang_c(StatQueue { servers: 2, arrival_rate: 1.5, service_rate: 1.0, customers: 0, warm_up: 0.0 })
+    let theory = [t.wait, t.delayed, t.delayed * std.f64.exp(-1.0), t.waiting, t.busy]
+    for k in 0..5 {
+        for values in [split[k].clone(), whole[k].clone()] {
+            let e = Tally.from_values(values).estimate(REL_LEVEL)?
+            assert e.contains(theory[k])
+            // Narrow enough to say something.
+            assert e.half_width < 0.1 * theory[k]
+        }
+        assert compare_paired(split[k], whole[k], REL_LEVEL)?.contains(0.0)
+    }
+}
+
+// The index of dispersion of the arrivals of a run in 4,000 windows of length 2, as a number
+// of standard deviations above or below that of a Poisson process of rate 1.5: with windows of
+// mean m = 3, the sum of (n - m)^2 / m has mean 1 and variance 2 + 1/m for each window.
+priv fn rel_dispersion(r: Report) -> f64 {
+    let counts: Vec<f64> = Vec.filled(4000, 0.0)
+    for o in r.observations {
+        // A source notes the service of a customer when the customer arrives.
+        if o.key >= REL_DRAWS && o.key % 2 == 1 && o.time < 8000.0 { counts[(o.time / 2.0).to_u64()] += 1.0 }
+    }
+    let sum: f64 = 0.0
+    for n in counts { sum += (n - 3.0) * (n - 3.0) / 3.0 }
+    (sum - 4000.0) / std.f64.sqrt(4000.0 * (2.0 + 1.0 / 3.0))
+}
+
+@tag("slow")
+test "the customers of two sources arrive as a Poisson process, unless the sources share a stream" {
+    // Six standard deviations have a probability of 2e-9 for a normal variable. The sum is
+    // slightly skewed, which multiplies that by less than ten.
+    assert std.f64.abs(rel_dispersion(rel_poisson([0.9, 0.6], 22, 0, 8000.0)?)) < 6.0
+    assert std.f64.abs(rel_dispersion(rel_poisson([0.75, 0.75], 22, 1, 8000.0)?)) < 6.0
+    assert std.f64.abs(rel_dispersion(rel_poisson([1.5], 23, 0, 8000.0)?)) < 6.0
+    // Two sources on one stream send their customers in pairs: the dispersion is 2 and not 1.
+    let paired = rel_run(2, [0.75, 0.75], [stat_stream(88, 0), stat_stream(88, 0)], [stat_stream(89, 0), stat_stream(91, 0)], 0, 8000.0)?
+    assert rel_dispersion(paired) > 30.0
+}
+
+// --- Common random numbers and antithetic pairs ---------------------------------------------
+
+// The mean time in the system.
+priv fn rel_mean_stay(q: StatQueue, experiment: u64, index: u64) -> f64 fails { ModelError, DistError } {
+    stat_run(q, experiment, index)?.tally(STAT_STAY, q.warm_up).mean() ?? std.f64.NAN
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "common random numbers halve the interval for the gain of a third server" {
+    // Both systems serve the same customers, so the long and short services cancel in the
+    // difference. The paired interval is about a third as long as the unpaired one; the ratio
+    // of two estimated deviations from 100 replications varies by about a tenth of itself.
+    let two = StatQueue { servers: 2, arrival_rate: 0.6, service_rate: 1.0, customers: 2000, warm_up: 100.0 }
+    let three = StatQueue { servers: 3, ..two }
+    let a = replicate(100) { i => rel_mean_stay(two, 50, i)? }?
+    let common = replicate(100) { i => rel_mean_stay(three, 50, i)? }?
+    let independent = replicate(100) { i => rel_mean_stay(three, 51, i)? }?
+    let paired = compare_paired(a.values, common.values, 0.95)?
+    let unpaired = compare_paired(a.values, independent.values, 0.95)?
+    assert paired.half_width < 0.5 * unpaired.half_width
+    // The gain itself is the difference of the mean waits of queueing theory.
+    let gain = stat_erlang_c(two).wait - stat_erlang_c(three).wait
+    for e in [compare_paired(a.values, common.values, 0.9999995)?, compare_paired(a.values, independent.values, 0.9999995)?] {
+        assert e.contains(gain)
+    }
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "a run and its antithetic run have a mean wait that varies less than that of two runs" {
+    // The variance of the mean of a pair, over that for two independent runs. It was measured
+    // as 0.75 to 0.84 for utilisations of 0.5 to 0.8 and 200 or 1,000 customers.
+    let q = StatQueue { servers: 1, arrival_rate: 0.5, service_rate: 1.0, customers: 100, warm_up: 0.0 }
+    let singles = Tally.new()
+    let pairs = Tally.new()
+    for i in 0..4000 {
+        let plain = stat_mean_wait(q, 52, i)?
+        let gaps = stat_stream(104, i)
+        let services = stat_stream(105, i)
+        gaps.set_antithetic(true)
+        services.set_antithetic(true)
+        let opposite = stat_run_on(q, move gaps, move services)?.tally(STAT_WAIT, 0.0).mean() ?? std.f64.NAN
+        singles.add(plain)
+        singles.add(opposite)
+        pairs.add(0.5 * (plain + opposite))
+    }
+    let ratio = (pairs.variance() ?? 99.0) / (0.5 * (singles.variance() ?? 0.0))
+    assert ratio < 0.9
+}
