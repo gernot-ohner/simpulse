@@ -94,3 +94,6 @@ jobs:
         run: differential/run.sh
       - name: Check the recorded behaviour of SimPy
         run: differential/simpy_cases/check.sh
+      # 40 of the 200 seeds that each example's compare.sh runs by default.
+      - name: Compare the ported examples with SimPy
+        run: examples/compare.sh 40
