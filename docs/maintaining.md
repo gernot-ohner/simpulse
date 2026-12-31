@@ -4,13 +4,15 @@ For people who work on simpulse itself. How to use it is in the [README](../READ
 
 ## Development
 
-The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
+The Blood version is pinned to 0.0.29 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
 
 ```
 blood check
 blood test
 blood lint
 ```
+
+`blood lint` is clean. `blood-lint.json` turns one rule off, `shared_core_fan_in`: it objects to three public functions over one private helper, and the two places it names are meant that way. `add_store`, `add_filter_store` and `add_priority_store` are SimPy's three store types, and `RngState.after`, `stream` and `substream` are three different jumps.
 
 `blood test` last gave 757 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
@@ -46,7 +48,7 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 
 ## Live queue lab
 
-`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 96,969 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts. It opens with an introduction that says what simpulse is, and a link to a changed or compared run opens at the lab below it.
+`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 96,553 bytes. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts. It opens with an introduction that says what simpulse is, and a link to a changed or compared run opens at the lab below it.
 
 The page is written for people who run a machine shop. Its introduction shows one month of a milling cell on three shifts, a job an hour and 2.5 hours per job, with three mills and with four: `PICTURED_MONTH` in `web/site/settings.js`, 480 jobs with seed 897. The averages it states, 3.34 h and 31.0 min, and the 84 percent between them are what the engine gives, and the averages lie within 5 percent of Erlang C. The month also lies in the middle half of 2,000 such months with other seeds. `page.test.mjs` checks all of this. The page states results and leaves out how they were measured; the machine, the build and the model behind each figure are in [Speed](../README.md#speed) and in [docs/performance.md](performance.md), and a test keeps such conditions off the page. The lab starts from one of four scenarios: a milling cell (the default), CMM inspection, a turning shop and an overloaded saw. The lab has a random-number generator of its own and makes one run at a time; it does not use the library's streams or experiments.
 
