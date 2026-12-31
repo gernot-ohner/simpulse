@@ -104,7 +104,7 @@ The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interr
 
 ## 4. What the later types stand on
 
-`Sim` owns everything, so each type has its field there: `ranked`, `containers` and `stores`, lists of a struct that is declared in the type's own file. These fields, the wakes, the model errors, the trace kinds and the calls between the files exist. What is missing is in `priority.blood`, `container.blood` and `store.blood`, whose public functions record `ModelError.NotBuilt`. The three can be built at the same time without touching a shared file, except for one line each in `Model.finish` and `new_sim` if a type needs another field.
+`Sim` owns everything, so each type has its field there: `ranked`, `containers` and `stores`, lists of a struct that is declared in the type's own file. These fields, the wakes, the model errors, the trace kinds and the calls between the files exist. `container.blood` is built. What is missing is in `priority.blood` and `store.blood`, whose public functions record `ModelError.NotBuilt`. The three can be built at the same time without touching a shared file, except for one line each in `Model.finish` and `new_sim` if a type needs another field.
 
 **An ask (`ask.blood`)** is anything a process can ask a resource, a container or a store for. It has a serial number, an owner, a kind (`Unit`, `Fill`, `Draw`, `Store`, `Get`), the index of its object, a state and a link. Tickets, `cancel`, `rejoin`, conditions, interrupts, `unfinished` and the trace work on asks of every kind and are tested with asks that a test serves by hand (`skeleton_tests.blood`). What only one kind needs, such as an amount, belongs in the queue of the type. Two functions are all that a type needs:
 

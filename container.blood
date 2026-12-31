@@ -37,10 +37,13 @@ pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId
 ///
 /// The level changes when the fill is served, which can be at once. The event that tells the
 /// process comes later, and serves the waiting draws before it wakes the process. A served
-/// operation cannot be undone: `sim.cancel` returns `false` then, and if an interrupt or the
-/// end of a condition keeps the wake from the process, the level stays as it is. Until then
-/// `sim.cancel` withdraws the fill, and `sim.leave` does the same. As in SimPy, that serves
-/// nobody: if the fill blocked others that would fit, they wait for the next fill or draw.
+/// operation cannot be undone: `sim.cancel` returns `false` and the wake still comes. If an
+/// interrupt or the end of a condition keeps the wake from the process, the level stays as
+/// it is.
+///
+/// Before it is served, `sim.cancel` withdraws the fill, and `sim.leave` does the same. As in
+/// SimPy, that serves nobody: if the fill blocked others that would fit, they wait for the
+/// next event or call that serves their queue.
 pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     if !may_move(mut sim, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Fill, c.index, pid)
