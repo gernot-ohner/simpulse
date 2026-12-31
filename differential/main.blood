@@ -1,0 +1,13 @@
+namespace differential
+
+/// blood run differential.main -- FIRST_SEED COUNT
+/// Prints one line per model, as model.py does: the seed, then the log.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow, simpulse.ModelError } {
+    let args = std.os.args()
+    let first = if args.len() > 0 { std.num.parse_u64(args[0])? } else { 1 }
+    let count = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 10 }
+    for seed in first..first + count {
+        let log = run(generate(seed))?
+        std.sys.Stdio.write_out("$seed$log\n")?
+    }
+}
