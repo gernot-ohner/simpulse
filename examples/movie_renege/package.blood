@@ -1,0 +1,6 @@
+Package {
+    name: "movie_renege"
+    version: "0.1.0"
+    entry: "movie_renege.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}

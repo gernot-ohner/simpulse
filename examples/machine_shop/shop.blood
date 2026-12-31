@@ -1,0 +1,150 @@
+/// The "Machine Shop" example of SimPy 4.1.2, ported: ten machines make parts and break down.
+/// One repairman mends them, and is called away from less important jobs for it.
+namespace machine_shop
+
+priv const REPAIR_TIME: f64 = 30.0
+priv const JOB_DURATION: f64 = 30.0
+priv const MACHINES: u64 = 10
+priv const MINUTES_PER_WEEK: f64 = 10080.0
+priv const REPAIR_PRIORITY: i64 = 1
+priv const JOB_PRIORITY: i64 = 2
+
+@derive(Copy)
+pub struct Shop {
+    repairman: simpulse.ResourceId,
+    /// What changes: BROKEN and PARTS_MADE, each plus the number of the machine.
+    board: porting.Board,
+    tape: porting.Tape,
+}
+
+priv const BROKEN: u64 = 0
+priv const PARTS_MADE: u64 = MACHINES
+
+pub linear enum Actor {
+    /// Machine `machine` before its first part.
+    Idle { shop: Shop, machine: u64 },
+    /// Has worked since `start` on a part that needed `left` then.
+    Working { shop: Shop, machine: u64, start: f64, left: f64 },
+    AwaitingRepair { shop: Shop, machine: u64, left: f64 },
+    InRepair { shop: Shop, machine: u64, left: f64, repairman: simpulse.Unit },
+    /// Breaks `machine`, which is process `target`, now and then.
+    Breaker { shop: Shop, machine: u64, target: u64 },
+    /// The repairman's other jobs, before the first one.
+    OtherJobs { shop: Shop },
+    JobWaiting { shop: Shop, left: f64, request: simpulse.Ticket },
+    OnJob { shop: Shop, start: f64, left: f64, repairman: simpulse.Unit },
+}
+
+priv fn work_on(shop: Shop, machine: u64, left: f64, pid: u64, mut sim: simpulse.Sim) -> Actor {
+    sim.hold(pid, left)
+    Actor.Working { shop, machine, start: sim.now(), left }
+}
+
+priv fn start_part(shop: Shop, machine: u64, pid: u64, mut sim: simpulse.Sim) -> Actor {
+    let time = shop.tape.draw(mut sim)
+    // A normal variate can be negative; the original draws again then.
+    while time <= 0.0 { time = shop.tape.draw(mut sim) }
+    work_on(shop, machine, time, pid, mut sim)
+}
+
+priv fn finish_part(shop: Shop, machine: u64, pid: u64, mut sim: simpulse.Sim) -> Actor {
+    shop.board.set(mut sim, PARTS_MADE + machine, shop.board.get(sim, PARTS_MADE + machine) + 1.0)
+    start_part(shop, machine, pid, mut sim)
+}
+
+// Asks for the repairman to do a job that needs `left`, or a new one if that is nothing.
+priv fn ask_for_job(shop: Shop, left: f64, pid: u64, mut sim: simpulse.Sim) -> Actor {
+    let request = sim.request_with(shop.repairman, pid, JOB_PRIORITY, true)
+    Actor.JobWaiting { shop, left: if left == 0.0 { JOB_DURATION } else { left }, request }
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Idle { shop, machine } => start_part(shop, machine, pid, mut sim),
+            .Working { shop, machine, start, left } => {
+                if wake is .Interrupted { .. } {
+                    shop.board.set(mut sim, BROKEN + machine, 1.0)
+                    sim.request_with(shop.repairman, pid, REPAIR_PRIORITY, true)
+                    return Actor.AwaitingRepair { shop, machine, left: left - (sim.now() - start) }
+                }
+                finish_part(shop, machine, pid, mut sim)
+            }
+            .AwaitingRepair { shop, machine, left } => match sim.collect() {
+                .Some(repairman) => {
+                    sim.hold(pid, REPAIR_TIME)
+                    Actor.InRepair { shop, machine, left, repairman }
+                }
+                .None => Actor.AwaitingRepair { shop, machine, left }
+            },
+            .InRepair { shop, machine, left, repairman } => {
+                sim.release(move repairman)
+                shop.board.set(mut sim, BROKEN + machine, 0.0)
+                // `while done_in:` in the original: a part that needs nothing more is done.
+                if left == 0.0 { finish_part(shop, machine, pid, mut sim) } else { work_on(shop, machine, left, pid, mut sim) }
+            }
+            .Breaker { shop, machine, target } => {
+                let due = wake != simpulse.Wake.Start
+                if due && shop.board.get(sim, BROKEN + machine) == 0.0 { sim.interrupt(target, 0.0) }
+                sim.hold(pid, shop.tape.draw(mut sim))
+                Actor.Breaker { shop, machine, target }
+            }
+            .OtherJobs { shop } => ask_for_job(shop, JOB_DURATION, pid, mut sim),
+            .JobWaiting { shop, left, request } => match sim.collect() {
+                .Some(repairman) => {
+                    sim.hold(pid, left)
+                    Actor.OnJob { shop, start: sim.now(), left, repairman }
+                }
+                // A machine broke at the very moment at which the repairman was granted. The
+                // original does not catch the interrupt there and would stop.
+                .None => {
+                    sim.leave(request)
+                    ask_for_job(shop, left, pid, mut sim)
+                }
+            },
+            .OnJob { shop, start, left, repairman } => {
+                let rest = if wake is .Preempted { .. } { left - (sim.now() - start) } else { 0.0 }
+                // After a preemption this frees nothing, but the unit has to go back all the same.
+                sim.release(move repairman)
+                ask_for_job(shop, rest, pid, mut sim)
+            }
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .InRepair { repairman, .. } => sim.release(move repairman),
+            .OnJob { repairman, .. } => sim.release(move repairman),
+            .Idle { .. } => {}
+            .Working { .. } => {}
+            .AwaitingRepair { .. } => {}
+            .Breaker { .. } => {}
+            .OtherJobs { .. } => {}
+            .JobWaiting { .. } => {}
+        }
+    }
+}
+
+/// Runs the model on the draws of a SimPy run and returns what SimPy printed.
+pub fn run(move draws: Vec<f64>, weeks: u64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, move draws)
+    let board = porting.Board.add(mut m.sim, Vec.filled(2 * MACHINES, 0.0))
+    let repairman = m.sim.add_preemptive_resource(1)
+    let shop = Shop { repairman, board, tape }
+    for machine in 0..MACHINES {
+        let target = m.spawn(Actor.Idle { shop, machine })
+        m.spawn(Actor.Breaker { shop, machine, target })
+    }
+    m.spawn(Actor.OtherJobs { shop })
+    m.run_until(weeks.to_f64() * MINUTES_PER_WEEK)
+    let out = "Machine shop\nMachine shop results after $weeks weeks\n"
+    for machine in 0..MACHINES {
+        let parts = board.get(m.sim, PARTS_MADE + machine).to_u64()
+        out.push("Machine $machine made $parts parts.\n")
+    }
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let _ = simpulse.Model.finish(move m)?
+    used?
+    out
+}

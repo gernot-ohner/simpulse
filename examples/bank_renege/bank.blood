@@ -1,0 +1,107 @@
+/// The "Bank Renege" example of SimPy 4.1.2, ported: customers wait for a counter and leave
+/// if it takes longer than their patience.
+namespace bank_renege
+
+/// What every process of the model needs to know.
+@derive(Copy)
+pub struct Bank { counter: simpulse.ResourceId, tape: porting.Tape, customers: u64 }
+
+/// The processes. SimPy has a generator function for each kind of process, `source` and
+/// `customer`; here each `yield` of either is a variant.
+pub linear enum Actor {
+    /// Creates customer `next`.
+    Source { bank: Bank, next: u64 },
+    Arriving { bank: Bank, id: u64 },
+    /// Waits for the counter or for the end of the patience.
+    InLine { bank: Bank, id: u64, arrived: f64, request: simpulse.Ticket },
+    AtCounter { id: u64, unit: simpulse.Unit },
+    Gone,
+}
+
+// The lines that a customer prints. An observation has the key CALLS * customer + line.
+priv const CALLS: u64 = 4
+priv const HERE: u64 = 0
+priv const WAITED: u64 = 1
+priv const FINISHED: u64 = 2
+priv const RENEGED: u64 = 3
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { bank, next } => {
+                if next == bank.customers { return Actor.Gone }
+                sim.spawn(mut born, Actor.Arriving { bank, id: next })
+                sim.hold(pid, bank.tape.draw(mut sim))
+                Actor.Source { bank, next: next + 1 }
+            }
+            .Arriving { bank, id } => {
+                sim.observe(CALLS * id + HERE, 0.0)
+                let request = sim.request(bank.counter, pid)
+                let patience = sim.hold(pid, bank.tape.draw(mut sim))
+                sim.any_of(pid, [request, patience])
+                Actor.InLine { bank, id, arrived: sim.now(), request }
+            }
+            .InLine { bank, id, arrived, request } => {
+                let wait = sim.now() - arrived
+                match sim.collect_for(request) {
+                    .Some(unit) => {
+                        sim.observe(CALLS * id + WAITED, wait)
+                        sim.hold(pid, bank.tape.draw(mut sim))
+                        Actor.AtCounter { id, unit }
+                    }
+                    .None => {
+                        sim.observe(CALLS * id + RENEGED, wait)
+                        sim.leave(request)
+                        Actor.Gone
+                    }
+                }
+            }
+            .AtCounter { id, unit } => {
+                sim.observe(CALLS * id + FINISHED, 0.0)
+                sim.release(move unit)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .AtCounter { unit, .. } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .InLine { .. } => {}
+            .Gone => {}
+        }
+    }
+}
+
+/// Runs the model on the draws of a SimPy run and returns what SimPy printed.
+pub fn run(move draws: Vec<f64>, customers: u64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
+    let m = simpulse.Model.new<Actor>()
+    let tape = porting.Tape.add(mut m.sim, move draws)
+    let counter = m.sim.add_resource(1)
+    m.spawn(Actor.Source { bank: Bank { counter, tape, customers }, next: 0 })
+    m.run()
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let report = simpulse.Model.finish(move m)?
+    used?
+    let out = "Bank renege\n"
+    for o in report.observations {
+        if o.key != porting.BOARD_KEY { print(mut out, o) }
+    }
+    out
+}
+
+priv fn print(mut out: str, o: simpulse.Observation) {
+    let now = porting.fixed(o.time, 7, 4)
+    let name = porting.zeros(o.key / CALLS, 2)
+    let wait = porting.fixed(o.value, 6, 3)
+    out.push("$now Customer$name: ")
+    match o.key % CALLS {
+        HERE => out.push("Here I am\n"),
+        WAITED => out.push("Waited $wait\n"),
+        FINISHED => out.push("Finished\n"),
+        _ => out.push("RENEGED after $wait\n")
+    }
+}

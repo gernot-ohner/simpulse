@@ -1,0 +1,12 @@
+namespace movie_renege
+
+// tape.txt has the draws of original.py with its published seed, expected.txt what it
+// prints, which is also what the SimPy documentation shows. Paths start at the repository root.
+@tag("native-only")
+test "the port prints what SimPy prints" {
+    provide { std.sys.Host } {
+        let draws = porting.parse_tape(std.sys.Fs.read_text("examples/movie_renege/tape.txt")?)?
+        let want = std.sys.Fs.read_text("examples/movie_renege/expected.txt")?
+        std.test.assert_eq("output", run(move draws, 120.0)?, want)
+    }
+}

@@ -1,0 +1,16 @@
+namespace porting
+
+/// Python's `f'{x:{width}.{decimals}f}'`.
+pub fn fixed(x: f64, width: u64, decimals: u64) -> str { pad(std.text.fmt_f64_fixed_ties_even(x, decimals), width, " ") }
+
+/// Python's `f'{n:0{width}d}'`.
+pub fn zeros(n: u64, width: u64) -> str { pad("$n", width, "0") }
+
+priv fn pad(text: str, width: u64, with: str) -> str {
+    let s = ""
+    for _ in text.len()..width {
+        s.push(with)
+    }
+    s.push(text)
+    s
+}
