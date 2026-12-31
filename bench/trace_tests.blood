@@ -38,8 +38,9 @@ priv fn new_queue(n: u64) -> simpulse.Model<queue.Actor> {
     queue.new_model(gaps, services)
 }
 
-// The numbers were written down before the first change of docs/performance.md. A change that
-// is meant to make the kernel faster must not alter them.
+// The numbers were written down before the first change of docs/performance.md, and the kernel with
+// the fixes of the M3 reviews gave the same ones before it was tuned. A change that is meant to make
+// the kernel faster must not alter them.
 test "the benchmarks leave the traces and reports that they left before the kernel was tuned" {
     assert checksum(new_queue(2000))? == 12344050992650252763
     assert checksum(new_renege(2000, 7))? == 9874067550231108952
