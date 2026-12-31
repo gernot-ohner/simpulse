@@ -165,6 +165,8 @@ pub linear struct Sim {
     // The slot of the ask that the current wake granted, until the process collects it, or
     // NOTHING.
     priv delivered: u64,
+    // How many asks are Parked. Between steps there are few or none, and then no process has any.
+    priv parked: u64,
     priv signals: Vec<Signal>,
     // How many there are, and where in `signals` they are; see pages.blood.
     priv signal_count: u64,
@@ -219,7 +221,7 @@ priv fn need_gone(mut sim: Sim) {
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], signal_count: 0, signal_pages: no_pages(), telling: NOTHING, ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, room: PER_PAGE, far: [], gone: [] }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, parked: 0, signals: [], signal_count: 0, signal_pages: no_pages(), telling: NOTHING, ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, room: PER_PAGE, far: [], gone: [] }
 }
 
 /// The current simulated time.
@@ -252,6 +254,8 @@ priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
         fault(mut sim, .UnknownProcess { pid })
         return false
     }
+    // Most often it is the process whose step this is, and it has not ended in this step.
+    if sim.running == pid && !sim.ending { return true }
     if sim.running != pid && sim.running != NOBODY {
         fault(mut sim, .ActsForOther { pid: sim.running, other: pid })
         return false

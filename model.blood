@@ -128,7 +128,13 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
     }
     if kind == KIND_INTERRUPTED { return m.execute_blow(e) }
     if kind == KIND_SIGNALLED { return m.execute_signal(e, 2 * index) }
-    if kind == KIND_ENDED { return m.execute_signal(e, 2 * e.target + 1) }
+    if kind == KIND_ENDED {
+        let end = end_of(m.sim, e.target)
+        if m.sim.ends[end].first != NOTHING { return m.execute_signal(e, 2 * e.target + 1) }
+        // Most often nobody waits for the end of a process.
+        m.sim.ends[end].state = .Over
+        return 0
+    }
     m.execute_met(e, index)
 }
 
@@ -309,7 +315,7 @@ priv fn Model.step<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     if !m.born.is_empty_linear() { m.adopt() }
     // Pids are counted by `Sim.spawn`; a child put into `born` any other way has none.
     if m.placed != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
-    if parked_of(m.sim, pid) != NOTHING { check_parked(mut m.sim, pid) }
+    if m.sim.parked > 0 && parked_of(m.sim, pid) != NOTHING { check_parked(mut m.sim, pid) }
     1
 }
 
@@ -458,15 +464,26 @@ priv fn note_waiting(sim: Sim, mut waiting: Vec<bool>, pid: u64) {
 
 // A process that waits for nothing cannot come back for the units that its conditions have kept.
 priv fn check_left(mut sim: Sim, waiting: Vec<bool>) {
-    for pid in 0..sim.spawned {
-        let at = place_of_life(sim, pid)
-        if at == NOTHING || waiting[at] { continue }
-        let slot = life_of(sim, pid).kept
-        while slot != NOTHING {
-            let next = sim.asks[slot].next
-            if sim.asks[slot].kind == AskKind.Unit { reject_uncollected(mut sim, slot) }
-            slot = next
+    if sim.far.is_empty() {
+        for pid in 0..sim.spawned { if !waiting[pid] { reject_kept(mut sim, sim.lives[pid].kept) } }
+        return
+    }
+    // Nothing is kept for a process whose record has gone.
+    for i in 0..sim.far[0].pages.here.len() {
+        let page = sim.far[0].pages.here[i]
+        let start = sim.far[0].pages.starts[page]
+        for at in start..start + std.num.min(PER_PAGE, sim.spawned - page * PER_PAGE) {
+            if !waiting[at] { reject_kept(mut sim, sim.far[0].lives[at].kept) }
         }
+    }
+}
+
+priv fn reject_kept(mut sim: Sim, first: u64) {
+    let slot = first
+    while slot != NOTHING {
+        let next = sim.asks[slot].next
+        if sim.asks[slot].kind == AskKind.Unit { reject_uncollected(mut sim, slot) }
+        slot = next
     }
 }
 
@@ -489,7 +506,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
     sim.cal.now = now
     sim.closing = true
     close_all(move procs, move attic, mut sim)
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, signal_count, signal_pages, telling, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, room, far, gone } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, parked, signals, signal_count, signal_pages, telling, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed, ask_limit, listener_limit, group_limit, room, far, gone } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

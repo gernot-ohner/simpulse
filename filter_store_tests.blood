@@ -137,7 +137,7 @@ test "a cancelled get in the middle of a filter store's line is dropped" {
     m.run()
     // Only process 0 still waits.
     assert m.sim.asks.len() == m.sim.free_asks.len() + 1
-    assert m.sim.stores[s.index].gets.len() == 1
+    assert fifo_len(m.sim.stores[s.index].gets) == 1
     assert trades(move m)? == "1.0: p1.held p1.cancel1 2.0: p3.held p3.put p2.got1/2.0 "
 }
 
@@ -154,7 +154,7 @@ test "cancelled gets are dropped although the store stays empty" {
         trade(mut m, s, move deeds)
         m.run()
         // A filter store looks for them only when its line has grown.
-        assert m.sim.stores[s.index].gets.len() <= if filtering { 9 } else { 1 }
+        assert fifo_len(m.sim.stores[s.index].gets) <= if filtering { 9 } else { 1 }
         assert m.sim.asks.len() <= if filtering { 10 } else { 2 }
         assert Model.finish(move m)?.unfinished == 0
     }
@@ -290,7 +290,7 @@ priv fn filter_at_random(seed: u64, capacity: u64, keys: u64) -> (u64, u64) fail
         }
         assert m.sim.stored(s) == f.items.len()
         for i in 0..f.items.len() { assert m.sim.stores[s.index].items.get(i) is .Some(item) && item == f.items[i] }
-        assert m.sim.stores[s.index].gets.len() <= 2 * std.num.max(longest, f.gets.len()) + 8
+        assert fifo_len(m.sim.stores[s.index].gets) <= 2 * std.num.max(longest, f.gets.len()) + 8
         longest = std.num.max(longest, f.gets.len())
     }
     for (_, got) in f.served { if got.is_some() { taken += 1 } }
