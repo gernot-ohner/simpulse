@@ -46,19 +46,19 @@ priv struct Group {
 ///
 /// A wait that is over when the condition is made counts at once. That includes one that was
 /// given up. A condition can be a member of another one, and a wait can be in several.
-pub fn Sim.any_of(mut sim: Sim, pid: u64, tickets: Vec<Ticket>) -> Ticket { new_group(mut sim, pid, tickets, true) }
+pub fn Sim.any_of(mut sim: Sim, pid: u64, tickets: [Ticket]) -> Ticket { new_group(mut sim, pid, tickets, true) }
 
 /// Waits until all the waits in `tickets` have happened, SimPy's `a & b`. Otherwise like
 /// `Sim.any_of`. The units of requests that are granted early stay with their tickets until
 /// the condition is met.
-pub fn Sim.all_of(mut sim: Sim, pid: u64, tickets: Vec<Ticket>) -> Ticket { new_group(mut sim, pid, tickets, false) }
+pub fn Sim.all_of(mut sim: Sim, pid: u64, tickets: [Ticket]) -> Ticket { new_group(mut sim, pid, tickets, false) }
 
 /// Whether a wait is over: it has happened or has been given up. A request has happened when
 /// the event of its grant has been executed, which can be later than the moment at which
 /// it got its unit.
 pub fn Sim.happened(sim: Sim, t: Ticket) -> bool { is_over(sim, t) }
 
-priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ticket {
+priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     let serial = next_serial(mut sim)
     let g = Group { serial, owner: pid, need: 0, members: 0, link: link_to(sim, pid), state: .Open, dead: false }
@@ -77,8 +77,9 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ti
             return void_ticket(pid)
         }
         if !owns(mut sim, t) { return void_ticket(pid) }
-        if is_over(sim, t) { over += 1 }
-        if enlist(mut sim, t, slot) { to_come += 1 }
+        let has_happened = is_over(sim, t)
+        if has_happened { over += 1 }
+        if enlist(mut sim, t, slot, has_happened) { to_come += 1 }
     }
     let need = if any { if over > 0 || tickets.len() == 0 { 0 } else { 1 } } else { to_come }
     sim.groups[slot].need = need
@@ -86,11 +87,10 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ti
     Ticket { kind: ON_GROUP, owner: pid, serial, slot }
 }
 
-// Makes the wait `t` a member of condition `slot`, unless it is over. The process does not hear
-// of it any more. Returns whether that is one more that the condition has to wait for. As
-// in SimPy, a ticket that is given twice counts twice and is told twice (5.5).
-priv fn enlist(mut sim: Sim, t: Ticket, slot: u64) -> bool {
-    let over = is_over(sim, t)
+// Makes the wait `t` a member of condition `slot`, unless it is over, which `over` tells. The
+// process does not hear of it any more. Returns whether that is one more that the condition has to
+// wait for. As in SimPy, a ticket that is given twice counts twice and is told twice (5.5).
+priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
     if t.kind == ON_SIGNAL {
         if over {
             if is_coming(sim, t) { hush(mut sim, t) }
@@ -174,7 +174,7 @@ priv fn member_happened(mut sim: Sim, slot: u64) {
 
 priv fn meet(mut sim: Sim, slot: u64) {
     sim.groups[slot].state = .Fired
-    let _ = sim.cal.schedule_now(.Normal, sim.groups[slot].owner, KIND_MET + KINDS * slot)
+    post(mut sim.cal, .Normal, sim.groups[slot].owner, KIND_MET + KINDS * slot)
 }
 
 // A member has no link to the condition any more.

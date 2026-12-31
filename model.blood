@@ -36,10 +36,13 @@ pub struct Report {
 pub linear struct Model<P> {
     pub sim: Sim,
     priv procs: Vec<Option<P>>,
+    // The list that every step gets for the processes it creates. It is empty between steps;
+    // one list for all saves an allocation for each step that creates a process.
+    priv born: Vec<P>,
 }
 
 pub fn Model.new<P: ?Discard>() -> Model<P> {
-    Model { sim: new_sim(), procs: Vec.new_linear() }
+    Model { sim: new_sim(), procs: Vec.new_linear(), born: Vec.new_linear() }
 }
 
 /// Adds a process, which starts at the current time. Returns its pid.
@@ -198,11 +201,14 @@ priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<
     loop (n: u64 = 0) {
         if m.sim.error.is_some() { break n }
         // Nobody joins the line any more, and a listener can leave it before its turn.
-        let slot = signal_at(m.sim, line).first
+        let s = signal_at(m.sim, line)
+        let slot = s.first
         if slot == NOTHING { break n }
         let l = m.sim.listeners[slot]
-        let news = news_for(m.sim, l)
-        step_out(mut m.sim, slot)
+        let news = news_for(l, s.value)
+        s.first = l.next
+        if l.next == NOTHING { s.last = NOTHING } else { m.sim.listeners[l.next].prev = NOTHING }
+        put_signal(mut m.sim, line, s)
         free_listener(mut m.sim, slot)
         if l.link % 2 == 1 {
             tell_conditions(mut m.sim, l.link)
@@ -232,6 +238,8 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
 // Returns how many wakes that were.
 priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, pid: u64, wake: Wake) -> u64 {
     let n = m.step(e, pid, wake)
+    // Almost always there is no such signal.
+    if m.sim.ready.is_empty() { return n }
     n + m.wake_ready(e)
 }
 
@@ -242,7 +250,7 @@ priv fn Model.wake_ready<P: Process + std.Storable + ?Discard>(mut m: Model<P>, 
         let l = m.sim.listeners[slot]
         free_listener(mut m.sim, slot)
         if l.state != ListenState.Due || l.link != link_to(m.sim, l.owner) { continue(n) }
-        continue(n + m.step(e, l.owner, news_for(m.sim, l)))
+        continue(n + m.step(e, l.owner, news_for(l, signal_at(m.sim, l.line).value)))
     }
 }
 
@@ -257,21 +265,34 @@ priv fn Model.step<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     m.sim.executed += 1
     if m.sim.trace.on { record_wake(mut m.sim, e, pid, wake) }
     let .Some(p) = std.Option.take(mut m.procs[pid]) else { return 1 }
-    let born = Vec.new_linear<P>()
     m.sim.running = pid
-    let next = Process.step<P>(move p, wake, pid, mut m.sim, mut born)
+    let next = Process.step<P>(move p, wake, pid, mut m.sim, mut m.born)
     m.sim.running = NOBODY
     if m.sim.ending { announce_end(mut m.sim, pid) }
     if std.mem.replace(mut m.procs[pid], .Some(next)) is .Some(stale) {
         Process.close<P>(move stale, pid, mut m.sim)
     }
-    for child in move born {
-        m.procs.push_linear(.Some(child))
-    }
+    if !m.born.is_empty_linear() { m.adopt() }
     // Pids are counted by `Sim.spawn`; a child put into `born` any other way has none.
     if m.procs.len() != m.sim.spawned { fault(mut m.sim, .BadSpawn { pid }) }
     if m.sim.lives[pid].parked != NOTHING { check_parked(mut m.sim, pid) }
     1
+}
+
+// Moves the processes that a step has created to the others, in the order in which it created
+// them. One is taken out so that the list keeps its room; more leave with the list. Out of
+// line, because few steps create anything.
+@inline(never)
+priv fn Model.adopt<P: Process + std.Storable + ?Discard>(mut m: Model<P>) {
+    if m.born.len_linear() == 1 {
+        let child = m.born.pop_linear() catch { NotFound { .. } => { return } }
+        m.procs.push_linear(.Some(child))
+        return
+    }
+    let all = std.mem.replace(mut m.born, Vec.new_linear())
+    for child in move all {
+        m.procs.push_linear(.Some(child))
+    }
 }
 
 // Looks through what has come for process `pid` and has not been collected: see `Fate`. A unit
@@ -401,7 +422,9 @@ priv fn check_left(mut sim: Sim, waiting: Vec<bool>) {
 /// Ends the simulation: closes every process and reports. Fails with the model's first
 /// error, if it made one.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
-    let Model { sim, procs } = move m
+    let Model { sim, procs, born } = move m
+    // There are none: every step moves what it creates to `procs`.
+    for p in move born { Process.close<P>(move p, 0, mut sim) }
     // Closing the processes and draining the event list must not move the time reported.
     let now = sim.cal.now
     let unfinished: u64 = 0

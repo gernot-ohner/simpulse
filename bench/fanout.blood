@@ -1,0 +1,53 @@
+namespace bench
+
+/// The number of processes that wait for each signal.
+pub const CROWD: u64 = 1000
+
+/// One process fires a signal in each round, and a crowd of others waits for it.
+@derive(Copy)
+pub enum Herald {
+    /// Fires signal `round` when it is woken next.
+    Firing { round: u64, rounds: u64 },
+    /// Waits for signal `round`.
+    Listening { round: u64, rounds: u64 },
+    Done,
+}
+
+impl simpulse.Process for Herald {
+    fn step(move h: Herald, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Herald>) -> Herald {
+        match move h {
+            .Firing { round, rounds } => {
+                let next = round
+                if wake != simpulse.Wake.Start {
+                    sim.fire(simpulse.SignalId { index: round }, round.to_f64())
+                    next += 1
+                }
+                if next == rounds { return Herald.Done }
+                sim.hold(pid, 1.0)
+                Herald.Firing { round: next, rounds }
+            }
+            .Listening { round, rounds } => {
+                let next = round
+                if wake is .Signalled { value, .. } {
+                    if value == (rounds - 1).to_f64() { sim.observe(pid, value) }
+                    next += 1
+                }
+                if next == rounds { return Herald.Done }
+                sim.wait(simpulse.SignalId { index: next }, pid)
+                Herald.Listening { round: next, rounds }
+            }
+            .Done => Herald.Done
+        }
+    }
+
+    fn close(move h: Herald, pid: u64, mut sim: simpulse.Sim) {}
+}
+
+/// The model with `rounds` signals and `crowd` processes that wait for each, ready to run.
+pub fn new_fanout(rounds: u64, crowd: u64) -> simpulse.Model<Herald> {
+    let m = simpulse.Model.new<Herald>()
+    for _ in 0..rounds { m.sim.add_signal() }
+    m.spawn(Herald.Firing { round: 0, rounds })
+    for _ in 0..crowd { m.spawn(Herald.Listening { round: 0, rounds }) }
+    m
+}
