@@ -12,13 +12,14 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 757 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 777 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 `ci/check_docs.py` fails when
 
-- a marked block of code or output in the README, [concepts.md](concepts.md), [the SimPy table](simpy-to-simpulse.md), [the porting guide](porting-from-simpy.md) or the README of the job shop differs from the code in [docs/code/](code/) or `examples/job_shop`, or from what it prints;
+- a marked block of code or output in the README, [concepts.md](concepts.md), [the SimPy table](simpy-to-simpulse.md), [the porting guide](porting-from-simpy.md), [the experiments guide](experiments.md) or the README of the job shop or the flow line differs from the code in [docs/code/](code/), `examples/job_shop` or `examples/flow_line`, or from what it prints;
 - the SimPy table has a name that the library does not have, or code that is not compiled;
 - an example in a doc comment of the library is not in docs/code, or the one of `simpulse.Model` is not the first model of the README;
+- an example or a file of docs/code lets a process reach its last state without `sim.end`;
 - the command of [Install](../README.md#install) does not give a package that `blood check` accepts.
 
 `ci/check_docs_tests.py` plants the faults it has to notice.
@@ -40,7 +41,7 @@ python3 -m venv .venv
 
 `spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. `examples/compare.sh [COUNT]` runs every ported example and its SimPy original on the same random draws, 200 seeds each by default. All four need the Python environment above. `examples/job_shop/check.sh` compares the job shop with a program in plain Python and needs only `python3`. The cases were recorded with Python 3.11.
 
-Every push to any branch runs the [CI workflow](../.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks that every public item has a doc comment (`ci/check_api_docs.py`), checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third has Python and runs `spike/run.sh`, `differential/run.sh`, `differential/simpy_cases/check.sh`, `examples/compare.sh 40` and `examples/job_shop/check.sh`. A separate workflow, [Newest Blood](../.github/workflows/newest-blood.yml), runs once a day and repeats the checks on the newest Blood release when that is newer than the pin; it blocks nothing. CI restores no cache and installs Blood with [ci/install-blood.sh](../ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](../ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
+Every push to any branch runs the [CI workflow](../.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks that every public item has a doc comment (`ci/check_api_docs.py`), checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third has Python and runs `spike/run.sh`, `differential/run.sh`, `differential/simpy_cases/check.sh`, `examples/compare.sh 40`, `examples/job_shop/check.sh` and `examples/flow_line/check.sh`. A separate workflow, [Newest Blood](../.github/workflows/newest-blood.yml), runs once a day and repeats the checks on the newest Blood release when that is newer than the pin; it blocks nothing. CI restores no cache and installs Blood with [ci/install-blood.sh](../ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](../ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
 
 The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
 
@@ -121,6 +122,7 @@ This was done on 30 December 2026 in a fresh package made with `blood new`, agai
 - [examples/queue/](../examples/queue/): the single-server queue of [Speed](../README.md#speed), with its tests.
 - [examples/mmc/](../examples/mmc/): an experiment, a clinic with two doctors run thirty times.
 - [examples/job_shop/](../examples/job_shop/): mills that break down, rush jobs, and what a fourth mill buys. `check.sh` there compares it with `independent.py`.
+- [examples/flow_line/](../examples/flow_line/): two lathes, a rack that blocks them when it is full, a grinder, a shared setter and rework; it also shows a shop that cannot keep up. `check.sh` there compares it with a replay in plain Python.
 - Seven models of the SimPy documentation, each with the SimPy original beside the port, which prints the same lines: [bank_renege](../examples/bank_renege/) (a request with a time limit), [carwash](../examples/carwash/) (waiting for another process), [gas_station](../examples/gas_station/) (`Container`), [machine_shop](../examples/machine_shop/) (interrupts and preemption), [movie_renege](../examples/movie_renege/) (a shared signal), [process_communication](../examples/process_communication/) and [event_latency](../examples/event_latency/) (`Store`). Run one with `blood run carwash.main`.
 - [examples/porting/](../examples/porting/): what the ports share (recorded random draws, Python's number formats), and SimPy's MIT licence.
 - [docs/experiments.md](experiments.md): how to write an experiment and what its results guarantee.
