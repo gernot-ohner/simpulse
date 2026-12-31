@@ -290,11 +290,11 @@ Metamorphic testing fits simulation well, because for most models the correct ou
 | Permute entity identifiers | Traces are equal up to the same permutation | Exact | M2 |
 | Add a resource nobody requests, or a source with no arrivals | Trace unchanged | Exact | M2 |
 | Extend the run horizon from T to a later T' | The first trace is a prefix of the second | Exact | M2 |
-| Change the seed of one stream | Variates drawn from every other stream are bitwise unchanged | Exact | Needs M4 |
-| Change the number of worker threads or the order of replications | Results bitwise unchanged | Exact | Needs M5 |
+| Change the seed of one stream | Variates drawn from every other stream are bitwise unchanged | Exact | M4 |
+| Change the number of worker threads or the order of replications | Results bitwise unchanged | Exact | M5 |
 | In a G/G/c FCFS queue with service times attached to customers, add a server | No customer's waiting time increases | Exact, inequality | M2 |
 | In the same queue, lengthen one service time | No customer's departure time decreases | Exact, inequality | M2 |
-| Replace two Poisson sources of rates a and b by one of rate a + b | Output measures agree in distribution | Statistical | Needs M4 |
+| Replace two Poisson sources of rates a and b by one of rate a + b | Output measures agree in distribution | Statistical | M4 |
 | Set all variability to zero with utilization below one | All waiting times are zero | Exact | M2 |
 
 The two monotonicity relations hold for FCFS queues without priorities, preemption or routing. They must not be asserted for general networks, where adding capacity can lengthen completion times (the scheduling anomalies known from Graham's work).
@@ -484,7 +484,7 @@ Status on 30 December 2026:
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
 - M2 is complete and merged into `main`. It meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. It also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
 - M3: every construct is built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions, `PriorityResource`, `PreemptiveResource`, `Container` and the three stores. The random models of section 4.4 use all of them and agree with SimPy.
-- M4 and M5 are not on `main`. Work on them exists on unmerged branches (`m4-random`, `m4-stats`, `m5-experiments`) and is not described here.
+- M4 and the experiment runner of M5 are on `main`; the README says what they contain. Model checking of protocols and two of the three examples of M5 are not built.
 
 The library has 469 tests, the example 4, the differential package 34 and `web/lab` 12.
 

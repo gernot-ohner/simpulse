@@ -1,0 +1,498 @@
+namespace simpulse
+
+/// The parameters passed to one of the constructors of `Dist` do not make a distribution.
+@derive(Copy, Eq, Show)
+pub enum DistError {
+    /// A constant or a mean that is not finite, or an exponential or Erlang mean that is not
+    /// positive.
+    BadMean,
+    /// A lower end that is not less than the upper one, or an end that is not finite.
+    BadRange,
+    /// A mode outside the range.
+    BadMode,
+    /// A shape, or a number of stages, outside the limits: 0.01 to 1,000,000.
+    BadShape,
+    /// A scale that is not positive and finite.
+    BadScale,
+    /// A standard deviation that is negative or not finite.
+    BadDeviation,
+    /// No values, only one where two are needed, or one that is not finite.
+    BadValues,
+    /// Not one weight for each value, a weight that is negative or not finite, or a sum of the
+    /// weights that is zero or not finite.
+    BadWeights,
+    /// The parameters are allowed, but some variates would be too large for a double.
+    TooLarge,
+}
+
+// The parameters, with whatever does not depend on the uniform worked out beforehand.
+@derive(Eq, Show)
+priv enum Law {
+    Constant { value: f64 },
+    Uniform { low: f64, high: f64, width: f64 },
+    Exponential { mean: f64 },
+    // `cut` is the probability of a value below the mode.
+    Triangular { low: f64, mode: f64, high: f64, width: f64, cut: f64 },
+    Weibull { root: Root, scale: f64 },
+    Normal { mean: f64, deviation: f64 },
+    Lognormal { mean: f64, deviation: f64 },
+    Gamma { gamma: Gamma, scale: f64 },
+    // `sums[i]` is the weight of the values up to and including number i.
+    Discrete { values: Vec<f64>, sums: Vec<f64> },
+    Empirical { values: Vec<f64> },
+}
+
+/// A probability distribution of numbers, for `RngStream.draw`. The constructors check the
+/// parameters, so that a `Dist` can always be drawn from.
+///
+/// Variates are made by inversion: one number u of the stream, from 0 to 1, becomes the
+/// quantile of u, the x with probability u of a value up to x. So every variate takes exactly
+/// one number, whatever the distribution, and a greater number gives a variate that is at
+/// least as great. That keeps streams in step when two models are compared on the same
+/// numbers, and makes antithetic numbers give opposite variates.
+///
+/// The numbers of the generator are 1/4294967088 apart, and so the quantiles beyond 2.3e-10
+/// at either end are never drawn: no exponential variate is more than 22.2 times the mean.
+@derive(Eq, Show)
+pub struct Dist { priv law: Law }
+
+priv fn positive(x: f64) -> bool { x > 0.0 && std.f64.is_finite(x) }
+
+// A distribution whose quantiles are finite wherever the uniform is a normal double.
+priv fn finite_dist(move law: Law) -> Dist fails { DistError } {
+    let d = Dist { law }
+    if !std.f64.is_finite(d.quantile(std.f64.MIN_POSITIVE)) || !std.f64.is_finite(d.quantile(1.0 - std.f64.EPSILON / 2.0)) {
+        fail .TooLarge
+    }
+    d
+}
+
+/// Always `value`. A draw still takes one number from the stream, so that a model that
+/// replaces a random time by a constant one leaves everything else as it was.
+pub fn Dist.constant(value: f64) -> Dist fails { DistError } {
+    if !std.f64.is_finite(value) { fail .BadMean }
+    Dist { law: .Constant(value) }
+}
+
+/// Any value from `low` to `high`, all equally likely.
+pub fn Dist.uniform(low: f64, high: f64) -> Dist fails { DistError } {
+    Dist { law: .Uniform { low, high, width: width_of(low, high)? } }
+}
+
+priv fn width_of(low: f64, high: f64) -> f64 fails { DistError } {
+    // A NaN fails the comparison.
+    if !(low < high) || !std.f64.is_finite(low) || !std.f64.is_finite(high) { fail .BadRange }
+    if !std.f64.is_finite(high - low) { fail .TooLarge }
+    high - low
+}
+
+/// The exponential distribution with this mean.
+pub fn Dist.exponential(mean: f64) -> Dist fails { DistError } {
+    if !positive(mean) { fail .BadMean }
+    finite_dist(.Exponential(mean))?
+}
+
+/// The triangular distribution from `low` to `high` with its peak at `mode`, which may be one
+/// of the two.
+pub fn Dist.triangular(low: f64, mode: f64, high: f64) -> Dist fails { DistError } {
+    let width = width_of(low, high)?
+    if !(mode >= low && mode <= high) { fail .BadMode }
+    Dist { law: .Triangular { low, mode, high, width, cut: (mode - low) / width } }
+}
+
+/// The Weibull distribution with P(X > x) = exp(-(x / scale)^shape).
+pub fn Dist.weibull(shape: f64, scale: f64) -> Dist fails { DistError } {
+    if !shape_allowed(shape) { fail .BadShape }
+    if !positive(scale) { fail .BadScale }
+    finite_dist(.Weibull { root: Root.of(shape), scale })?
+}
+
+/// The normal distribution. A deviation of 0 is allowed and gives always the mean.
+pub fn Dist.normal(mean: f64, deviation: f64) -> Dist fails { DistError } {
+    check_normal(mean, deviation)?
+    finite_dist(.Normal { mean, deviation })?
+}
+
+/// The distribution of exp(X), where X is normal with mean `log_mean` and standard deviation
+/// `log_deviation`. Those are not the mean and the deviation of the variates themselves.
+pub fn Dist.lognormal(log_mean: f64, log_deviation: f64) -> Dist fails { DistError } {
+    check_normal(log_mean, log_deviation)?
+    finite_dist(.Lognormal { mean: log_mean, deviation: log_deviation })?
+}
+
+priv fn check_normal(mean: f64, deviation: f64) fails { DistError } {
+    if !std.f64.is_finite(mean) { fail .BadMean }
+    if !(deviation >= 0.0 && std.f64.is_finite(deviation)) { fail .BadDeviation }
+}
+
+/// The sum of `stages` independent exponential times, each with mean `stage_mean`.
+pub fn Dist.erlang(stages: u64, stage_mean: f64) -> Dist fails { DistError } {
+    if !positive(stage_mean) { fail .BadMean }
+    if stages == 0 || stages > 1000000 { fail .BadShape }
+    finite_dist(.Gamma { gamma: Gamma.of(stages.to_f64()), scale: stage_mean })?
+}
+
+/// The gamma distribution with mean `shape * scale` and variance `shape * scale^2`.
+pub fn Dist.gamma(shape: f64, scale: f64) -> Dist fails { DistError } {
+    if !shape_allowed(shape) { fail .BadShape }
+    if !positive(scale) { fail .BadScale }
+    finite_dist(.Gamma { gamma: Gamma.of(shape), scale })?
+}
+
+priv fn shape_allowed(shape: f64) -> bool { shape >= 0.01 && shape <= 1000000.0 }
+
+/// The value `values[i]` with a probability in proportion to `weights[i]`. The values may come
+/// in any order; the quantile goes through them from the least to the greatest.
+pub fn Dist.discrete(values: Vec<f64>, weights: Vec<f64>) -> Dist fails { DistError } {
+    if values.is_empty() || !all_finite(values) { fail .BadValues }
+    if weights.len() != values.len() { fail .BadWeights }
+    let pairs: Vec<(f64, f64)> = []
+    for i in 0..values.len() {
+        if !(weights[i] >= 0.0) { fail .BadWeights }
+        // A value without weight must not come out, not even for a uniform of 0.
+        if weights[i] > 0.0 { pairs.push((values[i], weights[i])) }
+    }
+    pairs.sort_by { a, b => ascending(a.0, b.0) }
+    let sorted: Vec<f64> = []
+    let sums: Vec<f64> = []
+    let sum: f64 = 0.0
+    for p in pairs {
+        sum += p.1
+        sorted.push(p.0)
+        sums.push(sum)
+    }
+    if !positive(sum) { fail .BadWeights }
+    Dist { law: .Discrete { values: sorted, sums } }
+}
+
+/// The continuous distribution through a sample of at least two values: its quantile is the
+/// straight line from each value to the next in order of size, with the same probability for
+/// every step (Law and Kelton, "Simulation Modeling and Analysis"). It has no values outside
+/// the sample.
+pub fn Dist.empirical(sample: Vec<f64>) -> Dist fails { DistError } {
+    if sample.len() < 2 || !all_finite(sample) { fail .BadValues }
+    let values = sample.clone()
+    values.sort_by { a, b => ascending(a, b) }
+    if !std.f64.is_finite(values[values.len() - 1] - values[0]) { fail .TooLarge }
+    Dist { law: .Empirical(values) }
+}
+
+priv fn all_finite(xs: Vec<f64>) -> bool {
+    for x in xs {
+        if !std.f64.is_finite(x) { return false }
+    }
+    true
+}
+
+priv fn ascending(a: f64, b: f64) -> Ordering { if a < b { .Less } else if b < a { .Greater } else { .Equal } }
+
+/// The next variate of the distribution: the quantile of the stream's next number. On a tape of
+/// variates it is the next number of the tape as it stands.
+pub fn RngStream.draw(mut s: RngStream, d: Dist) -> f64 {
+    let u = s.next()
+    if s.source == .Variates { u } else { d.quantile(u) }
+}
+
+/// The least x with a probability of at least `u` for a value up to x. For 0 and 1 these are
+/// the ends of the distribution, which can be infinite; for any other `u` outside 0 to 1 the
+/// quantile is NaN.
+///
+/// Errors found against values of 40 digits, in units in the last place, for uniforms that the
+/// generator makes: up to 2 for the uniform, exponential and triangular distributions, 5 for
+/// the normal, 8 for the Weibull, 20 for the gamma and Erlang distributions with a shape of at
+/// least 1/2 and 10 / shape below that. For the lognormal distribution they grow with the
+/// deviation: up to 3, 10 and 26 for deviations of 1/4, 1 and 2. Where a distribution has a
+/// mean or two ends that are added in, the unit is that of the greatest of these and the
+/// variate.
+pub fn Dist.quantile(d: Dist, u: f64) -> f64 {
+    if !(u >= 0.0 && u <= 1.0) { return std.f64.NAN }
+    match d.law {
+        .Constant(value) => value,
+        // Rounding must not lead past the end.
+        .Uniform { low, high, width } => std.f64.min(low + width * u, high),
+        .Exponential(mean) => mean * exponential(u),
+        .Triangular { low, mode, high, width, cut } => {
+            if u <= cut {
+                std.f64.min(low + width * std.f64.sqrt(u * cut), mode)
+            } else {
+                std.f64.max(high - width * std.f64.sqrt((1.0 - u) * ((high - mode) / width)), mode)
+            }
+        }
+        .Weibull { root, scale } => scale * root.take(exponential(u)),
+        .Normal { mean, deviation } => normal(mean, deviation, u),
+        .Lognormal { mean, deviation } => std.f64.exp(normal(mean, deviation, u)),
+        .Gamma { gamma, scale } => scale * gamma.quantile(u),
+        .Discrete { values, sums } => values[first_reaching(sums, u * sums[sums.len() - 1])],
+        .Empirical(values) => between(values, u)
+    }
+}
+
+// The quantile of the exponential distribution with mean 1. log1p(-u) is accurate for small u,
+// where 1 - u has lost most digits of u.
+priv fn exponential(u: f64) -> f64 { 0.0 - std.f64.log1p(-u) }
+
+priv fn normal(mean: f64, deviation: f64, u: f64) -> f64 {
+    // At the ends 0 times infinity would be NaN.
+    if deviation == 0.0 { mean } else { mean + deviation * standard_normal(u) }
+}
+
+// The first place whose sum is at least `target`, or the last place.
+priv fn first_reaching(sums: Vec<f64>, target: f64) -> u64 {
+    let low: u64 = 0
+    let high = sums.len() - 1
+    while low < high {
+        let middle = (low + high) / 2
+        if sums[middle] >= target { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+
+// The point `u` of the way through the sorted values.
+priv fn between(values: Vec<f64>, u: f64) -> f64 {
+    let last = values.len() - 1
+    let way = u * last.to_f64()
+    let step = std.f64.floor(way)
+    let at = step.to_u64()
+    if at >= last { return values[last] }
+    std.f64.min(values[at] + (way - step) * (values[at + 1] - values[at]), values[at + 1])
+}
+
+// The power 1 / n of a number, for an n that need not be whole. 1 / n is rounded, and that
+// changes the result by many units in the last place when the logarithm of the number is
+// large; `missing` is what the rounding took away.
+@derive(Copy, Eq, Show)
+priv struct Root {
+    power: f64,
+    missing: f64,
+}
+
+priv fn Root.of(n: f64) -> Root {
+    let power = 1.0 / n
+    Root { power, missing: std.f64.fma(-power, n, 1.0) * power }
+}
+
+priv fn Root.take(r: Root, x: f64) -> f64 {
+    let y = std.f64.pow(x, r.power)
+    // No correction for 0 and infinity, whose logarithm is not finite.
+    if r.missing == 0.0 || !positive(x) { y } else { y + y * (r.missing * std.f64.ln(x)) }
+}
+
+// c[0] + c[1] x + c[2] x^2 and so on.
+priv fn polynomial(c: [f64], x: f64) -> f64 {
+    let sum: f64 = 0.0
+    let i = c.len()
+    while i > 0 {
+        i -= 1
+        sum = sum * x + c[i]
+    }
+    sum
+}
+
+// The quantile of the standard normal distribution: algorithm AS 241 (PPND16) of M. J.
+// Wichura, "The percentage points of the normal distribution", Applied Statistics 37(3), 1988.
+// It is a quotient of two polynomials, one pair for the middle and two for the tails.
+priv fn standard_normal(u: f64) -> f64 {
+    let q = u - 0.5
+    if std.f64.abs(q) <= 0.425 {
+        let r = 0.180625 - q * q
+        return q * polynomial(NORMAL_A, r) / polynomial(NORMAL_B, r)
+    }
+    let r = std.f64.sqrt(0.0 - std.f64.ln(if q < 0.0 { u } else { 1.0 - u }))
+    // The quotient has no value at the end itself.
+    if r == std.f64.INFINITY { return if q < 0.0 { std.f64.NEG_INFINITY } else { r } }
+    let z = if r <= 5.0 {
+        polynomial(NORMAL_C, r - 1.6) / polynomial(NORMAL_D, r - 1.6)
+    } else {
+        polynomial(NORMAL_E, r - 5.0) / polynomial(NORMAL_F, r - 5.0)
+    }
+    if q < 0.0 { -z } else { z }
+}
+
+priv const NORMAL_A: [f64; 8] = [
+    3.3871328727963666080, 1.3314166789178437745e2, 1.9715909503065514427e3, 1.3731693765509461125e4,
+    4.5921953931549871457e4, 6.7265770927008700853e4, 3.3430575583588128105e4, 2.5090809287301226727e3,
+]
+priv const NORMAL_B: [f64; 8] = [
+    1.0, 4.2313330701600911252e1, 6.8718700749205790830e2, 5.3941960214247511077e3,
+    2.1213794301586595867e4, 3.9307895800092710610e4, 2.8729085735721942674e4, 5.2264952788528545610e3,
+]
+priv const NORMAL_C: [f64; 8] = [
+    1.42343711074968357734, 4.63033784615654529590, 5.76949722146069140550, 3.64784832476320460504,
+    1.27045825245236838258, 2.41780725177450611770e-1, 2.27238449892691845833e-2, 7.74545014278341407640e-4,
+]
+priv const NORMAL_D: [f64; 8] = [
+    1.0, 2.05319162663775882187, 1.67638483018380384940, 6.89767334985100004550e-1,
+    1.48103976427480074590e-1, 1.51986665636164571966e-2, 5.47593808499534494600e-4, 1.05075007164441684324e-9,
+]
+priv const NORMAL_E: [f64; 8] = [
+    6.65790464350110377720, 5.46378491116411436990, 1.78482653991729133580, 2.96560571828504891230e-1,
+    2.65321895265761230930e-2, 1.24266094738807843860e-3, 2.71155556874348757815e-5, 2.01033439929228813265e-7,
+]
+priv const NORMAL_F: [f64; 8] = [
+    1.0, 5.99832206555887937690e-1, 1.36929880922735805310e-1, 1.48753612908506148525e-2,
+    7.86869131145613259100e-4, 1.84631831751005468180e-5, 1.42151175831644588870e-7, 2.04426310338993978564e-15,
+]
+
+// The gamma distribution with scale 1. P(x), the probability of a value up to x, is
+//
+//     P(x) = B(x) (1 + x / (a + 1) + x^2 / ((a + 1) (a + 2)) + ...),  B(x) = x^a e^-x / G(a + 1)
+//
+// where a is the shape and G the gamma function, and a continued fraction gives 1 - P(x) for
+// large x. The quantile is found by Newton's method on the logarithm of the smaller of the two
+// probabilities, which is so close to a straight line that a few steps are enough.
+@derive(Copy, Eq, Show)
+priv struct Gamma {
+    shape: f64,
+    // 1 / shape.
+    root: Root,
+    // G(shape + 1), or infinity from a shape of 10 on, where it is not used.
+    factorial: f64,
+    // The factor of B(x) that does not depend on x; see `bulk`.
+    lead: f64,
+    // ln G(shape + 1).
+    log_factorial: f64,
+}
+
+// Where the formula for B(x) changes.
+priv const LARGE_SHAPE: f64 = 10.0
+
+priv fn Gamma.of(shape: f64) -> Gamma {
+    if shape < LARGE_SHAPE {
+        let factorial = factorial_of(shape)
+        return Gamma { shape, root: Root.of(shape), factorial, lead: 1.0 / factorial, log_factorial: std.f64.ln(factorial) }
+    }
+    let rest = stirling_rest(shape)
+    let lead = std.f64.exp(-rest) / std.f64.sqrt(std.f64.TAU * shape)
+    let log_factorial = shape * std.f64.ln(shape) - shape + 0.5 * std.f64.ln(std.f64.TAU * shape) + rest
+    Gamma { shape, root: Root.of(shape), factorial: std.f64.INFINITY, lead, log_factorial }
+}
+
+// G(a + 1) for 0 < a < 10. With n the whole number next to a, it is a (a - 1) ... (a - n + 1)
+// times G(1 + a - n), whose inverse is a power series: Abramowitz and Stegun, "Handbook of
+// Mathematical Functions", 6.1.34.
+priv fn factorial_of(a: f64) -> f64 {
+    let product: f64 = 1.0
+    let rest = a
+    while rest > 0.5 {
+        product *= rest
+        rest -= 1.0
+    }
+    product / polynomial(INVERSE_GAMMA, rest)
+}
+
+priv const INVERSE_GAMMA: [f64; 20] = [
+    1.0, 0.5772156649015328606065, -0.655878071520253881077, -0.042002635034095235529,
+    0.1665386113822914895017, -0.04219773455554433674821, -0.009621971527876973562115, 0.007218943246663099542395,
+    -0.001165167591859065112114, -0.0002152416741149509728157, 0.0001280502823881161861532, -0.00002013485478078823865569,
+    -0.000001250493482142670657345, 0.000001133027231981695882374, -2.05633841697760710345e-7, 6.116095104481415817862e-9,
+    5.002007644469222930056e-9, -1.181274570487020144588e-9, 1.043426711691100510492e-10, 7.78226343990507125405e-12,
+]
+
+// ln G(a + 1) - (a ln a - a + ln(2 pi a) / 2) for a >= 10: Stirling's series, 6.1.41 there.
+priv fn stirling_rest(a: f64) -> f64 { polynomial(STIRLING, 1.0 / (a * a)) / a }
+
+priv const STIRLING: [f64; 8] = [
+    1.0 / 12.0, -1.0 / 360.0, 1.0 / 1260.0, -1.0 / 1680.0, 1.0 / 1188.0, -691.0 / 360360.0, 1.0 / 156.0, -3617.0 / 122400.0,
+]
+
+// B(x). For a large shape x^a and G(a + 1) are huge and their quotient would be inaccurate, so
+// there it is lead * exp(-a (m - ln(x / a))) with m = x / a - 1.
+priv fn Gamma.bulk(g: Gamma, x: f64) -> f64 {
+    if g.shape < LARGE_SHAPE { return g.lead * std.f64.pow(x, g.shape) * std.f64.exp(-x) }
+    let m = (x - g.shape) / g.shape
+    let excess = if std.f64.abs(m) > 0.5 { m - std.f64.ln(x / g.shape) } else { minus_log1p(m) }
+    g.lead * std.f64.exp(-g.shape * excess)
+}
+
+// m - ln(1 + m) for m from -1/2 to 1/2, where the two terms nearly cancel. With r = m / (2 + m)
+// the logarithm is 2 (r + r^3 / 3 + r^5 / 5 + ...), and m - 2 r is r m.
+priv fn minus_log1p(m: f64) -> f64 {
+    let r = m / (2.0 + m)
+    let square = r * r
+    // The least term counts for less than 1e-17, as `square` is at most 1/9.
+    let sum: f64 = 0.0
+    let k: f64 = 35.0
+    while k > 1.0 {
+        sum = sum * square + 1.0 / k
+        k -= 2.0
+    }
+    r * (m - 2.0 * square * sum)
+}
+
+// P(x) / B(x).
+priv fn Gamma.series(g: Gamma, x: f64) -> f64 {
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    let n = g.shape
+    while term > sum * 1e-17 {
+        n += 1.0
+        term *= x / n
+        sum += term
+    }
+    sum
+}
+
+// (1 - P(x)) / (x p(x)), with p the density, for x > a + 1: the continued fraction 6.5.31 of
+// Abramowitz and Stegun, even part, by the method of Lentz.
+priv fn Gamma.fraction(g: Gamma, x: f64) -> f64 {
+    let b = x + 1.0 - g.shape
+    let c: f64 = 1e300
+    let d = 1.0 / b
+    let h = d
+    let n: f64 = 0.0
+    loop {
+        n += 1.0
+        let an = n * (g.shape - n)
+        b += 2.0
+        d = 1.0 / (an * d + b)
+        c = b + an / c
+        let factor = c * d
+        h *= factor
+        if std.f64.abs(factor - 1.0) < 2e-16 { return h }
+    }
+}
+
+priv fn Gamma.quantile(g: Gamma, u: f64) -> f64 {
+    if u == 0.0 { return 0.0 }
+    if u == 1.0 { return std.f64.INFINITY }
+    // P(x) < x^a / G(a + 1) puts the quantile above this. When it is this small, the
+    // difference is less than the last place.
+    let log_least = (std.f64.ln(u) + g.log_factorial) / g.shape
+    let least = if g.shape < LARGE_SHAPE { g.root.take(u * g.factorial) } else { std.f64.exp(log_least) }
+    if least < 1e-20 { return least }
+    // The approximation of Wilson and Hilferty starts close by unless the shape is small.
+    let w = 1.0 - 1.0 / (9.0 * g.shape) + standard_normal(u) / (3.0 * std.f64.sqrt(g.shape))
+    let start = std.f64.max(least, g.shape * w * w * w)
+    if u <= 0.5 { g.lower_quantile(u, start) } else { g.upper_quantile(1.0 - u, start) }
+}
+
+// Newton stops after a step of less than this part of x. The error is then about the square of
+// it, times the square root of the shape.
+priv const SMALL_STEP: f64 = 1e-10
+
+// The x with P(x) = p, for p up to 1/2.
+priv fn Gamma.lower_quantile(g: Gamma, p: f64, start: f64) -> f64 {
+    let x = start
+    for _ in 0..100 {
+        let sum = g.series(x)
+        // How far ln x has to go: ln P has the slope a / sum there.
+        let step = std.f64.log1p((p - g.bulk(x) * sum) / (g.bulk(x) * sum)) * sum / g.shape
+        x *= std.f64.exp(step)
+        if std.f64.abs(step) < SMALL_STEP { break }
+    }
+    x
+}
+
+// The x with 1 - P(x) = q, for q up to 1/2.
+priv fn Gamma.upper_quantile(g: Gamma, q: f64, start: f64) -> f64 {
+    let x = start
+    for _ in 0..100 {
+        let bulk = g.bulk(x)
+        // 1 - P(x) and what it is of x p(x).
+        let ratio = if x > g.shape + 1.0 { g.fraction(x) } else { (1.0 - bulk * g.series(x)) / (g.shape * bulk) }
+        let step = std.f64.log1p((ratio * g.shape * bulk - q) / q) * ratio
+        x += x * step
+        if std.f64.abs(step) < SMALL_STEP { break }
+    }
+    x
+}

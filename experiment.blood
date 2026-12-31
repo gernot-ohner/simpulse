@@ -1,0 +1,220 @@
+namespace simpulse
+
+// An experiment: independent replications of a model and the confidence interval for each of
+// its output measures. Experiment.run works through the replications in turn;
+// Experiment.run_parallel in parallel.blood gives them to worker tasks.
+
+/// What an experiment consists of, apart from the model.
+@derive(Eq, Show)
+pub struct Experiment {
+    /// How many replications. An interval takes at least two.
+    pub replications: u64,
+    /// What a model notes before this time does not count in its measures.
+    pub warm_up: f64 = 0.0,
+    /// The time at which a replication stops. Leave it out for a model that comes to an end by
+    /// itself, for example after a number of customers.
+    pub stop_time: f64 = std.f64.INFINITY,
+    /// The seed of all random numbers. `RngState.default()` will do.
+    pub seed: RngState,
+    /// The confidence level of the estimates.
+    pub level: f64 = 0.95,
+}
+
+/// One replication of an experiment, as the function that runs it receives it. All that tells
+/// replications apart is the index.
+@derive(Eq, Show)
+pub struct Replication {
+    /// Counted from 0.
+    pub index: u64,
+    pub warm_up: f64,
+    pub stop_time: f64,
+    priv seed: RngState,
+}
+
+/// The numbers a replication yields, each with its name. A model has a struct of its own for
+/// them and implements this trait for it.
+pub trait Measures {
+    /// The measures, always the same ones in the same order.
+    fn list(m: Self) -> Vec<Measure>;
+}
+
+/// An output measure of a replication: "mean wait", 1.27.
+@derive(Eq, Show)
+pub struct Measure {
+    pub name: str,
+    pub value: f64,
+}
+
+/// What came out of an experiment.
+pub struct Results<R> {
+    /// What each replication returned, in the order of the index.
+    pub records: Vec<R>,
+    /// One for each measure, in the order in which the records list them.
+    pub estimates: Vec<MeasureEstimate>,
+    /// The confidence level of the estimates.
+    pub level: f64,
+}
+
+/// The confidence interval of one measure, or why there is none.
+pub struct MeasureEstimate {
+    pub name: str,
+    pub estimate: Result<Estimate, EstimateError>,
+}
+
+/// Why an experiment has no results.
+@derive(Eq, Show)
+pub enum ExperimentError {
+    /// No replications were asked for.
+    NoReplications,
+    /// The warm-up is negative or not finite.
+    BadWarmUp,
+    /// The stop time is not later than the end of the warm-up.
+    BadStopTime,
+    /// A confidence level is strictly between 0 and 1: 0.95, not 95.
+    BadLevel,
+    /// `Experiment.run_parallel` was given no workers.
+    NoWorkers,
+    /// A replication failed, and `reason` is the text of its error. If several would fail,
+    /// this is the one with the lowest index.
+    Failed { replication: u64, reason: str },
+    /// This replication does not list the same measures as replication 0.
+    MeasuresDiffer { replication: u64 },
+}
+
+/// Replication `index` of the experiment. Useful to look at one replication by itself: it gives
+/// the same numbers here as in the experiment.
+pub fn Experiment.replication(e: Experiment, index: u64) -> Replication {
+    Replication { index, warm_up: e.warm_up, stop_time: e.stop_time, seed: e.seed }
+}
+
+/// Stream `n` of the experiment, at the start of the numbers that belong to this replication.
+/// Give each source of randomness in a model a number of its own.
+///
+/// The replications share no random numbers. Two experiments with the same seed do, which is
+/// how two systems are compared (`compare_paired`).
+pub fn Replication.stream(r: Replication, n: u64) -> RngStream {
+    let s = RngStream.nth(r.seed, n)
+    s.reset_to_substream(r.index)
+    s
+}
+
+/// Runs the model up to the stop time, or if there is none until nothing is left to happen.
+pub fn Replication.run<P: Process + std.Storable + ?Discard>(r: Replication, mut m: Model<P>) {
+    let _ = if std.f64.is_finite(r.stop_time) {
+        m.run_until(r.stop_time)
+    } else {
+        m.run()
+    }
+}
+
+/// The mean of what the model noted under `key` after the warm-up, one number for each time it
+/// noted something. NaN if there is nothing.
+pub fn Replication.mean(r: Replication, report: Report, key: u64) -> f64 {
+    report.tally(key, r.warm_up).mean() ?? std.f64.NAN
+}
+
+/// The average over time, from the end of the warm-up to the end of the run, of a quantity that
+/// the model noted under `key` each time it changed. `initial` is its value at time 0. NaN if
+/// the run did not get past the warm-up.
+pub fn Replication.time_mean(r: Replication, report: Report, key: u64, initial: f64) -> f64 {
+    let .Ok(w) = try report.time_weighted(key, initial, r.warm_up) else { return std.f64.NAN }
+    w.mean() ?? std.f64.NAN
+}
+
+/// Runs the replications one after another. `one` builds the model, runs it and returns the
+/// measures:
+///
+///     let results = experiment.run() { r => try queue(r) }?
+///
+/// where `queue` is a function that takes a `Replication` and fails with an error of its own.
+/// The first replication that fails ends the experiment.
+pub fn Experiment.run<R: Measures, E: std.Show>(e: Experiment, one: |Replication| -> Result<R, E>) -> Results<R> fails { ExperimentError } {
+    check_experiment(e)?
+    let records = Vec.with_capacity<R>(e.replications)
+    for index in 0..e.replications {
+        match one(e.replication(index)) {
+            .Ok(record) => records.push(record),
+            .Err(error) => fail .Failed { replication: index, reason: "$error" },
+        }
+    }
+    summarize(e, move records)?
+}
+
+priv fn check_experiment(e: Experiment) fails { ExperimentError } {
+    if e.replications == 0 { fail .NoReplications }
+    // A NaN fails each of these comparisons.
+    if !(e.warm_up >= 0.0) || !std.f64.is_finite(e.warm_up) { fail .BadWarmUp }
+    if !(e.stop_time > e.warm_up) { fail .BadStopTime }
+    if !(e.level > 0.0 && e.level < 1.0) { fail .BadLevel }
+}
+
+// Adds the records up in the order of the index, so that the estimates are the same to the last
+// bit whatever the order in which the replications ran.
+priv fn summarize<R: Measures>(e: Experiment, move records: Vec<R>) -> Results<R> fails { ExperimentError } {
+    let first = Measures.list<R>(records[0])
+    let tallies = Vec.filled(first.len(), Tally.new())
+    for i in 0..records.len() {
+        let measures = Measures.list<R>(records[i])
+        if measures.len() != first.len() { fail .MeasuresDiffer { replication: i } }
+        for k in 0..measures.len() {
+            if measures[k].name != first[k].name { fail .MeasuresDiffer { replication: i } }
+            tallies[k].add(measures[k].value)
+        }
+    }
+    let estimates: Vec<MeasureEstimate> = []
+    for k in 0..first.len() {
+        let estimate: Result<Estimate, EstimateError> = try tallies[k].estimate(e.level)
+        estimates.push(MeasureEstimate { name: first[k].name.clone(), estimate })
+    }
+    Results { records, estimates, level: e.level }
+}
+
+/// The confidence interval for the expected value of the measure with this name.
+pub fn Results.estimate<R>(r: Results<R>, name: str) -> Estimate fails { EstimateError } {
+    for e in r.estimates {
+        if e.name == name { return e.estimate? }
+    }
+    fail .NoSuchMeasure
+}
+
+/// The estimates as text, a line for each measure. Numbers are rounded to two digits of the
+/// half-width.
+pub fn Results.table<R>(r: Results<R>) -> str {
+    let level = r.level
+    let rows: Vec<Vec<str>> = [["measure", "mean", "half-width", "interval at level $level"]]
+    for m in r.estimates {
+        match m.estimate {
+            .Ok(e) => {
+                let digits = digits_for(e.half_width)
+                let low = std.text.fmt_f64_fixed(e.low(), digits)
+                let high = std.text.fmt_f64_fixed(e.high(), digits)
+                rows.push([m.name.clone(), std.text.fmt_f64_fixed(e.mean, digits), std.text.fmt_f64_fixed(e.half_width, digits), "$low to $high"])
+            }
+            .Err(error) => rows.push([m.name.clone(), "-", "-", "none: $error"]),
+        }
+    }
+    let space = std.text.Char(' ')
+    let widths: Vec<u64> = [0, 0, 0]
+    for row in rows {
+        for k in 0..3 { widths[k] = std.num.max(widths[k], row[k].len()) }
+    }
+    let text = ""
+    for row in rows {
+        std.text.push_pad_end(mut text, row[0], widths[0], space)
+        for k in 1..3 {
+            text.push("  ")
+            std.text.push_pad_start(mut text, row[k], widths[k], space)
+        }
+        text.push("  ")
+        text.push(row[3])
+        text.push("\n")
+    }
+    text
+}
+
+// How many decimals show two digits of `x`.
+priv fn digits_for(x: f64) -> u64 {
+    if !(x > 0.0) { return 4 }
+    let first = std.f64.floor(std.f64.log10(x))
+    std.f64.max(0.0, std.f64.min(1.0 - first, 15.0)).to_u64()
+}

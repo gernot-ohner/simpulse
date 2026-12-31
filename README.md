@@ -6,7 +6,7 @@ The name combines SimPy and pulse: an event is a discrete beat.
 
 ## Status
 
-The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random variates, statistics and an experiment runner are not part of the library yet. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
 
 - M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](docs/spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](spike/README.md).
 - M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
@@ -16,7 +16,13 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2),
   - giving up a wait, and so customers who renege;
   - interrupts, signals (SimPy's `env.event()`), waiting for a process to end, and the conditions `any_of` and `all_of`.
 - M3 is compared with SimPy 4.1.2 in two ways. `differential/run.sh` runs 5,000 random models on both sides, and none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows; SimPy still gives every one of these logs. Two independent reviews of M3 are in [docs/reviews/](docs/reviews/). The defects they found are fixed, except the two limits below on memory and speed.
-- M4 and M5 are not on `main`. Work on random numbers, statistics and an experiment runner exists on the unmerged branches `m4-random`, `m4-stats` and `m5-experiments`.
+- M4 is merged into `main`. The library now has:
+  - the generator MRG32k3a with streams and substreams, so that each source of randomness and each replication has numbers of its own. Its output equals a second implementation in Python, bit for bit;
+  - twelve distributions (`Dist`), drawn by inversion and checked against quantiles computed to 40 digits;
+  - the collectors `Tally`, `TimeWeighted` and `Counter`, and confidence intervals from Student's t (`Estimate`, `compare_paired`).
+- The first part of M5 is merged into `main`: experiments. An `Experiment` runs a model several times, in turn or on worker tasks, and gives an interval for each measure. The results are the same, bit for bit, for any number of workers. [docs/experiments.md](docs/experiments.md) is the guide, and [examples/mmc/](examples/mmc/) the example.
+- The rest of M5 is not built: model checking of protocols, and the job-shop and machine-repair examples of the spec.
+- The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
 
 ### Known limits
 
@@ -254,12 +260,18 @@ The page keeps quiet about this repository while it is private. The "Install" se
 - `time.blood`, `calendar.blood`, `trace.blood` and `reference.blood`: the kernel.
 - `sim.blood`, `model.blood` and `resource.blood`: the process layer and `Resource`.
 - `ticket.blood`, `interrupt.blood`, `signal.blood` and `condition.blood`: giving up waits, interrupts and the end of a process, signals, and conditions. `link.blood` and `ask.blood` are the internal parts they share with the resource types.
+- `rng.blood` and `variates.blood`: the generator with its streams, and the distributions.
+- `stats.blood`, `estimate.blood` and `replications.blood`: collectors, confidence intervals, and replications in turn.
+- `experiment.blood` and `parallel.blood`: experiments, and their replications on worker tasks.
 - `priority.blood`, `container.blood` and `store.blood`: the other six resource types. `pyheap.blood` is the heap of the priority store, which orders equal keys as Python's `heapq` does.
 - Files ending in `_tests.blood`: the tests.
   - `script_tests.blood`, `laws_check_tests.blood` and `mutant_tests.blood` are utilities that the kernel's property tests share.
   - `oracle_tests.blood` has the two queueing recursions, and `relations_tests.blood` has the oracle check and the metamorphic relations.
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
 - [examples/queue/](examples/queue/): the example above, with its tests.
+- [examples/mmc/](examples/mmc/): an experiment, a clinic with two doctors run thirty times.
+- [docs/experiments.md](docs/experiments.md): how to write an experiment and what its results guarantee.
+- [verification/stats/](verification/stats/): the script that plants faults in the statistics and experiments, and the one that computes the table of t quantiles.
 - [web/](web/): the live queue lab above. `web/lab` is its model, `web/site` the page, the engine and their tests.
 - [differential/](differential/): random models that use every construct of M3, run in simpulse and in SimPy and compared event by event. `differential/run.sh` runs 5,000 of them, then 40 long ones (`churn.sh`) and 10,000 about conditions inside conditions (`trees.sh`).
   - `differential/simpy_cases/` has the 124 recorded SimPy cases, and `check.sh` there runs them again.
@@ -280,7 +292,7 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 583 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood test` last gave 710 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 The heavy property tests are tagged `slow`, because they exceed the step budget of Blood's VM test engine. The tests that count buffer copies are tagged `native-only`, because the VM makes copies that compiled code does not. To run the library's tests on that engine, leave both out:
 
@@ -311,7 +323,7 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 | M1 | Event-scheduling core, naive reference kernel, trace (done) |
 | M2 | Process layer and `Resource` (complete) |
 | M3 | Remaining resource types, interrupts, condition events, SimPy harness (built) |
-| M4 | Generator, variates, statistics (not on `main`) |
-| M5 | Experiment runner, model checking of protocols, examples, WebAssembly build (not on `main`) |
+| M4 | Generator, variates, statistics (done) |
+| M5 | Experiment runner (done), examples (one of three), WebAssembly build (done); model checking of protocols (not started) |
 
 Exit criteria for each are in [section 5 of the spec](docs/spec.md#5-milestones).
