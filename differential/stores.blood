@@ -1,7 +1,8 @@
 namespace differential
 
-// The operations on stores. Every model has three stores for two items each: 0 is a plain one,
-// 1 a filter store and 2 a priority store.
+// The operations on stores. Every model has six of them. 0 is a plain store, 1 a filter store
+// and 2 a priority store, for two items each, so that puts have to wait; 3 to 5 are the same
+// for eight items, because the order of equal keys in a priority store shows from four on.
 //
 // The code of such a step is 10000 times a deal, plus one of the forms below, plus the index of
 // a store times 10, plus a digit. The deal says what to ask the store for: 0 to get any item,
@@ -24,11 +25,31 @@ pub const STORE_PAIR: u64 = 3300
 
 priv const DEALS: u64 = 10000
 
-// One step on a store, and in half the cases a put.
+/// Adds the stores of a model.
+priv fn add_stores(mut sim: simpulse.Sim) {
+    let rooms: [u64; 2] = [2, 8]
+    for room in rooms {
+        sim.add_store(room)
+        sim.add_filter_store(room)
+        sim.add_priority_store(room)
+    }
+}
+
+// One step on a store, in half the cases a put. One time in four it is three to six puts or
+// gets that do not wait: they are left in the queue, or cancelled, if they are not served at
+// once. That makes the lines at a store longer than one, and items with equal keys frequent.
 priv fn trade(mut g: Gen, mut program: Vec<u64>) {
-    let which = draw(mut g, 3)
+    let which = draw(mut g, 6)
+    if draw(mut g, 4) == 0 {
+        let putting = draw(mut g, 2) == 0
+        for _ in 0..3 + draw(mut g, 4) {
+            let item = if putting { new_item(mut g, draw(mut g, 2)) } else { 0 }
+            program.push(DEALS * item + STORE_EITHER + 10 * which + 4 * draw(mut g, 2))
+        }
+        return
+    }
     let way = draw(mut g, 6)
-    let deal = new_deal(mut g, which == 1)
+    let deal = new_deal(mut g, which % 3 == 1)
     let step = match way {
         0 => STORE_WAIT,
         1 => STORE_WAIT,
@@ -60,14 +81,15 @@ priv fn new_item(mut g: Gen, key: u64) -> u64 {
     10 * (10 * (g.made - 1) + key) + 4
 }
 
-// Twice for each store, a get and a put that are left in the queue if they cannot be served
-// at once. They free those who still wait for an item or for room.
+// For each store, a get and a put that are left in the queue if they cannot be served at once:
+// they free those who still wait for an item or for room. Then gets that empty the three
+// larger stores and show in which order their items leave.
 priv fn clear_stores(mut g: Gen, mut program: Vec<u64>) {
-    for i in 0..6 {
-        let which = i % 3
+    for which in 0..6 {
         program.push(STORE_EITHER + 10 * which + 4)
-        program.push(DEALS * new_item(mut g, which) + STORE_EITHER + 10 * which + 4)
+        program.push(DEALS * new_item(mut g, which % 3) + STORE_EITHER + 10 * which + 4)
     }
+    for i in 0..18 { program.push(STORE_EITHER + 10 * (3 + i / 6)) }
 }
 
 /// Whether the step with this code is an operation on a store.
@@ -76,7 +98,7 @@ pub fn is_trade(code: u64) -> bool { code % DEALS >= STORE_WAIT }
 // The store of the second operation of a pair.
 priv fn partner(code: u64) -> u64 {
     let which = code / 10 % 10
-    if code % 10 < 3 { (which + 1) % 3 } else { which }
+    if code % 10 < 3 { (which + 1) % 6 } else { which }
 }
 
 priv fn ask_store(which: u64, deal: u64, pid: u64, mut sim: simpulse.Sim) -> simpulse.Ticket {

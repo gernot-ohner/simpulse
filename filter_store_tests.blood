@@ -14,8 +14,25 @@ test "a get that finds nothing does not block the gets behind it" {
     assert trades(move m)? == "1.0: p2.held p2.put p1.got1/2.0 2.0: p2.held p2.put p0.got2/1.0 "
 }
 
-// Rule 9.7: "It keeps its place". Processes 0 and 2 want the same; the scans that pass them
-// over do not change their order.
+// Rule 9.7: "It keeps its place". Two processes want the same, and the calls of one to five
+// others scan the line before there is anything for them.
+test "scans that find nothing do not change the order of the gets" {
+    for others in 1..6 {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_filter_store(9)
+        trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+        trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+        for _ in 0..others { trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 3.0 } }]) }
+        m.run()
+        trade(mut m, s, [.Put { key: 1.0, handle: 1 }])
+        m.run()
+        trade(mut m, s, [.Put { key: 1.0, handle: 2 }])
+        let first = others + 2
+        let second = others + 3
+        assert trades(move m)? == "0.0: p$first.put p0.got1/1.0 p$second.put p1.got2/1.0 "
+    }
+}
+
 test "a get that is passed over keeps its place" {
     let m = Model.new<Trader>()
     let s = m.sim.add_filter_store(9)
