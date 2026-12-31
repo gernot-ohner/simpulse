@@ -10,6 +10,7 @@ The example of this page is in `examples/mmc`: a walk-in clinic with two doctors
 
 **2. The measures** are a struct of your own that lists its numbers with their names:
 
+<!-- part of: examples/mmc/clinic.blood -->
 ```blood
 @derive(Copy, Eq, Show)
 pub struct Day {
@@ -31,6 +32,7 @@ impl simpulse.Measures for Day {
 
 **3. One replication** is a function that builds the model, runs it and returns the measures. All it knows of the experiment is in the `Replication`:
 
+<!-- part of: examples/mmc/clinic.blood -->
 ```blood
 pub fn one_day(c: Clinic, r: simpulse.Replication) -> Day fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Actor>()
@@ -48,6 +50,7 @@ pub fn one_day(c: Clinic, r: simpulse.Replication) -> Day fails { simpulse.Model
 
 **4. The experiment** says how often, how long and with which seed:
 
+<!-- part of: examples/mmc/main.blood -->
 ```blood
 let experiment = simpulse.Experiment { replications: 30, warm_up: 200.0, stop_time: 5200.0, seed: simpulse.RngState.default() }
 let results = provide { std.tasks.PoolTasks } {
@@ -58,6 +61,7 @@ std.sys.Stdio.write_out(results.table())?
 
 `blood run mmc.main` prints:
 
+<!-- output of: mmc.main -->
 ```
 measure             mean  half-width  interval at level 0.95
 mean wait          1.310       0.065  1.245 to 1.375
@@ -77,6 +81,95 @@ Leave `warm_up` out and nothing is cut. Leave `stop_time` out for a model that c
 - `one_day(clinic, experiment.replication(17))?` runs replication 17 alone, with the numbers it had in the experiment.
 
 To compare two systems, run both with the same seed and the same stream numbers, and give the two lists of values to `compare_paired`. The random numbers they share cancel in the difference.
+
+## Can the system keep up?
+
+Ask this before you report a mean. If more work comes than the system can do, the queue grows for as long as you let it run. "How long does a part take" then has no answer: the mean depends on the length of the run. No error is reported, and the intervals do not give it away, because each replication falls behind in the same manner.
+
+The production line of [examples/flow_line](../examples/flow_line/) shows it. It has two lathes, a rack for three parts, a grinder and one setter. Sales would like to sell a fifth more.
+
+**1. Compute the load of each machine**: the work that comes in for it per unit of time, divided by the number of machines. Count everything that keeps the machine busy, also setups, service and work that is done twice:
+
+<!-- part of: examples/flow_line/figures.blood -->
+```blood
+pub fn loads(shop: Shop) -> Loads {
+    // A part that fails with probability p needs 1 / (1 - p) passes on average.
+    let passes = 1.0 / (1.0 - shop.fail_share)
+    let dressing = passes / shop.dress_every.to_f64() * shop.dress.mean
+    Loads {
+        // The setter works while the lathe stands still, so the setup is work for both.
+        lathes: (shop.setup.mean + shop.turn.mean) / shop.lathes.to_f64() / shop.gap.mean,
+        grinder: (passes * shop.grind.mean + dressing) / shop.gap.mean,
+        setters: (shop.setup.mean + dressing) / shop.setters.to_f64() / shop.gap.mean,
+    }
+}
+```
+
+At 1 or more the system cannot keep up. At exactly 1 it cannot either, unless nothing in it is random. Close below 1 it can, but queues are long and vary slowly, so it needs a long warm-up and long runs.
+
+**2. Measure what the system can make.** A load below 1 is not enough if machines hold each other up, by a full buffer or by a setter who is elsewhere. So run the model with more work at the door than it can do, and count what comes out:
+
+<!-- part of: examples/flow_line/figures.blood -->
+```blood
+pub fn never_short(shop: Shop, time: f64) -> Shop fails { simpulse.DistError } {
+    // A quarter more than the lathes could turn if nothing held them up.
+    let stock = 1.25 * time * shop.lathes.to_f64() / (shop.setup.mean + shop.turn.mean)
+    Shop { stock: stock.to_u64(), gap: Time { mean: NEVER, dist: simpulse.Dist.constant(NEVER)? }, ..shop.clone() }
+}
+```
+
+The result is the most that it can make, with an interval. The system keeps up if the lower end is above what it is asked for:
+
+<!-- part of output of: flow_line.main -->
+```
+                                           as it is        rack of 6    second setter     a fifth more
+load of the lathes                             0.75             0.75             0.75             0.90
+load of the grinder                            0.82             0.82             0.82             0.98
+load of the setters                            0.44             0.44             0.22             0.53
+brackets asked for per shift                   40.0             40.0             40.0             48.0
+most it can make per shift           45.68 +/- 0.05   46.42 +/- 0.04   47.50 +/- 0.05   45.68 +/- 0.05
+keeps up                                        yes              yes              yes               no
+```
+
+In the last shop each load is below 1, and the line cannot keep up all the same.
+
+**3. If it cannot keep up, report no mean time.** Say what it is asked for, what it can make, and how fast the queue grows, which is the difference of the two. If somebody wants times, give them together with the moment: "after ten weeks a bracket takes 21 hours of work time".
+
+<!-- part of output of: flow_line.main -->
+```
+"a fifth more" does not keep up, so it has no mean time to done. After it opens empty:
+
+                                             week 1           week 5          week 10          week 20
+arrival to done that week (min)          144 +/- 12       665 +/- 49      1262 +/- 81     2479 +/- 125
+blanks waiting when it ends                18 +/- 3         70 +/- 6        127 +/- 8       252 +/- 13
+
+It is asked for 2.3 brackets a shift more than it can make, so the pile grows by about 12 blanks a week.
+```
+
+These numbers also show what a growing queue looks like if you have not computed anything. The mean and the queue at the end get larger with every longer run, about in proportion to its length. So **run the model twice as long**: in a system that keeps up the mean stays within its interval, and here it nearly doubles. `Report.unfinished`, the number of processes that still wait at the end, grows in the same way. A longer warm-up does not help; it makes the mean larger.
+
+A system that is overloaded only for some hours, such as a canteen at noon, is another matter. It has a mean if every replication runs through the whole day: leave `warm_up` out and let the model run until it is empty.
+
+## How long a machine stands still
+
+`sim.in_use` and `sim.queue_len` give levels, and `r.time_mean` averages them, as the clinic does. That fails if the queue holds different things. In front of the rack of the production line stand lathes that cannot unload, but also parts that have failed inspection; and a full store does not tell how many puts wait for it.
+
+Then let each process note the change that it makes: `sim.observe(BLOCKED, 1.0)` when its lathe begins to stand still, and `sim.observe(BLOCKED, -1.0)` when it goes on. No process has to know how many there are. Add up the minutes after the run:
+
+<!-- part of: examples/flow_line/shop.blood -->
+```blood
+pub fn lathe_minutes(report: simpulse.Report, key: u64, from: f64) -> f64 {
+    let sum: f64 = 0.0
+    for o in report.observations {
+        if o.key == key { sum += o.value * (report.now - std.num.max(o.time, from)) }
+    }
+    sum
+}
+```
+
+`from` is the end of the warm-up. Divide by the length of the run after it and by the number of machines, and you have the share of time that a machine stands blocked. `r.time_mean` does not work on these observations, because it takes each value as the level and not as a change.
+
+If you do not need to know what is still going on when the run stops, it is simpler to keep the start in the state and to note `sim.now() - since` when it is over.
 
 ## In turn or on tasks
 

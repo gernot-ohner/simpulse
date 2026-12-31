@@ -12,7 +12,9 @@ cd shop
 blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
 ```
 
-The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library. **simpulse is not released yet, and the tag `v0.1.0` does not exist yet**; [docs/maintaining.md](docs/maintaining.md#before-the-release) says what works until then.
+The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library.
+
+**simpulse is not released yet, and the tag `v0.1.0` does not exist yet.** Until it does, only people with access to the repository can add it, after `gh auth login` and `gh auth setup-git`, and with a commit in place of the tag: `blood pkg add github:gernot-ohner/simpulse@<40-digit commit> --caps Scheduler`.
 
 ## A first model
 
@@ -136,9 +138,10 @@ This is twenty independent runs of 10,000 customers for each number of clerks. Q
 ## Where to go next
 
 - **A machine shop:** [examples/job_shop](examples/job_shop/) has mills that break down, rush jobs that go first, and the question what a fourth mill buys, answered with confidence intervals. Start from it if your machines differ from each other or have a history.
-- **Coming from SimPy:** [docs/simpy-to-simpulse.md](docs/simpy-to-simpulse.md) has the simpulse call for each SimPy call, and the rules a SimPy user does not expect. [docs/porting-from-simpy.md](docs/porting-from-simpy.md) is a longer guide with recipes, breakdowns among them, and pitfalls.
+- **A production line:** [examples/flow_line](examples/flow_line/) has two machines in series, a small rack that blocks the first when it is full, a shared setter, service after every 25 parts and rework. It also finds out whether a line can keep up at all, before it reports a mean. Start from it if your machines wait for each other.
+- **Coming from SimPy:** [docs/simpy-to-simpulse.md](docs/simpy-to-simpulse.md) has the simpulse call for each SimPy call, and the rules a SimPy user does not expect. [docs/porting-from-simpy.md](docs/porting-from-simpy.md) is a longer guide with recipes, breakdowns and full buffers among them, and pitfalls.
 - **Concepts:** [docs/concepts.md](docs/concepts.md) explains processes, tickets and resources, and the event list below them, which can be used by itself.
-- **Experiments:** [docs/experiments.md](docs/experiments.md) covers warm-up, several measures, runs on several processors and the comparison of two systems.
+- **Experiments:** [docs/experiments.md](docs/experiments.md) covers warm-up, several measures, systems that cannot keep up, runs on several processors and the comparison of two systems.
 - **More examples:** a single-server queue ([queue](examples/queue/)), a clinic with an experiment ([mmc](examples/mmc/)), and ports of seven SimPy tutorials: [bank_renege](examples/bank_renege/), [carwash](examples/carwash/), [gas_station](examples/gas_station/), [machine_shop](examples/machine_shop/), [movie_renege](examples/movie_renege/), [process_communication](examples/process_communication/) and [event_latency](examples/event_latency/).
 - **Signatures:** `blood map --sig 'simpulse.*'` lists every call, and `blood show --docs simpulse.Sim.request` explains one.
 
@@ -147,7 +150,7 @@ This is twenty independent runs of 10,000 customers for each number of clerks. Q
 What the library does is compared with other sources:
 
 - **SimPy 4.1.2.** `differential/run.sh` runs 5,000 random models on both sides and compares them event by event; none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows.
-- **Queueing theory.** The waits of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and random queues are compared with Erlang C. The machine shop is compared with the formulas for priorities and for breakdowns, and with a second program in plain Python.
+- **Queueing theory.** The waits of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and random queues are compared with Erlang C. The machine shop is compared with the formulas for priorities and for breakdowns, and the production line with those for queues in series and with the exact Markov chain of a line that blocks. A second program in plain Python repeats each of the two.
 - **A second implementation.** The event list is compared with a naive one, and the random-number generator with one in Python, bit for bit.
 
 The code on this page is compiled, and its output compared, on every push. [docs/status.md](docs/status.md) has the details and what is not built yet.
@@ -169,7 +172,7 @@ Some differences from SimPy are deliberate:
 - A container refuses an amount that is infinite or not a number.
 - An id or a ticket of another model is not always noticed, and can then name the wrong object.
 
-One limit is not deliberate. **A process that has ended still costs memory until the run is over**, unless its type declares `fn closes_quietly() -> bool { true }`, as the first model does. Declare it when a process holds no `Unit` when it ends, and let every process that is finished call `sim.end`.
+One limit is not deliberate. **A process that has ended still costs memory until the run is over**, unless its type declares `fn closes_quietly() -> bool { true }`, as the first model does. Declare it when a process holds no `Unit` when it ends, and let every process call `sim.end` in its last step: one that does not is never over for the library, so its memory is kept and whoever waits for its end waits for ever.
 
 ## Working on simpulse
 

@@ -40,9 +40,13 @@ pub struct Report {
     pub now: f64,
     /// The number of wakes executed.
     pub events: u64,
-    /// The number of processes that still waited for something: a hold, a unit, a signal, the
-    /// end of a process or a condition. A process that has not asked for a wait and has not
-    /// ended is stuck for good and is not counted here.
+    /// The number of processes that still waited for something: the end of a hold, a unit of a
+    /// resource, an amount or room in a container, an item or room in a store, a signal, the end
+    /// of a process or a condition. One that has not started yet counts too. After an interrupt a
+    /// process counts only if it has gone back to its wait, or if that is a request for a unit.
+    ///
+    /// A process that waits for nothing is not counted: one that has called `sim.end`, and also
+    /// one that has only stopped asking to be woken, by design or by mistake.
     pub unfinished: u64,
     /// The number of units that `finish` took back from processes still holding them. A unit
     /// that a preemption had taken away before is not counted. A unit that was granted and not

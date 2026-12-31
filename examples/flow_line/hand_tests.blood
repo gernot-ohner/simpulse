@@ -1,0 +1,111 @@
+namespace flow_line
+
+// Small shops worked out by hand, and what has to hold for every shop.
+
+priv fn always(minutes: f64) -> Time fails { simpulse.DistError } { Time { mean: minutes, dist: simpulse.Dist.constant(minutes)? } }
+
+// The shop of these tests. Only the numbers of machines, places and passes matter where the times are
+// given part by part.
+priv fn small(lathes: u64, rack: u64, dress_every: u64) -> Shop fails { simpulse.DistError } {
+    Shop { lathes, dress_every, ..customers_shop(1, rack, 12.0)? }
+}
+
+priv fn until(stop_time: f64) -> simpulse.Replication {
+    simpulse.Experiment { replications: 1, stop_time, seed: simpulse.RngState.default() }.replication(0)
+}
+
+// A blank that lies ready at time 0.
+priv fn blank(setup: f64, turn: f64, passes: [f64]) -> Blank { Blank { arrival: 0.0, setup, turn, passes: passes.to_vec() } }
+
+// "1@22.0 0@32.0 ": which part was done when.
+priv fn done(report: simpulse.Report) -> str {
+    let out = ""
+    for o in report.observations {
+        if o.key == NUMBER { out.push("${o.value.to_u64()}@${o.time} ") }
+    }
+    out
+}
+
+// Setting up and turning take 1 each and a pass 10. Part 0 needs two passes.
+priv fn five_blanks() -> Draws {
+    let blanks: Vec<Blank> = [blank(1.0, 1.0, [10.0, 10.0])]
+    for _ in 0..4 { blanks.push(blank(1.0, 1.0, [10.0])) }
+    Draws { blanks, dressings: [] }
+}
+
+test "a full rack blocks the lathes, and a failed part goes ahead of them" {
+    // The lathes finish parts 0 to 3 at 2, 3, 4 and 5. Part 0 is ground from 2 on, and part 1 has the only place.
+    // At 12 part 0 fails, part 1 goes to the grinder, and part 0 takes the place ahead of 2 and 3. Part 2
+    // is blocked from 4 to 22 and part 3 from 5 to 32. Part 4 gets the lathe of part 2 at 22 and is
+    // blocked from 24 to 42.
+    let report = simulate(small(2, 1, 1000)?, five_blanks(), until(100.0))?
+    assert done(report) == "1@22.0 0@32.0 2@42.0 3@52.0 4@62.0 "
+    assert lathe_minutes(report, BLOCKED, 0.0) == 18.0 + 27.0 + 18.0
+    // From minute 30 on: part 3 until 32 and part 4 until 42.
+    assert lathe_minutes(report, BLOCKED, 30.0) == 2.0 + 12.0
+    assert count_at(report, BLOCKED, 23.0) == 1.0
+    assert count_at(report, BLOCKED, 25.0) == 2.0
+}
+
+test "a lathe that is still blocked when the run stops counts up to there" {
+    // As above, stopped at 20: part 2 is blocked from 4 on, part 3 from 5 on.
+    let report = simulate(small(2, 1, 1000)?, five_blanks(), until(20.0))?
+    assert lathe_minutes(report, BLOCKED, 0.0) == 16.0 + 15.0
+    assert count_at(report, WAITING, 20.0) == 1.0
+}
+
+test "the wheel goes ahead of a lathe that has waited longer, and nobody grinds meanwhile" {
+    // Three lathes, and a dressing of 7 after every pass. The setter is at lathe 1 from 1 to 11. Lathe 2
+    // has waited since 0 and the wheel since 3; the wheel is first, from 11 to 18.
+    let blanks: Vec<Blank> = [blank(1.0, 1.0, [1.0]), blank(10.0, 1.0, [1.0]), blank(5.0, 1.0, [1.0])]
+    let report = simulate(small(3, 5, 1)?, Draws { blanks, dressings: Vec.filled(3, 7.0) }, until(100.0))?
+    assert done(report) == "0@3.0 1@19.0 2@31.0 "
+    // Lathe 1 waits for the setter from 0 to 1, lathe 2 from 0 to 18.
+    assert lathe_minutes(report, UNSET, 0.0) == 19.0
+}
+
+test "a shop without chance, drawn like any other" {
+    // Blanks at 10, 20, 30 and so on; the wheel is dressed after two passes, from 47 to 57 and 71 to 81.
+    let shop = Shop {
+        gap: always(10.0)?,
+        setup: always(4.0)?,
+        turn: always(16.0)?,
+        grind: always(7.0)?,
+        dress: always(10.0)?,
+        fail_share: 0.0,
+        ..small(2, 1, 2)?
+    }
+    let r = until(100.0)
+    let report = simulate(shop, draw(shop, r), r)?
+    assert done(report) == "0@37.0 1@47.0 2@64.0 3@71.0 4@88.0 5@95.0 "
+    // Lathes wait for the setter 7, 1, 4 and 4 minutes, with parts 4 to 7.
+    assert lathe_minutes(report, UNSET, 0.0) == 16.0
+    assert lathe_minutes(report, BLOCKED, 0.0) == 0.0
+}
+
+test "every blank that comes in is done once or is still inside" {
+    let shop = rough_shop(1, 2)?
+    let e = simpulse.Experiment { replications: 10, stop_time: 20.0 * SHIFT, seed: simpulse.RngState.default() }
+    for i in 0..e.replications {
+        let r = e.replication(i)
+        let d = draw(shop, r)
+        let report = simulate(shop, d, r)?
+        let seen: Set<u64> = Set.new()
+        for o in report.observations {
+            if o.key == NUMBER { assert seen.insert(o.value.to_u64()) }
+        }
+        // All others still wait for something, and so may one dressing. The source has ended.
+        let inside = d.blanks.len() - seen.len()
+        assert report.unfinished == inside || report.unfinished == inside + 1
+    }
+}
+
+test "when no more blanks come, the shop runs empty" {
+    let shop = Shop { stock: 300, gap: always(NEVER)?, ..rough_shop(1, 1)? }
+    let r = until(1.0e6)
+    let report = simulate(shop, draw(shop, r), r)?
+    assert report.tally(TO_DONE, 0.0).count() == 300
+    assert report.unfinished == 0
+    assert report.units_reclaimed == 0
+    for key in [WAITING, UNSET, BLOCKED] { assert count_at(report, key, 1.0e6) == 0.0 }
+}

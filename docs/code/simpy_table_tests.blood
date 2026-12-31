@@ -70,6 +70,7 @@ impl simpulse.Process for Guest {
                 if wake is .Ended { value, .. } { sim.observe(pid, value) }
                 assert sim.has_ended(child)
                 assert sim.end_value(child) == .Some(7.0)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Bell { s } => {
@@ -80,6 +81,7 @@ impl simpulse.Process for Guest {
                 assert sim.signal_value(s) is .None
                 sim.fire(s, 3.0)
                 assert sim.signal_value(s) == .Some(3.0)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Listener { s, after } => {
@@ -92,6 +94,7 @@ impl simpulse.Process for Guest {
             }
             .Listening { s: _ } => {
                 if wake is .Signalled { value, .. } { sim.observe(pid, sim.now() * 10.0 + value) }
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Striker { target, at } => {
@@ -100,6 +103,7 @@ impl simpulse.Process for Guest {
             }
             .Striking { target } => {
                 sim.interrupt(target, 1.0)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Sleeper { stubborn } => {
@@ -114,9 +118,11 @@ impl simpulse.Process for Guest {
                         return Guest.Sleeping { t, stubborn }
                     }
                     assert sim.cancel(t)
+                    sim.end(pid, 0.0)
                     return Guest.Done
                 }
                 sim.observe(pid, sim.now() * 10.0)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Chooser { a: da, b: db, c: dc } => {
@@ -134,6 +140,7 @@ impl simpulse.Process for Guest {
                 if sim.happened(b) { seen += 10.0 }
                 if sim.happened(c) { seen += 1.0 }
                 sim.observe(pid, seen)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Customer { r, patience } => {
@@ -153,6 +160,7 @@ impl simpulse.Process for Guest {
                     sim.leave(ask)
                     assert sim.queue_len(r) == 0
                     sim.observe(pid, sim.now())
+                    sim.end(pid, 0.0)
                     Guest.Done
                 }
             },
@@ -176,11 +184,13 @@ impl simpulse.Process for Guest {
                 if wake is .Preempted { by, since, .. } { sim.observe(100 + by, since) }
                 sim.observe(200, sim.in_use(r).to_f64())
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Fickle { r } => {
                 let ask = sim.request(r, pid)
                 assert sim.cancel(ask)
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Tanker { c } => {
@@ -195,6 +205,7 @@ impl simpulse.Process for Guest {
                     return Guest.Tanking { c, step: 1 }
                 }
                 assert wake is .Filled { .. }
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Producer { s, first, second } => {
@@ -218,6 +229,7 @@ impl simpulse.Process for Guest {
             }
             .Consuming => {
                 if wake is .Got { item, .. } { sim.observe(item.handle, item.key) }
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Hurried { s, limit: patience } => {
@@ -237,10 +249,12 @@ impl simpulse.Process for Guest {
                         sim.observe(99, sim.now())
                     }
                 }
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Reader { s } => {
                 for i in 0..sim.series_len(s) { sim.observe(i, sim.series_value(s, i)) }
+                sim.end(pid, 0.0)
                 Guest.Done
             }
             .Done => Guest.Done

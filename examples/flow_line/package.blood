@@ -1,0 +1,6 @@
+Package {
+    name: "flow_line"
+    version: "0.1.0"
+    entry: "flow_line.main"
+    deps: [Dep { name: "simpulse" }]
+}

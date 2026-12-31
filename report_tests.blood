@@ -174,3 +174,55 @@ test "close receives the pid of the process it closes" {
     m.run()
     assert same(noted(Model.finish(move m)?, CLOSED), [0.0, 2.0, 3.0])
 }
+
+// How many processes `finish` counts as unfinished when process 1 has played `script` up to time 5.
+// Process 0 has the unit of resource 0 and waits for nothing, so it is not counted itself.
+priv fn unfinished_after(script: Vec<Do>) -> u64 fails { ModelError } {
+    let m = play_model([[.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Sleep], script.clone()])
+    m.run_until(5.0)
+    Model.finish(move m)?.unfinished
+}
+
+// The kinds of wait that the doc comment of `Report.unfinished` lists.
+//
+// Guards against: a kind of wait that `finish` does not count.
+test "a process is unfinished whatever it waits for" {
+    // The end of a hold.
+    assert unfinished_after([.Hold { d: 9.0, to: 1 }, .Sleep])? == 1
+    // A unit of a resource.
+    assert unfinished_after([.Ask { r: 0, to: 1 }, .Sleep])? == 1
+    // An amount that the container does not have, and one that it has no room for.
+    assert unfinished_after([.Draw { amount: 4.0, to: 1 }, .Sleep])? == 1
+    assert unfinished_after([.Fill { amount: 4.0, to: 1 }, .Sleep])? == 1
+    // An item of an empty store.
+    assert unfinished_after([.Get { s: 0, to: 1 }, .Sleep])? == 1
+    // A signal, the end of a process, and a condition.
+    assert unfinished_after([.Wait { s: 0, to: 1 }, .Sleep])? == 1
+    assert unfinished_after([.Await { pid: 0, to: 1 }, .Sleep])? == 1
+    assert unfinished_after([.Wait { s: 0, to: 1 }, .AnyOf { of: 1, to: 2 }, .Sleep])? == 1
+    // Room in a store for 8 items. It hears of the first eight, and waits with the ninth.
+    let puts: Vec<Do> = []
+    for i in 0..9 { puts.push(.Put { s: 0, handle: i, to: 1 }) }
+    for _ in 0..9 { puts.push(.Sleep) }
+    assert unfinished_after(puts)? == 1
+    puts[8] = .Sleep
+    assert unfinished_after(puts)? == 0
+}
+
+test "a process that has not started is unfinished, and one that waits for nothing is not" {
+    let m = play_model([[.Sleep]])
+    m.run()
+    m.spawn(player([.Sleep]))
+    assert Model.finish(move m)?.unfinished == 1
+    assert unfinished_after([.Sleep])? == 0
+    assert unfinished_after([.Get { s: 0, to: 1 }, .End])? == 0
+}
+
+// An interrupt takes a process away from every wait but a request.
+test "after an interrupt only a process with a request is still unfinished" {
+    for (wait, count) in [(Do.Get { s: 0, to: 1 }, 0u64), (Do.Draw { amount: 4.0, to: 1 }, 0), (Do.Hold { d: 9.0, to: 1 }, 0), (Do.Ask { r: 0, to: 1 }, 1)] {
+        let m = play_model([[.Ask { r: 0, to: 1 }, .Sleep, .CollectNow, .Sleep], [wait, .Sleep, .Sleep], [.Hold { d: 1.0, to: 1 }, .Sleep, .Interrupt { pid: 1 }]])
+        m.run_until(5.0)
+        assert Model.finish(move m)?.unfinished == count
+    }
+}
