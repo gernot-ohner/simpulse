@@ -85,9 +85,8 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
     if kind == KIND_HELD {
         let link = m.sim.hold_links[entry.slot]
         if link % 2 == 1 {
-            member_happened(mut m.sim, link / 2)
-            drop_member(mut m.sim, link / 2)
-            return 0
+            tell_conditions(mut m.sim, link)
+            link = leave_conditions(mut m.sim, link)
         }
         // The process may have been interrupted or have ended since it asked.
         if link != link_to(m.sim, e.target) { return 0 }
@@ -117,7 +116,7 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
     let ask = m.sim.asks[index]
     if ask.kind != AskKind.Unit { return m.execute_result(e, index, ask) }
     let in_group = ask.link % 2 == 1
-    if in_group { member_happened(mut m.sim, ask.link / 2) }
+    if in_group { tell_conditions(mut m.sim, ask.link) }
     if ask.state == AskState.Cancelled {
         free_ask(mut m.sim, index)
         return 0
@@ -128,9 +127,9 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
         reject_uncollected(mut m.sim, index)
         return 0
     }
-    if in_group {
-        if is_live(m.sim, ask.link / 2) { return 0 }
-        if collects(m.sim, ask.link / 2) && !ask.refused {
+    if in_group && ear_of(m.sim, ask.link) != link_to(m.sim, ask.pid) {
+        if leads_to(m.sim, ask.link, .Awaited) { return 0 }
+        if leads_to(m.sim, ask.link, .Collecting) && !ask.refused {
             keep(mut m.sim, index)
             return 0
         }
@@ -144,8 +143,9 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
 // that has gone back to the request since then hears of it. It is granted a unit that is no
 // longer good, as in SimPy.
 priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64, ask: Ask) -> u64 {
+    let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
     spend(mut m.sim, index)
-    if ask.link != link_to(m.sim, ask.pid) { return 0 }
+    if !heard { return 0 }
     let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
     m.sim.delivered = index
     let n = m.step(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
@@ -164,24 +164,25 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
         after_store_ask(mut m.sim, ask)
     }
     let result = result_of(m.sim, ask, Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index })
-    if ask.link % 2 == 1 { member_happened(mut m.sim, ask.link / 2) }
-    if ask.kind == AskKind.Get && !m.sim.lives[ask.pid].ended {
-        if ask.link % 2 == 1 && collects(m.sim, ask.link / 2) {
+    if ask.link % 2 == 1 { tell_conditions(mut m.sim, ask.link) }
+    let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
+    if ask.kind == AskKind.Get && !heard && !m.sim.lives[ask.pid].ended {
+        if leads_to(m.sim, ask.link, .Collecting) {
             park(mut m.sim, index)
-            if !is_live(m.sim, ask.link / 2) { keep(mut m.sim, index) }
+            if !leads_to(m.sim, ask.link, .Awaited) { keep(mut m.sim, index) }
             return 0
         }
         // In SimPy the item can still be had from the get.
-        if ask.link != link_to(m.sim, ask.pid) && !ask.refused {
+        if !ask.refused {
             park(mut m.sim, index)
             keep(mut m.sim, index)
             m.sim.asks[index].link = UNHEARD
-            if ask.link % 2 == 1 { drop_member(mut m.sim, ask.link / 2) }
+            leave_conditions(mut m.sim, ask.link)
             return 0
         }
     }
     free_ask(mut m.sim, index)
-    if ask.link != link_to(m.sim, ask.pid) { return 0 }
+    if !heard { return 0 }
     m.wake(e, ask.pid, result)
 }
 
@@ -196,12 +197,12 @@ priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<
         let slot = signal_at(m.sim, line).first
         if slot == NOTHING { break n }
         let l = m.sim.listeners[slot]
-        let news = news_for(m.sim, l, slot)
+        let news = news_for(m.sim, l)
         step_out(mut m.sim, slot)
         free_listener(mut m.sim, slot)
         if l.link % 2 == 1 {
-            member_happened(mut m.sim, l.link / 2)
-            drop_member(mut m.sim, l.link / 2)
+            tell_conditions(mut m.sim, l.link)
+            leave_conditions(mut m.sim, l.link)
             continue(n)
         }
         if l.link != link_to(m.sim, l.owner) { continue(n) }
@@ -214,10 +215,10 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
     let g = m.sim.groups[index]
     m.sim.groups[index].state = .Over
     let given_up = g.state == GroupState.Dropped
-    if g.link % 2 == 1 && !given_up { member_happened(mut m.sim, g.link / 2) }
+    if !given_up { tell_conditions(mut m.sim, g.link) }
     // Once the process has been told, it does not come back for what it has not collected.
-    let told = !given_up && g.link == link_to(m.sim, g.owner)
-    if told { m.sim.groups[index].link = NO_LINK }
+    let told = !given_up && ear_of(m.sim, g.link) == link_to(m.sim, g.owner)
+    if told { stop_listening(mut m.sim, index) }
     settle(mut m.sim, index)
     if !told { return 0 }
     m.wake(e, g.owner, .Met { ticket: Ticket { kind: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
@@ -237,7 +238,7 @@ priv fn Model.wake_ready<P: Process + std.Storable + ?Discard>(mut m: Model<P>, 
         let l = m.sim.listeners[slot]
         free_listener(mut m.sim, slot)
         if l.state != ListenState.Due || l.link != link_to(m.sim, l.owner) { continue(n) }
-        continue(n + m.step(e, l.owner, news_for(m.sim, l, slot)))
+        continue(n + m.step(e, l.owner, news_for(m.sim, l)))
     }
 }
 
@@ -349,9 +350,9 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     let waiting: Vec<bool> = Vec.filled(sim.spawned, false)
     for ask in sim.asks {
         let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
-        let heard = ask.link == link_to(sim, ask.pid)
+        let heard = ear_of(sim, ask.link) == link_to(sim, ask.pid)
         // The grant of a unit wakes the process unless a condition keeps the unit for it.
-        let loud = ask.kind == AskKind.Unit && (ask.link % 2 == 0 || ask.refused || !collects(sim, ask.link / 2))
+        let loud = ask.kind == AskKind.Unit && (ask.refused || !leads_to(sim, ask.link, .Collecting))
         if (pending && (loud || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
     }
     for l in sim.listeners {
@@ -359,7 +360,7 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     }
     for g in sim.groups {
         let undecided = g.state == GroupState.Open || g.state == GroupState.Fired
-        if undecided && g.link == link_to(sim, g.owner) { waiting[g.owner] = true }
+        if undecided && ear_of(sim, g.link) == link_to(sim, g.owner) { waiting[g.owner] = true }
     }
     loop {
         let .Some(e) = next_entry(mut sim.cal) else { break }
@@ -367,7 +368,7 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
         if e.stop { continue }
         let pid = e.event.target
         if kind == KIND_START || kind == KIND_INTERRUPTED { waiting[pid] = true }
-        if kind == KIND_HELD && sim.hold_links[e.slot] == link_to(sim, pid) { waiting[pid] = true }
+        if kind == KIND_HELD && ear_of(sim, sim.hold_links[e.slot]) == link_to(sim, pid) { waiting[pid] = true }
     }
     // An ended process is never woken again, whatever it left behind.
     for i in 0..sim.lives.len() {
@@ -411,7 +412,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

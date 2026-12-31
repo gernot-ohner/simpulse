@@ -10,11 +10,11 @@ priv const WITH_UNIT: u64 = 3
 @derive(Copy, Eq)
 priv enum Whimsy {
     // Uses a member of `a & b` for another condition and then goes back to `a & b`.
-    RobAndReturn,
+    ShareAndReturn,
     // The same, but goes back to the condition around `a & b`.
-    RobInnerAndReturn,
+    ShareInnerAndReturn,
     // Uses an inner condition for another one while the outer one can still be met.
-    RobGroup,
+    ShareGroup,
     // Puts a request that was granted in a condition into another one.
     Regroup,
     // Leaves a request between its grant and the event of the grant, and goes back.
@@ -42,11 +42,11 @@ impl Process for Fickle {
                 let b = sim.hold(pid, if whimsy == Whimsy.LeaveAndReturn { 2.0 } else { 9.0 })
                 let any = whimsy == Whimsy.CancelOpen || whimsy == Whimsy.CancelFired
                 let on = if any { sim.any_of(pid, [a, b]) } else { sim.all_of(pid, [a, b]) }
-                if whimsy == Whimsy.RobInnerAndReturn || whimsy == Whimsy.RobGroup {
+                if whimsy == Whimsy.ShareInnerAndReturn || whimsy == Whimsy.ShareGroup {
                     // From here on `a` is the inner condition.
                     let inner = on
                     on = sim.any_of(pid, [inner, sim.hold(pid, 20.0)])
-                    return Fickle.Waiting { whimsy, a: if whimsy == Whimsy.RobGroup { inner } else { a }, b, on }
+                    return Fickle.Waiting { whimsy, a: if whimsy == Whimsy.ShareGroup { inner } else { a }, b, on }
                 }
                 if whimsy == Whimsy.CancelOpen {
                     assert sim.cancel(on)
@@ -63,15 +63,15 @@ impl Process for Fickle {
                     return Fickle.Done
                 }
                 match whimsy {
-                    .RobAndReturn => {
+                    .ShareAndReturn => {
                         sim.any_of(pid, [b])
-                        assert !sim.rejoin(on)
+                        assert sim.rejoin(on)
                     }
-                    .RobInnerAndReturn => {
+                    .ShareInnerAndReturn => {
                         sim.any_of(pid, [b])
-                        assert !sim.rejoin(on)
+                        assert sim.rejoin(on)
                     }
-                    .RobGroup => { sim.any_of(pid, [a]) }
+                    .ShareGroup => { sim.any_of(pid, [a]) }
                     .Regroup => {
                         sim.all_of(pid, [a, a, sim.hold(pid, 2.0)])
                         return Fickle.Again { a }
@@ -125,9 +125,9 @@ priv fn whim(whimsy: Whimsy, at: f64) -> Model<Fickle> {
     m
 }
 
-test "a process cannot go back to a condition after using its members for another one" {
-    for whimsy in [Whimsy.RobAndReturn, Whimsy.RobInnerAndReturn, Whimsy.RobGroup] {
-        assert fault_of(whim(whimsy, 0.5)) == .Some(ModelError.TicketInUse { pid: 0 })
+test "a process can use the members of a condition for another one and go back to it" {
+    for whimsy in [Whimsy.ShareAndReturn, Whimsy.ShareInnerAndReturn, Whimsy.ShareGroup] {
+        assert moments(Model.finish(whim(whimsy, 0.5))?) == "1@9.0 "
     }
 }
 

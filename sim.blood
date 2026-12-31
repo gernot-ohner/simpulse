@@ -70,9 +70,6 @@ pub enum ModelError {
     FiredTwice { signal: u64 },
     /// `signal` is the index of a signal that the model does not have.
     UnknownSignal { signal: u64 },
-    /// Process `pid` put a wait into a condition while it was waiting for another condition
-    /// with it, or went back to a condition whose members it had used for another one.
-    TicketInUse { pid: u64 },
     /// `Sim.get_where` was given a filter for store `store`, which is not a filter store.
     NoFilters { store: u64 },
     /// `Sim.request_with` named a resource without priorities.
@@ -136,7 +133,7 @@ pub linear struct Sim {
     priv spawned: u64,
     // By pid.
     priv lives: Vec<Life>,
-    // By the calendar slot of a hold: who hears of it; see `link_to`. The entry of any other
+    // By the calendar slot of a hold: who hears of it; see link.blood. The entry of any other
     // slot means nothing.
     priv hold_links: Vec<u64>,
     priv blows: std.VecDeque<Blow>,
@@ -171,13 +168,16 @@ pub linear struct Sim {
     priv ready: std.VecDeque<u64>,
     priv groups: Vec<Group>,
     priv free_groups: Vec<u64>,
+    // For waits in more than one condition; see link.blood.
+    priv forks: Vec<Fork>,
+    priv free_forks: Vec<u64>,
     // Set by `Model.finish`: units released from then on wake nobody and are counted.
     priv closing: bool,
     priv reclaimed: u64,
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.

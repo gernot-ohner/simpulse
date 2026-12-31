@@ -8,7 +8,7 @@ Numbers in brackets, as in (1.5), are the rules of `docs/simpy-semantics.md`, ea
 
 In SimPy a process waits for exactly one event, its target. Events exist independently of who waits for them: a process that stops waiting is taken off the event's callback list, and the event happens anyway.
 
-In simpulse a process asks for things in a step and is woken for each. M3 keeps that and gives every request for a wake a name, the **ticket**. A ticket names an event; a **link** says who hears of it: the process itself, a condition the ticket is part of, or nobody. All of M3 is operations on links.
+In simpulse a process asks for things in a step and is woken for each. M3 keeps that and gives every request for a wake a name, the **ticket**. A ticket names an event; a **link** says who hears of it: the process itself, conditions the ticket is part of, or nobody. All of M3 is operations on links (`link.blood`).
 
 ```
 pub struct Ticket { .. }                      // Copy, Eq
@@ -84,7 +84,11 @@ A SimPy process is an event that happens when its generator returns. A state mac
 
 `any_of` and `all_of` take tickets and return a ticket. The members then report to the condition and no longer wake the process. When the condition is decided it makes a normal event of its own, so the process is woken one event later than the member that decided it, and what happens in between counts (5.1, 5.3). On `Met` the process asks `sim.happened(t)` about each member; that is SimPy's `t in result`, and false for a request that is granted but not processed (5.4). Nothing is cancelled (5.8). Members that are over already count at once, and the condition still costs its event (5.6). simpulse cannot tell a wait that has happened from one that was given up, so a request that was cancelled in the queue counts too, where in SimPy it never happens; one without members is met at once (5.7). A ticket given twice is met by one event, as in SimPy (5.5).
 
-Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way keeps its record of 72 bytes, so that `happened` never says it was met. An interrupt detaches the process and leaves the condition alone (5.14); the process may go back to it with `rejoin`, or use its members for another condition, but not both (`TicketInUse`).
+Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way keeps its record of 48 bytes, so that `happened` never says it was met. An interrupt detaches the process and leaves the condition alone (5.14). The process may go back to it with `rejoin`, wait for one of its members alone, an inner condition too, use members in a new condition, and do all of this one after the other.
+
+A ticket can be in several conditions, as in `(a & b) | (a & c)` (case `05_condition_shared_operands`). They hear of it in the order in which it joined them, and the process, if it waits for the ticket itself, after them. Most tickets have one listener, so the link is one number; a ticket in more than one condition has a chain of small records behind it (`Fork`), which are used again as soon as the conditions are over. Waiting for a signal is different, because its waiters are told in the order in which they came, whoever they belong to: such a ticket has one place in the line for each condition and one for the process.
+
+As in SimPy, a condition that the process has turned away from is still alive. If it is met first, it kills its inner conditions, even one that the process has gone back to (case `05_condition_back_to_a_part`). `sim.cancel(condition)` prevents that, and SimPy has no such call: a condition that is given up before it is decided does nothing any more, and its inner conditions live on. If it has been decided, its event is on the list, and the inner ones die when that is executed (case `05_condition_outer_triggered_inner_taken`). A process can also wait for a condition that is dead. As in SimPy it waits until an interrupt gets it out, and what the condition has collected is still there then (case `05_condition_dead_inner_with_unit`).
 
 A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`, and an item waits for `sim.collect_item(t)`. A request that lost an `any_of` is again the process's own: leave it or be woken by it. Reneging is then
 
@@ -194,7 +198,6 @@ Differential operations: put and get on all three kinds with a capacity of 2 and
 Constructs of SimPy that simpulse does not have:
 
 - **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
-- **One ticket in two conditions that the process waits for**, as in `(a & b) | (a & c)`. A ticket reports to one place. For a signal or the end of a process the model waits twice, which gives two tickets; for a hold or a request it is the model error `TicketInUse`.
 - **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
 - `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
 
