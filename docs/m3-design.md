@@ -120,7 +120,9 @@ The price is memory. A process that is interrupted again and again and never goe
 
 ## 3. What the traces show
 
-The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside). Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `either` (`request | timeout`), `both` (`signal & timeout`, or that `| timeout`), `pair` (two requests at once). An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
+The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interrupted, 5 signalled, 6 ended, 7 met, 8 preempted, 9 filled, 10 drawn, 11 stored, 12 got. `detail` is the signal, the ended process, or for an interrupt the pid of the sender plus one (0: from outside), for a preemption the pid of the winner. Events that wake nobody are not written, as for releases in M2. The differential log gets an entry for every wake of a process and for every action, so that the order of all steps is compared and not only that of grants. New operations: `race` (request and hold, first wake cancels the other), `interrupt`, `fire`, `wait`, `await end`, `either` (`request | timeout`), `both` (`signal & timeout`, or that `| timeout`), `pair` (two requests at once). An interrupted process gives its wait up, in either way, or goes back to it, depending on the cause.
+
+The models without rivals also have two or three *knotters* and a process that interrupts them (`differential/knots.blood`, class `Knot` in `model.py`). A knotter keeps what it asks for, old tickets included, and ties random conditions out of it: conditions in conditions, one ticket in several, members that are over, requests, gets and fills inside an inner condition. After an interrupt it goes back to the condition, to one of its members or to an older one, at once or after a pause, or ties a new one. On the library as it was reviewed (7a20691), 228 of the first 1,000 of these models differ from SimPy.
 
 ## 4. What the later types stand on
 
@@ -200,6 +202,15 @@ Constructs of SimPy that simpulse does not have:
 - **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
 - **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
 - `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
+
+Places where a model that has the same calls can still behave differently:
+
+- The grant of a request that nobody waits for wakes the process (section 2, rule 2.4). That is a request that an interrupt took the process away from, or one that lost an `any_of` of which the process has been told. SimPy lets it happen unheard.
+- What has been collected is lost when the process has been told of it and does nothing in that step. In SimPy it lives as long as the event object.
+- An item of a get that was cancelled too late, and that nobody hears of, is dropped. In SimPy the event still has it.
+- A request, a hold or a wait for a signal that was cancelled counts as over when a condition is made of it afterwards (5.6). In SimPy a cancelled request never happens, and the other two cannot be cancelled.
+- A process that `sim.end` ends from outside before its start makes its end event at once, not when its start would have come.
+- A ticket of another model is noticed (`UnknownTicket`) only if this one has no record at its place. Otherwise it counts as a ticket of something that is over, or is mistaken for one with the same serial number.
 
 Where SimPy loses something without a word, simpulse reports it. These behaviours are listed in `docs/simpy-suspected-bugs.md`:
 
