@@ -10,6 +10,8 @@ import simpy
 MASK = (1 << 64) - 1
 HOLD, REQUEST, RELEASE, RACE, INTERRUPT = 0, 100, 200, 300, 400
 FIRE, WAIT, AWAIT, EITHER, BOTH, PAIR = 500, 600, 700, 800, 900, 1000
+FILL, DRAW, FILL_RACE, DRAW_RACE, FILL_EITHER, DRAW_EITHER, SWAP = range(2000, 2700, 100)
+TANK_LEVEL = 2
 # Operations on stores; the top of stores.blood says how they are coded.
 STORE_WAIT, STORE_RACE, STORE_EITHER, STORE_PAIR, DEALS = 3000, 3100, 3200, 3300, 10000
 
@@ -37,6 +39,8 @@ class Gen:
         if other == 4:
             signal = self.pick(3)
             program.append(BOTH + 10 * signal + self.pick(8))
+        if self.pick(4) == 0:
+            self.pour(program)
         d = self.pick(6)
         if d < 4:
             program.append(HOLD + d)
@@ -90,6 +94,12 @@ class Gen:
             yield DEALS * self.new_item(which % 3) + STORE_EITHER + 10 * which + 4
         for i in range(18):
             yield STORE_EITHER + 10 * (3 + i // 6)
+
+    def pour(self, program):
+        way = self.pick(7)
+        amount = 1 + self.pick(4)
+        digit = 1 + self.pick(4) if way == 6 else self.pick(8) if way > 1 else 0
+        program.append(FILL + 100 * way + 10 * amount + digit)
 
     def take(self, program, resource):
         way = self.pick(4)
@@ -197,6 +207,7 @@ def run(capacities, programs):
     env = simpy.Environment()
     resources = [simpy.Resource(env, capacity=units) for units in capacities]
     signals = [env.event() for _ in range(3)]
+    tank = simpy.Container(env, capacity=5, init=TANK_LEVEL)
     stores = [kind(env, room) for room in (2, 8) for kind in (simpy.Store, simpy.FilterStore, simpy.PriorityStore)]
     processes = []
     log = []
@@ -355,6 +366,52 @@ def run(capacities, programs):
                 else:
                     note(f"?{(pair[0] in result) + 2 * (pair[1] in result)}")
                     held[r], held[(r + 1) % 3] = pair
+            elif kind in (FILL, DRAW, FILL_RACE, DRAW_RACE, FILL_EITHER, DRAW_EITHER):
+                fills = kind in (FILL, FILL_RACE, FILL_EITHER)
+                timed = kind not in (FILL, DRAW)
+                # The order matters if the time limit ends at the instant of the operation.
+                if timed and duration >= 4:
+                    limit = env.timeout(duration % 4)
+                operation = tank.put(r) if fills else tank.get(r)
+                if timed and duration < 4:
+                    limit = env.timeout(duration)
+                if not timed:
+                    yield from wait(operation)
+                    happened = operation.processed
+                elif kind in (FILL_RACE, DRAW_RACE):
+                    winner = yield from wait(First(env, [operation, limit]))
+                    happened = winner is operation
+                else:
+                    result = yield from wait(operation | limit)
+                    if result is not None:
+                        note(f"?c{(operation in result) + 2 * (limit in result)}={tank.level}")
+                        if operation not in result:
+                            operation.cancel()
+                    elif struck == 2:
+                        operation.cancel()
+                    continue
+                if happened:
+                    note(f"{'+' if fills else '-'}c{r}={tank.level}")
+                elif struck is not None and struck % 2 == 0:
+                    if struck == 2:
+                        operation.cancel()
+                else:
+                    note(f"~c{r}={tank.level}")
+                    operation.cancel()
+                    while operation.triggered and not operation.processed:
+                        try:
+                            yield operation
+                            note(f"^c{r}={tank.level}")
+                        except simpy.Interrupt as interrupt:
+                            note(f"!{interrupt.cause}")
+            elif kind == SWAP:
+                pair = [tank.put(r), tank.get(duration)]
+                result = yield from wait(pair[0] & pair[1])
+                if result is not None:
+                    note(f"?c{(pair[0] in result) + 2 * (pair[1] in result)}={tank.level}")
+                elif struck == 2:
+                    for operation in pair:
+                        operation.cancel()
             elif kind == INTERRUPT:
                 if r != pid and processes[r].is_alive:
                     processes[r].interrupt(duration)
@@ -366,12 +423,14 @@ def run(capacities, programs):
     for pid, program in enumerate(programs):
         processes.append(env.process(runner(pid, program)))
     env.run()
-    return "".join(log)
+    return "".join(log) + (f" c={tank.level}" if tank.level != TANK_LEVEL else "")
 
 
 NAMES = {HOLD: "hold {d}", REQUEST: "request r{r}", RELEASE: "release r{r}", RACE: "race r{r} against {d}",
          INTERRUPT: "interrupt p{r} with {d}", FIRE: "fire s{r} with {d}", WAIT: "wait s{r}", AWAIT: "await p{r}",
-         EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next"}
+         EITHER: "either r{r} or {d}", BOTH: "both s{r} and {d}", PAIR: "pair r{r} and the next",
+         FILL: "fill {r}", DRAW: "draw {r}", FILL_RACE: "race fill {r} against {d}", DRAW_RACE: "race draw {r} against {d}",
+         FILL_EITHER: "either fill {r} or {d}", DRAW_EITHER: "either draw {r} or {d}", SWAP: "fill {r} and draw {d}"}
 
 
 def describe_ask(r, deal):

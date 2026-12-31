@@ -1,8 +1,8 @@
 namespace simpulse
 
 // What the later types stand on: the parts of the kernel that deliver a preemption and the
-// result of an operation on a container or a store. The types themselves are not built, so a
-// process here plays the part of one and serves its own ask.
+// result of an operation on a container or a store. A process here plays the part of such a
+// type and serves its own ask.
 
 priv const STRUCK_AT: u64 = 1
 priv const SERVED_AT: u64 = 2
@@ -108,9 +108,10 @@ impl Process for Actor {
 
 priv fn staged(plot: Plot, kind: AskKind) -> Report fails { ModelError } {
     let m = Model.new<Actor>()
-    // The store that the asks name; its queues stay empty.
-    m.sim.add_store(1)
     m.sim.trace.start()
+    // The event of an operation looks at the queues of its container or its store.
+    m.sim.add_store(1)
+    let _ = m.sim.add_container(5.0, 0.0)
     m.spawn(Actor.Asking { plot, kind })
     if plot == Plot.Interrupted || plot == Plot.Returning || plot == Plot.Forsaken { m.spawn(Actor.Interrupter) }
     m.run()
@@ -187,20 +188,16 @@ test "a preemption takes the process away from its hold and says who did it" {
 
 // Every function of a type that is not built ends the run with the same error.
 test "the types that are not built say so" {
-    for i in 0..6 {
+    for i in 0..3 {
         let m = Model.new<Actor>()
-        let c = ContainerId { index: 0 }
         m.spawn(Actor.Gone)
         match i {
             0 => { assert m.sim.in_use(m.sim.add_priority_resource(1)) == 0 }
             1 => { assert m.sim.in_use(m.sim.add_preemptive_resource(1)) == 0 }
-            2 => {
+            _ => {
                 let r = m.sim.add_resource(1)
                 m.sim.request_with(r, 0, 3, true)
             }
-            3 => { assert m.sim.level(m.sim.add_container(5.0, 1.0)) == 1.0 }
-            4 => { m.sim.fill(c, 1.0, 0) }
-            _ => { m.sim.draw(c, 1.0, 0) }
         }
         m.run()
         assert fault_of(move m) == .Some(ModelError.NotBuilt)

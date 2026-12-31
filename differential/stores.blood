@@ -145,11 +145,11 @@ priv fn begin_trade(code: u64, pid: u64, mut sim: simpulse.Sim) -> Pending {
     }
 }
 
-priv const GOT: u64 = 9
-priv const PUT: u64 = 10
+priv const GOT: u64 = 14
+priv const PUT: u64 = 15
 // The operation came too late to be cancelled. What it was comes next.
-priv const LATE: u64 = 11
-priv const TIRED: u64 = 12
+priv const LATE: u64 = 16
+priv const TIRED: u64 = 17
 
 priv fn note_got(at: u64, which: u64, item: simpulse.Item, mut sim: simpulse.Sim) {
     sim.observe(at, entry(GOT, which, item.key.to_u64()) + (DEALS * item.handle).to_f64())
@@ -179,7 +179,7 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
     let digit = code % 10
     let form = code % DEALS / 100 * 100
     let is_put = code / DEALS % 10 == 4
-    if pending is .Late { ask } {
+    if pending is .LateTrade { ask } {
         if wake is .Interrupted { cause, .. } {
             sim.observe(at, entry(STRUCK, 0, cause.to_u64()))
             assert sim.rejoin(ask)
@@ -209,7 +209,7 @@ priv fn answer_trade(pending: Pending, wake: simpulse.Wake, code: u64, at: u64, 
         .Held { ticket } => {
             assert form == STORE_RACE && ticket == second
             sim.observe(at, entry(TIRED, which, 0))
-            if !sim.cancel(first) { return .Late { ask: first } }
+            if !sim.cancel(first) { return .LateTrade { ask: first } }
         }
         .Met { ticket } => {
             assert ticket == on
