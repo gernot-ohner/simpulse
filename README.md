@@ -10,7 +10,7 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2) 
 
 - M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](docs/spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](spike/README.md).
 - M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
-- M2 is built on the branch `m2-process-layer`. It has processes, a first-in-first-out `Resource`, and an example. The waiting times of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and the exact metamorphic relations built so far pass.
+- M2 is complete and merged into `main`. It has processes, a first-in-first-out `Resource`, and an example. The waiting times of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and the exact metamorphic relations built so far pass.
 - M3 to M5 have not been started.
 
 ## The kernel
@@ -129,7 +129,7 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 | --- | --- |
 | M0 | Feasibility spike on the open questions (done) |
 | M1 | Event-scheduling core, naive reference kernel, trace (done) |
-| M2 | Process layer and `Resource` (built, on `m2-process-layer`) |
+| M2 | Process layer and `Resource` (complete) |
 | M3 | Remaining resource types, interrupts, condition events, SimPy harness |
 | M4 | Generator, variates, statistics |
 | M5 | Experiment runner, model checking of protocols, examples, WebAssembly build |
