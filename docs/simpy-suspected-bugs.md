@@ -6,6 +6,7 @@ While recording SimPy's behaviour for the parity work ([simpy-semantics.md](simp
 
 | Upstream | Entries |
 | --- | --- |
+| Not searched for | 19 |
 | Not found anywhere | 3, 5, 8, 9, 10, 13, 14, 15, 18, and half of 1 and of 4 |
 | Known, still open | 2, 6, 17 |
 | Known, closed without a change | 7, 11 |
@@ -13,7 +14,7 @@ While recording SimPy's behaviour for the parity work ([simpy-semantics.md](simp
 
 The rule numbers refer to simpy-semantics.md, which gives SimPy's source lines. Not checked: commit messages (GitLab's rate limit) and the pull requests of SimPy's former Bitbucket home. Issues 154, 162 and 179 are not publicly listed. A search that finds nothing is weak evidence that nothing exists.
 
-simpulse's position (decided 30 December 2026): where simpulse has the construct, it copies SimPy's order of events exactly, so that the differential tests stay strict. Where SimPy silently loses a unit or an item, simpulse cannot do so, because a unit is a linear value: the loss is reported (`Report.units_reclaimed`, or a model error). The M3 design note records the details per construct.
+simpulse's position (decided 30 December 2026): where simpulse has the construct, it copies SimPy's order of events exactly, so that the differential tests stay strict. Where SimPy silently loses a unit of a resource, simpulse cannot do so, because a unit is a linear value: the loss is reported (`Report.units_reclaimed`, or a model error). Items of a store and amounts of a container are not linear; where SimPy loses them (entry 7), simpulse loses them too, and nothing reports it. The M3 design note records the details per construct.
 
 ## Likely bugs
 
