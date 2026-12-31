@@ -1,0 +1,94 @@
+/// Models that exercise the parts of the kernel which `examples/queue` does not use; see
+/// docs/performance.md.
+namespace bench
+
+/// A queue whose customers have limited patience. A source creates the customers; each asks
+/// for the only server and waits for `request | timeout`. Customers arrive twice as fast as
+/// they can be served, so about half of them give up. A customer notes when its waiting ends,
+/// under twice its number if it is served and one more if it gives up.
+pub linear enum Guest {
+    /// Customers `next` and later are still to come.
+    Door { next: u64, count: u64, server: simpulse.ResourceId, draws: simpulse.SeriesId },
+    Arriving { id: u64, patience: f64, service: f64, server: simpulse.ResourceId },
+    Waiting { id: u64, ask: simpulse.Ticket, limit: simpulse.Ticket, service: f64 },
+    Serving { unit: simpulse.Unit },
+    Done,
+}
+
+impl simpulse.Process for Guest {
+    fn step(move g: Guest, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Guest>) -> Guest {
+        match move g {
+            .Door { next, count, server, draws } => {
+                let i = next
+                if wake != simpulse.Wake.Start {
+                    let patience = sim.series_value(draws, 3 * i + 1)
+                    let service = sim.series_value(draws, 3 * i + 2)
+                    sim.spawn(mut born, Guest.Arriving { id: i, patience, service, server })
+                    i += 1
+                }
+                if i == count { return Guest.Done }
+                sim.hold(pid, sim.series_value(draws, 3 * i))
+                Guest.Door { next: i, count, server, draws }
+            }
+            .Arriving { id, patience, service, server } => {
+                let ask = sim.request(server, pid)
+                let limit = sim.hold(pid, patience)
+                sim.any_of(pid, [ask, limit])
+                Guest.Waiting { id, ask, limit, service }
+            }
+            .Waiting { id, ask, limit, service } => match sim.collect_for(ask) {
+                .Some(unit) => {
+                    sim.cancel(limit)
+                    sim.observe(2 * id, sim.now())
+                    sim.hold(pid, service)
+                    Guest.Serving { unit }
+                }
+                .None => {
+                    sim.leave(ask)
+                    sim.observe(2 * id + 1, sim.now())
+                    Guest.Done
+                }
+            },
+            .Serving { unit } => {
+                sim.release(move unit)
+                Guest.Done
+            }
+            .Done => Guest.Done
+        }
+    }
+
+    fn close(move g: Guest, pid: u64, mut sim: simpulse.Sim) {
+        match move g {
+            .Serving { unit } => sim.release(move unit),
+            .Door { .. } => {}
+            .Arriving { .. } => {}
+            .Waiting { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+/// The model with `n` customers, ready to run.
+pub fn new_renege(n: u64, seed: u64) -> simpulse.Model<Guest> {
+    let draws: Vec<f64> = []
+    let state = seed
+    for _ in 0..n {
+        // Gap 1 to 4, patience 5 to 24, service 1 to 9: whole numbers, so that many events
+        // fall on the same time.
+        state = lcg(state)
+        draws.push(((state >> 33) % 4).to_f64() + 1.0)
+        state = lcg(state)
+        draws.push(((state >> 33) % 20).to_f64() + 5.0)
+        state = lcg(state)
+        draws.push(((state >> 33) % 9).to_f64() + 1.0)
+    }
+    let m = simpulse.Model.new<Guest>()
+    let server = m.sim.add_resource(1)
+    let series = m.sim.add_series(draws)
+    m.spawn(Guest.Door { next: 0, count: n, server, draws: series })
+    m
+}
+
+// Knuth's 64-bit linear congruential generator, which is meant to wrap.
+@overflow(wrap)
+priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }

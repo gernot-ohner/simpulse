@@ -1,0 +1,48 @@
+namespace bench
+
+// Runs a model with its trace on and folds everything that a run leaves behind into one
+// number: the text of the trace, the time and the counts of the report, and the observations
+// with the bits of their times and values.
+priv fn checksum<P: simpulse.Process + std.Storable + ?Discard>(move m: simpulse.Model<P>) -> u64 fails { simpulse.ModelError } {
+    m.sim.trace.start()
+    m.run()
+    let rep = simpulse.Model.finish(move m)?
+    assert rep.trace.len() > 0
+    let h = std.hash.Xxh64.new(0)
+    h.update(rep.trace)
+    let now = std.f64.to_bits(rep.now)
+    let events = rep.events
+    let unfinished = rep.unfinished
+    let reclaimed = rep.units_reclaimed
+    h.update("$now $events $unfinished $reclaimed\n")
+    for o in rep.observations {
+        let time = std.f64.to_bits(o.time)
+        let key = o.key
+        let value = std.f64.to_bits(o.value)
+        h.update("$time $key $value\n")
+    }
+    h.finish()
+}
+
+// The model that `queue.run` makes for `n` customers. That function does not hand out its trace.
+priv fn new_queue(n: u64) -> simpulse.Model<queue.Actor> {
+    let gaps: Vec<f64> = []
+    let services: Vec<f64> = []
+    let state: u64 = 7
+    for _ in 0..n {
+        state = lcg(state)
+        gaps.push(((state >> 33) % 10).to_f64() + 1.0)
+        state = lcg(state)
+        services.push(((state >> 33) % 9).to_f64() + 1.0)
+    }
+    queue.new_model(gaps, services)
+}
+
+// The numbers were written down before the first change of docs/performance.md, and the kernel with
+// the fixes of the M3 reviews gave the same ones before it was tuned. A change that is meant to make
+// the kernel faster must not alter them.
+test "the benchmarks leave the traces and reports that they left before the kernel was tuned" {
+    assert checksum(new_queue(2000))? == 12344050992650252763
+    assert checksum(new_renege(2000, 7))? == 9874067550231108952
+    assert checksum(new_fanout(20, 100))? == 8965941508586751707
+}

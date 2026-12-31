@@ -1,0 +1,93 @@
+namespace bench.single
+
+/// Processes that do one thing over and over, to find out what it costs.
+@derive(Copy)
+pub enum Drill {
+    /// Holds `left` more times.
+    Holding { left: u64 },
+    /// Creates a process that does nothing in each step, `left` more times.
+    Creating { left: u64 },
+    /// Asks for a free unit, `left` more times.
+    Asking { left: u64, r: simpulse.ResourceId },
+    Done,
+}
+
+impl simpulse.Process for Drill {
+    fn step(move d: Drill, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Drill>) -> Drill {
+        match d {
+            .Holding { left } => {
+                if left == 0 { return Drill.Done }
+                sim.hold(pid, 1.0)
+                Drill.Holding { left: left - 1 }
+            }
+            .Creating { left } => {
+                if left == 0 { return Drill.Done }
+                // The new process does the same with one less, and this one is done.
+                sim.spawn(mut born, Drill.Creating { left: left - 1 })
+                Drill.Done
+            }
+            .Asking { left, r } => {
+                match sim.collect() {
+                    .Some(unit) => sim.release(move unit),
+                    .None => {}
+                }
+                if left == 0 { return Drill.Done }
+                sim.request(r, pid)
+                Drill.Asking { left: left - 1, r }
+            }
+            .Done => Drill.Done
+        }
+    }
+
+    fn close(move d: Drill, pid: u64, mut sim: simpulse.Sim) {
+        match d {
+            .Holding { .. } => {}
+            .Creating { .. } => {}
+            .Asking { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+/// One process that holds `n` times.
+pub fn new_holds(n: u64) -> simpulse.Model<Drill> {
+    let m = simpulse.Model.new<Drill>()
+    m.spawn(Drill.Holding { left: n })
+    m
+}
+
+/// `n` processes, each of which creates the next one.
+pub fn new_spawns(n: u64) -> simpulse.Model<Drill> {
+    let m = simpulse.Model.new<Drill>()
+    m.spawn(Drill.Creating { left: n })
+    m
+}
+
+/// One process that asks `n` times for a free unit, collects it and gives it back.
+pub fn new_requests(n: u64) -> simpulse.Model<Drill> {
+    let m = simpulse.Model.new<Drill>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Drill.Asking { left: n, r })
+    m
+}
+
+/// blood run bench.single.main -- hold|spawn|request N
+///
+/// A program of its own, because models in one program change each other's machine code.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let name = if args.len() > 0 { args[0].clone() } else { "" }
+    let n = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 100000 }
+    let m = match name {
+        "hold" => new_holds(n),
+        "spawn" => new_spawns(n),
+        "request" => new_requests(n),
+        _ => {
+            std.sys.Stdio.eprintln("usage: single hold|spawn|request [N]")
+            return 1u8
+        }
+    }
+    m.run()
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    if done.is_ok() { 0u8 } else { 1u8 }
+}

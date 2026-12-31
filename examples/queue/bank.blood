@@ -79,6 +79,16 @@ pub struct Outcome {
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 
+/// The model with one customer for each gap between arrivals, ready to run.
+pub fn new_model(move gaps: Vec<f64>, move services: Vec<f64>) -> simpulse.Model<Actor> {
+    let m = simpulse.Model.new<Actor>()
+    let server = m.sim.add_resource(1)
+    let gap_series = m.sim.add_series(gaps)
+    let service_series = m.sim.add_series(services)
+    m.spawn(Actor.Source { next: 0, gaps: gap_series, services: service_series, server })
+    m
+}
+
 /// Runs `n` customers through the queue. `clock` gives the time in nanoseconds; it is a
 /// parameter so that tests can run without the host clock.
 pub fn run(n: u64, seed: u64, clock: fn() -> u64) -> Outcome {
@@ -91,11 +101,7 @@ pub fn run(n: u64, seed: u64, clock: fn() -> u64) -> Outcome {
         state = lcg(state)
         services.push(((state >> 33) % 9).to_f64() + 1.0)
     }
-    let m = simpulse.Model.new<Actor>()
-    let server = m.sim.add_resource(1)
-    let gap_series = m.sim.add_series(gaps.clone())
-    let service_series = m.sim.add_series(services.clone())
-    m.spawn(Actor.Source { next: 0, gaps: gap_series, services: service_series, server })
+    let m = new_model(gaps.clone(), services.clone())
     let t0 = clock()
     m.run()
     let run_ns = clock() - t0
