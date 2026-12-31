@@ -19,7 +19,7 @@ import {
   nearestStop,
   opensAtLab,
   parseState,
-  PICTURED_MONTH,
+  REPLAY_MODEL,
   RATE_STOPS,
   rateToEvery,
   scenarioOf,
@@ -44,7 +44,7 @@ const byId = (id) => document.getElementById(id);
 const setText = (id, text) => { byId(id).textContent = text; };
 /** A sentence whose numbers stay on the same line as their units. */
 const setSentence = (id, text) => setText(id, text.replace(/(\d) (?=(?:s|min|h)\b)/g, '$1\u00a0'));
-const machines = (count) => `${count} ${count === 1 ? 'machine' : 'machines'}`;
+const serverCount = (count) => `${count} ${count === 1 ? 'server' : 'servers'}`;
 
 /** Calls `run` once, `ms` after the last call. */
 function afterQuiet(ms, run) {
@@ -251,11 +251,11 @@ function showSettings(typing = null) {
     byId(`${name}Every`).dataset.unit = every.unit;
   }
   // Out loud, "per hour" alone would not say what is counted.
-  byId('arrivalRate').setAttribute('aria-label', `Jobs that arrive ${UNITS[unit].per}`);
-  byId('arrivalEvery').setAttribute('aria-label', `One job every so many ${UNITS[byId('arrivalEvery').dataset.unit].word}s`);
-  byId('serviceEvery').setAttribute('aria-label', `Time to run one job, in ${UNITS[byId('serviceEvery').dataset.unit].word}s`);
-  byId('serviceRate').setAttribute('aria-label', `Jobs one machine can run ${UNITS[unit].per}`);
-  showSlider('arrivals-range', RATE_STOPS, settings.arrivalRate, `A job every ${everyText(settings.arrivalRate)}`);
+  byId('arrivalRate').setAttribute('aria-label', `Customers that arrive ${UNITS[unit].per}`);
+  byId('arrivalEvery').setAttribute('aria-label', `Mean time between arrivals in ${UNITS[byId('arrivalEvery').dataset.unit].word}s`);
+  byId('serviceEvery').setAttribute('aria-label', `Service time per customer, in ${UNITS[byId('serviceEvery').dataset.unit].word}s`);
+  byId('serviceRate').setAttribute('aria-label', `Customers one server can serve ${UNITS[unit].per}`);
+  showSlider('arrivals-range', RATE_STOPS, settings.arrivalRate, `A customer every ${everyText(settings.arrivalRate)}`);
   showSlider('service-range', serviceStops(unit), 1 / settings.serviceRate, everyText(settings.serviceRate));
   for (const radio of document.getElementsByName('customers')) radio.checked = Number(radio.value) === settings.customers;
 
@@ -298,7 +298,7 @@ function showLoad() {
   byId('load-bar').classList.toggle('over', !steady);
   setText(
     'load-about',
-    `The work that arrives, as a share of what ${machines(settings.servers)} can handle. ` +
+    `The work that arrives, as a share of what ${serverCount(settings.servers)} can handle. ` +
       `Queueing theory calls the load traffic intensity, ρ\u00a0=\u00a0${load < 10 ? load.toFixed(3) : formatCount(load)}.`,
   );
 
@@ -307,10 +307,10 @@ function showLoad() {
   const enough = smallestStableServers(settings);
   const possible = enough <= LIMITS.servers.max;
   const text = overloadSentence(settings, settings.unit);
-  setText('overload-text', possible ? text : `${text} Even ${LIMITS.servers.max} machines would not keep up.`);
+  setText('overload-text', possible ? text : `${text} Even ${LIMITS.servers.max} servers would not keep up.`);
   byId('overload-fix').hidden = !possible;
   byId('overload-fix').dataset.servers = enough;
-  setText('overload-fix', `Use ${machines(enough)}`);
+  setText('overload-fix', `Use ${serverCount(enough)}`);
 }
 
 /** Reads a number field and either changes the settings or says what is wrong. */
@@ -323,7 +323,7 @@ function readField(id) {
   };
   if (id === 'servers' || id === 'seed') {
     const { min, max } = LIMITS[id];
-    const name = id === 'servers' ? 'number of machines' : 'number';
+    const name = id === 'servers' ? 'number of servers' : 'number';
     if (Number.isSafeInteger(value) && within(LIMITS[id])) accept(id, { [id]: value });
     else reject(id, `Enter a whole ${name} from ${limit(min)} to ${limit(max)}.`, id);
     return;
@@ -432,7 +432,7 @@ function showBusy({ customers }) {
   byId('results').setAttribute('aria-busy', 'true');
   busyTimer = setTimeout(() => {
     byId('progress').classList.add('running');
-    setText('checked', `Simulating ${formatCount(customers)} jobs…`);
+    setText('checked', `Simulating ${formatCount(customers)} customers…`);
     byId('checked').className = 'checked';
   }, BUSY_AFTER_MS);
 }
@@ -596,7 +596,7 @@ function showVerdict({ customers, wakes, ms, oracleMismatches }) {
     ? `All ${formatCount(customers)} simulated waiting times equal an exact calculation`
     : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} simulated waiting times differ from the exact calculation`;
   verdict.replaceChildren(verdictIcon(passed), text);
-  setText('speed', `Simulated and checked in ${formatMilliseconds(ms)} ms: ${formatCount(customers)} jobs, ${formatCount(wakes)} steps.`);
+  setText('speed', `Simulated and checked in ${formatMilliseconds(ms)} ms: ${formatCount(customers)} customers, ${formatCount(wakes)} steps.`);
   if (errors.size > 0) {
     byId('checked').className = 'checked';
     setText('checked', 'Still showing the last run');
@@ -642,8 +642,8 @@ function showStaffing() {
   setSentence(
     'staffing-about',
     rows.length
-      ? `For a job every ${everyText(settings.arrivalRate)}, each taking ${everyText(settings.serviceRate)} to run` +
-          `${keepsUp ? '' : `, ${machines(settings.servers)} cannot keep up`}. Choose a row to simulate it.`
+      ? `For a customer every ${everyText(settings.arrivalRate)}, with a mean service time of ${everyText(settings.serviceRate)}` +
+          `${keepsUp ? '' : `, ${serverCount(settings.servers)} cannot keep up`}. Choose a row to simulate it.`
       : `More than ${LIMITS.servers.max}. The note under “Load” says why.`,
   );
   byId('staffing').classList.toggle('not-run', !keepsUp);
@@ -652,7 +652,7 @@ function showStaffing() {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.servers = row.servers;
-    button.textContent = machines(row.servers);
+    button.textContent = serverCount(row.servers);
     button.setAttribute('aria-pressed', String(row.current));
     const line = tableRow(button, [
       formatDuration(row.meanWait, unit, shown),
@@ -667,15 +667,15 @@ function showStaffing() {
 
 function showNumbers(result, theory, before) {
   const rows = [
-    ['Average wait for a machine', 'meanWait', duration, theory.meanWait],
-    ['Jobs that had to wait', 'waitedFraction', formatPercent, theory.probabilityOfWaiting],
-    ['Average lead time, arrival to finish', 'meanSystemTime', duration, theory.meanSystemTime],
-    ['Time machines were running', 'utilisation', formatPercent, theory.utilisation],
-    ['Longest wait for a machine', 'maxWait', duration],
+    ['Average wait', 'meanWait', duration, theory.meanWait],
+    ['Customers who waited', 'waitedFraction', formatPercent, theory.probabilityOfWaiting],
+    ['Average time in system', 'meanSystemTime', duration, theory.meanSystemTime],
+    ['Server utilisation', 'utilisation', formatPercent, theory.utilisation],
+    ['Longest wait for a server', 'maxWait', duration],
   ];
   setText(
     'numbers-about',
-    'Both averages include the jobs that did not have to wait. ' +
+    'Both averages include the customers who did not have to wait. ' +
       (theory.steady ? 'Theory sets no limit to the longest wait.' : 'An overloaded queue never settles, so theory has no values for it.'),
   );
   setText('numbers-earlier', earlierHeading());
@@ -711,7 +711,7 @@ const clockUnit = () => durationUnit(current.result.endTime, current.unit);
 
 const TABLES = {
   'in-system-figure': ({ result: { inSystem, endTime }, model: { servers }, unit }) => ({
-    headings: ['Simulated time', 'Jobs waiting', 'Jobs running'],
+    headings: ['Simulated time', 'Customers waiting', 'Customers in service'],
     rows: Array.from(inSystem, (n, i) => [
       formatDuration((endTime * i) / (inSystem.length - 1), unit, clockUnit()),
       formatCount(Math.max(0, n - servers)),
@@ -719,14 +719,14 @@ const TABLES = {
     ]),
   }),
   'waits-figure': ({ result, unit }) => ({
-    headings: ['Time since joining the queue', 'Jobs still waiting'],
+    headings: ['Time since joining the queue', 'Customers still waiting'],
     rows: Array.from(stillWaiting(result), (share, i, all = result.waitHistogram.length) => [
       formatDuration((result.histogramMax * i) / all, unit, durationUnit(result.meanWait, unit)),
       formatPercent(share),
     ]),
   }),
   'running-mean-figure': ({ result: { runningMeanWait, customers }, unit }) => ({
-    headings: ['Jobs counted so far', 'Their average wait'],
+    headings: ['Customers counted so far', 'Their average wait'],
     rows: Array.from(runningMeanWait, (mean, i) => [
       formatCount(Math.ceil((customers * (i + 1)) / runningMeanWait.length)),
       formatDuration(mean, unit),
@@ -779,7 +779,7 @@ function showMoment(index) {
   const time = formatDuration((result.endTime * index) / (result.inSystem.length - 1), unit, shown);
   const hidden = drawLane(byId('lane'), { servers: model.servers, inSystem });
 
-  const line = waiting === 0 ? 'No job is waiting' : `${formatCount(waiting)} ${waiting === 1 ? 'job is' : 'jobs are'} waiting`;
+  const line = waiting === 0 ? 'No customer is waiting' : `${formatCount(waiting)} ${waiting === 1 ? 'customer is' : 'customers are'} waiting`;
   const beyond = hidden > 0 ? ` (${formatCount(hidden)} more than fit in the picture)` : '';
   const busiest = index === indexOfMaximum(result.inSystem) ? 'The busiest moment. ' : '';
   const caption = `${busiest}${line}${beyond}, and ${busyWords(serving, model.servers)}.`;
@@ -792,9 +792,9 @@ function showMoment(index) {
 }
 
 function busyWords(serving, all) {
-  if (all === 1) return `the machine is ${serving ? 'running' : 'free'}`;
-  if (serving === all) return `all ${all} machines are running`;
-  return `${serving || 'none'} of the ${all} machines ${serving > 1 ? 'are' : 'is'} running`;
+  if (all === 1) return `the server is ${serving ? 'busy' : 'free'}`;
+  if (serving === all) return `all ${all} servers are busy`;
+  return `${serving || 'none'} of the ${all} servers ${serving > 1 ? 'are' : 'is'} busy`;
 }
 
 let playing = null;
@@ -843,7 +843,7 @@ function connectMoment() {
 const goTo = (part, behavior) => part.scrollIntoView({ behavior, block: 'start' });
 
 // The links of the introduction leave the address alone: it holds the state of the lab.
-for (const link of document.querySelectorAll(':is(.first, .story) a[href^="#"]')) {
+for (const link of document.querySelectorAll(':is(.first, .story, footer) a[href^="#"]')) {
   link.addEventListener('click', (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; // a new tab or window
     event.preventDefault();
@@ -869,11 +869,11 @@ function connectCommand() {
   });
 }
 
-const MONTH_WIDTH = 260; // the picture is drawn this wide and scaled to its place
+const REPLAY_WIDTH = 260; // the picture is drawn this wide and scaled to its place
 const IN_SIGHT = 0.2; // the share of it that has to be on screen for it to move
 
-/** Runs the month in the picture on the engine, once for each number of machines, in a worker of its own. */
-function runMonth(counts) {
+/** Runs the replay in the picture on the engine, once for each number of servers, in a worker of its own. */
+function runReplay(counts) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     const results = [];
@@ -891,24 +891,24 @@ function runMonth(counts) {
       end(reject, event.message);
     });
     counts.forEach((servers, id) => {
-      const { unit: _unit, ...model } = PICTURED_MONTH;
+      const { unit: _unit, ...model } = REPLAY_MODEL;
       worker.postMessage({ id, model: { ...model, servers } });
     });
   });
 }
 
 /**
- * The file has a still picture of the month, recorded from the engine, and it stays when the
- * engine or the motion is not to be had. Otherwise the month is run and played once while it
+ * The file has a still picture of the replay, recorded from the engine, and it stays when the
+ * engine or the motion is not to be had. Otherwise the replay is run and played once while it
  * is on screen, and rests at its longest queue again.
  */
-function connectMonth() {
-  const hosts = [...document.querySelectorAll('.month .lane')];
-  const button = byId('play-month');
+function connectReplay() {
+  const hosts = [...document.querySelectorAll('.replay .lane')];
+  const button = byId('play-replay');
   let results = null;
   let onScreen = false;
   let playing = false;
-  let hour = 0; // of the simulated month
+  let hour = 0; // of the simulated replay
   let shownAt = 0; // when the last frame was drawn
   let frame = null;
 
@@ -918,13 +918,13 @@ function connectMonth() {
       const { inSystem, endTime } = results[i];
       const last = inSystem.length - 1;
       const point = Math.min(last, Math.round((hour / endTime) * last));
-      drawLane(host, { servers: Number(host.dataset.machines), inSystem: inSystem[point] }, MONTH_WIDTH);
+      drawLane(host, { servers: Number(host.dataset.servers), inSystem: inSystem[point] }, REPLAY_WIDTH);
     });
-    setText('month-moment', `${text} ${formatDuration(hour, PICTURED_MONTH.unit, PICTURED_MONTH.unit)}`);
+    setText('replay-moment', `${text} ${formatDuration(hour, REPLAY_MODEL.unit, REPLAY_MODEL.unit)}`);
   };
   const showLongest = () => {
     hour = indexOfMaximum(results[0].inSystem) * step();
-    show('The longest queue, after');
+    show('Longest queue at');
   };
 
   // Asks for frames only while there is something to move.
@@ -946,7 +946,7 @@ function connectMonth() {
   };
   const setPlaying = (on) => {
     playing = on;
-    button.textContent = on ? 'Pause' : 'Play the month';
+    button.textContent = on ? 'Pause' : 'Play both';
     if (on) frame ??= requestAnimationFrame(advance);
   };
   const offerPlaying = () => {
@@ -959,11 +959,11 @@ function connectMonth() {
   };
   const start = async () => {
     try {
-      results = await runMonth(hosts.map((host) => Number(host.dataset.machines)));
+      results = await runReplay(hosts.map((host) => Number(host.dataset.servers)));
     } catch {
       return; // the recorded picture stays; the lab says what is wrong
     }
-    setText('month-source', 'Run in your browser just now.');
+    setText('replay-source', 'Run in your browser.');
     offerPlaying();
     if (!stillness.matches) setPlaying(true);
   };
@@ -977,7 +977,7 @@ function connectMonth() {
     if (!asked) start();
     asked = true;
     if (playing) setPlaying(true);
-  }, { threshold: IN_SIGHT }).observe(document.querySelector('.month'));
+  }, { threshold: IN_SIGHT }).observe(document.querySelector('.replay'));
 }
 
 // ---- Start ----------------------------------------------------------------
@@ -1011,7 +1011,7 @@ const isBaseline = (name) => name === 'pinned' || name === 'before';
 const replaced = link.problems.filter((name) => !isBaseline(name));
 if (replaced.length > 0) {
   // The link's own parameter names mean nothing to a visitor.
-  const plain = { servers: 'machines', served: 'time per job', per: 'time unit', customers: 'jobs' };
+  const plain = { servers: 'servers', served: 'service time', per: 'time unit', customers: 'customers' };
   noteOnLink(`This link had settings the page cannot use (${replaced.map((name) => plain[name] ?? name).join(', ')}). They were replaced; check the settings below.`);
 }
 if (link.problems.some(isBaseline)) noteNoBaseline();
@@ -1023,5 +1023,5 @@ if (opened === 'navigate' && !location.hash && opensAtLab(location.search)) goTo
 document.documentElement.classList.remove('opening');
 flushAddress();
 run();
-connectMonth();
+connectReplay();
 connectCommand();

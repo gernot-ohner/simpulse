@@ -1,34 +1,5 @@
-  <section id="install" aria-labelledby="install-heading" tabindex="-1">
-    <h2 id="install-heading">Add it to your Blood package.</h2>
-    <div>
-      <p>simpulse needs Blood 0.0.28. In the folder of your package, run:</p>
+    <section id="install" aria-labelledby="install-heading" tabindex="-1">
+      <h2 id="install-heading">Install</h2>
       <div class="command"><code id="command">blood pkg add <span>github:gernot-ohner/simpulse@v0.1.0</span> --caps Scheduler</code><button type="button" class="needs-script" id="copy-command">Copy</button></div>
-      <details>
-        <summary>Show a first program</summary>
-        <p>It schedules three events out of order and gets them back in time order.</p>
-        <pre tabindex="0" role="region" aria-label="A first program"><code>namespace app
-
-pub fn order() -&gt; str fails { simpulse.BadDelay } {
-    let c: simpulse.Calendar&lt;f64&gt; = simpulse.Calendar.new()
-    c.schedule(3.0, .Normal, 0, 30)?
-    c.schedule(1.0, .Normal, 0, 10)?
-    c.schedule(2.0, .Normal, 0, 20)?
-    let out = ""
-    loop {
-        match c.step() {
-            .Event(e) =&gt; { out.push("${e.time}:${e.tag} ") }
-            .Stopped =&gt; { break }
-            .Empty =&gt; { break }
-        }
-    }
-    out
-}
-
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.BadDelay } {
-    std.sys.Stdio.write_out(order()?)?
-    std.sys.Stdio.write_out("\n")?
-}</code></pre>
-        <p>It prints <code>1.0:10 2.0:20 3.0:30</code>.</p>
-      </details>
-    </div>
-  </section>
+      <p>simpulse needs Blood 0.0.28. Scheduler lets experiments run on worker tasks.</p>
+    </section>
