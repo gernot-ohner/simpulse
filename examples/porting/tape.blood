@@ -22,11 +22,13 @@ pub fn Tape.draw(t: Tape, mut sim: simpulse.Sim) -> f64 {
     sim.series_value(t.draws, i.to_u64())
 }
 
+/// How many draws have been taken.
+pub fn Tape.taken(t: Tape, sim: simpulse.Sim) -> u64 { t.used.get(sim, 0).to_u64() }
+
 /// Fails if the port has not used up the tape.
 pub fn Tape.expect_empty(t: Tape, sim: simpulse.Sim) fails { DrawsLeft } {
-    let used = t.used.get(sim, 0).to_u64()
     let len = sim.series_len(t.draws)
-    if used < len { fail DrawsLeft { count: len - used } }
+    if t.taken(sim) < len { fail DrawsLeft { count: len - t.taken(sim) } }
 }
 
 /// Reads the text of a tape, one number on each line.

@@ -2,7 +2,8 @@
 # Runs a port and its SimPy original on the same random draws and compares what they print.
 # Called by examples/NAME/compare.sh as: compare.sh NAME "SIZES" [FIRST_SEED [COUNT]]
 # For each seed and each size the original runs first and records its draws; the port reads
-# them. A size is the last argument of both programs, for example the number of customers.
+# them. A size is the last argument of both programs, for example the number of customers; the
+# word "seed" in it stands for the seed.
 # BLOOD and PYTHON choose the tools (defaults: blood, .venv/bin/python), LIMIT the seconds
 # that one run of either side may take (default 20). Exits 1 if a run differs.
 set -euo pipefail
@@ -29,7 +30,8 @@ differ=0
 lines=0
 for ((seed = FIRST; seed < FIRST + COUNT; seed++)); do
     same=1
-    for size in $SIZES; do
+    for size in ${SIZES//seed/$seed}; do
+        : > "$TMP/tape"
         limited "$PYTHON" -I "examples/$NAME/original.py" "$seed" "$TMP/tape" "$size" > "$TMP/simpy" 2> "$TMP/errors" ||
             { tail -n 3 "$TMP/errors" >&2; fail "original.py stopped with an error (seed $seed, size $size)"; }
         # A port that stops with an error differs too.
