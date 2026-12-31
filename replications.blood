@@ -1,0 +1,39 @@
+namespace simpulse
+
+// Running a model several times with independent random numbers. The replications run in
+// turn; running them in parallel is milestone M5.
+
+/// One number for each replication, in the order of the index, with their tally.
+@derive(Eq, Show)
+pub struct Replications {
+    pub values: Vec<f64>,
+    pub tally: Tally,
+}
+
+/// The tally adds the values in the order of the index, so it is the same to the last bit
+/// whatever the order in which the replications ran.
+pub fn Replications.from_values(move values: Vec<f64>) -> Replications {
+    let tally = Tally.from_values(values)
+    Replications { values, tally }
+}
+
+/// The confidence interval for the expected value of a replication.
+pub fn Replications.estimate(r: Replications, level: f64) -> Estimate fails { EstimateError } { r.tally.estimate(level)? }
+
+/// Runs `one(0)`, `one(1)`, up to `one(count - 1)`, in this order. Each call builds a model,
+/// runs it and returns the number of interest, for example the mean wait after the warm-up.
+///
+/// The index is all that tells the replications apart: `one` has to choose its random numbers
+/// by it, and depend on nothing else, for the replications to be independent and the
+/// experiment repeatable. The first replication that fails ends the experiment.
+pub fn replicate(count: u64, one: |u64| -> f64 fails E) -> Replications fails E {
+    Replications.from_values(replicate_each(count, one)?)
+}
+
+/// The same for replications that return something other than one number, for example a tuple
+/// of several measures.
+pub fn replicate_each<R>(count: u64, one: |u64| -> R fails E) -> Vec<R> fails E {
+    let results = Vec.with_capacity<R>(count)
+    for i in 0..count { results.push(one(i)?) }
+    results
+}

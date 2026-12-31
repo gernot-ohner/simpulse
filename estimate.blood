@@ -1,0 +1,213 @@
+namespace simpulse
+
+// What a list of independent numbers, one for each replication, says about their expected
+// value: a confidence interval with Student's t.
+
+/// Why there is no interval.
+@derive(Copy, Eq, Show)
+pub enum EstimateError {
+    /// It takes at least two numbers, and there are only `count`.
+    TooFew { count: u64 },
+    /// A confidence level is strictly between 0 and 1: 0.95, not 95.
+    BadLevel,
+    /// A number is NaN or infinite, or the numbers are too large to square.
+    NotFinite,
+    /// Lists of `a` and `b` numbers cannot be compared pair by pair.
+    Unpaired { a: u64, b: u64 },
+    /// The half-width asked for is not positive, or takes more than 2^53 replications.
+    BadTarget,
+}
+
+/// A mean with its confidence interval, `mean - half_width` to `mean + half_width`.
+///
+/// If the experiment were repeated many times, a share `level` of the intervals would contain
+/// the expected value. That holds for independent numbers whose distribution is close to
+/// normal, as the averages of long replications are.
+@derive(Copy, Eq, Show)
+pub struct Estimate {
+    /// The number of replications.
+    pub count: u64,
+    pub mean: f64,
+    /// The estimated standard deviation of the mean.
+    pub standard_error: f64,
+    pub level: f64,
+    pub half_width: f64,
+}
+
+/// The confidence interval for the expected value of the numbers in `t`.
+pub fn Tally.estimate(t: Tally, level: f64) -> Estimate fails { EstimateError } {
+    let count = t.count()
+    let (.Some(mean), .Some(variance)) = (t.mean(), t.variance()) else { fail .TooFew { count } }
+    // A mean that is not finite comes with a variance that is not either.
+    if !std.f64.is_finite(variance) { fail .NotFinite }
+    let standard_error = std.f64.sqrt(variance / count.to_f64())
+    let half_width = t_critical(level, count - 1)? * standard_error
+    Estimate { count, mean, standard_error, level, half_width }
+}
+
+/// Compares two systems by the interval for the expected value of `a[i] - b[i]`. If zero is
+/// not in it, the systems differ at this level.
+///
+/// Replication `i` of both systems should use the same random numbers. What both have in
+/// common then cancels in the difference, and the interval is shorter.
+pub fn compare_paired(a: [f64], b: [f64], level: f64) -> Estimate fails { EstimateError } {
+    if a.len() != b.len() { fail .Unpaired { a: a.len(), b: b.len() } }
+    let t = Tally.new()
+    for i in 0..a.len() { t.add(a[i] - b[i]) }
+    t.estimate(level)?
+}
+
+pub fn Estimate.low(e: Estimate) -> f64 { e.mean - e.half_width }
+
+pub fn Estimate.high(e: Estimate) -> f64 { e.mean + e.half_width }
+
+/// Whether `x` is in the interval, ends included.
+pub fn Estimate.contains(e: Estimate, x: f64) -> bool { x >= e.low() && x <= e.high() }
+
+/// The half-width as a share of the size of the mean, or `.None` if the mean is 0.
+pub fn Estimate.relative_precision(e: Estimate) -> Option<f64> {
+    if e.mean == 0.0 { .None } else { .Some(e.half_width / std.f64.abs(e.mean)) }
+}
+
+/// How many replications to add to those already made so that the half-width can be expected
+/// to be at most `target`: the smallest number that is enough if the standard deviation stays
+/// as estimated. After few replications that estimate is rough, so ask again after adding
+/// them. For a relative precision `r`, the target is `r` times the size of the mean.
+pub fn Estimate.replications_to_reach(e: Estimate, target: f64) -> u64 fails { EstimateError } {
+    // A NaN fails the comparison.
+    if !(target > 0.0) { fail .BadTarget }
+    if e.half_width <= target { return 0 }
+    let std_dev = e.standard_error * std.f64.sqrt(e.count.to_f64())
+    // The half-width falls as the count grows. It is above the target at `few`, and at most
+    // the target at `enough`.
+    let few = e.count
+    let enough = 2 * few
+    while !reaches(target, std_dev, enough, e.level)? {
+        // Up to 2^53 a count is exact in a double.
+        if enough >= 9007199254740992 { fail .BadTarget }
+        few = enough
+        enough = 2 * enough
+    }
+    while enough - few > 1 {
+        let middle = few + (enough - few) / 2
+        if reaches(target, std_dev, middle, e.level)? { enough = middle } else { few = middle }
+    }
+    enough - e.count
+}
+
+priv fn reaches(target: f64, std_dev: f64, count: u64, level: f64) -> bool fails { EstimateError } {
+    t_critical(level, count - 1)? * std_dev / std.f64.sqrt(count.to_f64()) <= target
+}
+
+/// The critical value for a two-sided interval: the `t` for which a variable with Student's
+/// t distribution with `df` degrees of freedom is between `-t` and `t` with probability
+/// `level`.
+///
+/// For one and two degrees of freedom this is a closed form; for more it is found by
+/// iteration. The relative error is below 4e-15 on a table of levels from 0.01 to 1 - 1e-12
+/// and degrees of freedom from 1 to 1e12.
+pub fn t_critical(level: f64, df: u64) -> f64 fails { EstimateError } {
+    if !(level > 0.0 && level < 1.0) { fail .BadLevel }
+    if df == 0 { fail .TooFew { count: 1 } }
+    if df == 1 {
+        // The tangent is steep near a quarter turn, so a high level goes through 1 - level.
+        if level < 0.5 { return std.f64.tan(std.f64.HALF_PI * level) }
+        return 1.0 / std.f64.tan(std.f64.HALF_PI * (1.0 - level))
+    }
+    if df == 2 { return level * std.f64.sqrt(2.0 / ((1.0 - level) * (1.0 + level))) }
+    let n = df.to_f64()
+    let peak = t_density_at_zero(df)
+    let t = t_first_guess(level, n)
+    // Halley's method. The guess is right to a few percent and each step triples the number
+    // of correct digits, so three or four steps do.
+    for _ in 0..12 {
+        let density = peak * std.f64.exp(-0.5 * (n + 1.0) * std.f64.log1p(t * t / n))
+        let newton = t_excess(level, n, t, density) / density
+        let step = newton / (1.0 + 0.5 * newton * (n + 1.0) * t / (n + t * t))
+        t = t - step
+        if std.f64.abs(step) <= std.f64.EPSILON * t { break }
+    }
+    t
+}
+
+// How far the probability of (0, t) is above level / 2.
+//
+// That probability and the one above `t` are both incomplete beta functions. Near the centre
+// the first is a series with positive terms only. Further out it is close to 1/2, and taking
+// it from 1/2 would lose digits, so there the second is computed as it is.
+priv fn t_excess(level: f64, n: f64, t: f64, density: f64) -> f64 {
+    if t * t < 3.0 { return t * density * centre_series(n, t * t) - 0.5 * level }
+    0.5 * (1.0 - level) - 0.5 * t * density / tail_fraction(n, t * t)
+}
+
+// 1 + (n+1)/3 y + (n+1)(n+3)/(3 5) y^2 + ..., where y = square / (n + square): the
+// probability of (0, t) over t times the density at t. As y is at most 1/2, some sixty terms
+// are enough.
+priv fn centre_series(n: f64, square: f64) -> f64 {
+    let y = square / (n + square)
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    let twice: f64 = 0.0
+    loop {
+        term = term * ((n + 1.0 + twice) / (3.0 + twice)) * y
+        let next = sum + term
+        if next == sum { return sum }
+        sum = next
+        twice = twice + 2.0
+    }
+}
+
+// The continued fraction b0 + a1/(b1 + a2/(b2 + ...)) for an incomplete beta function of
+// Didonato and Morris (ACM TOMS 18, 1992, equation 9), with parameters n/2 and 1/2, by
+// Lentz's method: t times the density at t, over twice the probability above t. Its terms
+// stay accurate for any n, and at t^2 = 3, the worst case here, some sixty of them are enough.
+priv fn tail_fraction(n: f64, square: f64) -> f64 {
+    let a = 0.5 * n
+    let x = n / (n + square)
+    // a (1 - x) - x / 2 without cancellation.
+    let lead = 0.5 * x * (square - 1.0) + 1.0
+    let value = a * lead / (a + 1.0)
+    let c = value
+    let d: f64 = 0.0
+    for i in 1..200 {
+        let m = i.to_f64()
+        let odd = a + 2.0 * m - 1.0
+        let up = (a + m - 1.0) / odd * ((a + m - 0.5) / odd) * m * (0.5 - m) * x * x
+        let down = m + m * (0.5 - m) * x / odd + (a + m) * (lead + m * (2.0 - x)) / (odd + 2.0)
+        d = 1.0 / (down + up * d)
+        c = down + up / c
+        value = value * (c * d)
+        if std.f64.abs(c * d - 1.0) <= std.f64.EPSILON { break }
+    }
+    value
+}
+
+// The density of Student's t at 0: Gamma((n + 1) / 2) / (sqrt(pi n) Gamma(n / 2)).
+priv fn t_density_at_zero(df: u64) -> f64 {
+    let n = df.to_f64()
+    if df >= 100 {
+        // Stirling's series for the ratio of the two; the first term left out is below 1e-17.
+        let r = 1.0 / n
+        let s = r * r
+        let log = r * (-0.25 + s * (1.0 / 24.0 + s * (-0.05 + s * (17.0 / 112.0))))
+        return std.f64.exp(log) / std.f64.sqrt(std.f64.TAU)
+    }
+    // Two degrees more multiply the ratio of the gamma functions by (k + 1) / k.
+    let k = if df % 2 == 1 { 1.0 } else { 2.0 }
+    let at_zero = if df % 2 == 1 { std.f64.INV_PI } else { 0.5 }
+    while k < n {
+        at_zero = at_zero * (k + 1.0) / k
+        k = k + 2.0
+    }
+    at_zero / std.f64.sqrt(n)
+}
+
+// A normal quantile right to 0.0005 (Abramowitz and Stegun 26.2.23), stretched to Student's t
+// by Wallace's approximation.
+priv fn t_first_guess(level: f64, n: f64) -> f64 {
+    let s = std.f64.sqrt(-2.0 * std.f64.ln(0.5 * (1.0 - level)))
+    let z = s - (2.515517 + s * (0.802853 + s * 0.010328)) / (1.0 + s * (1.432788 + s * (0.189269 + s * 0.001308)))
+    if z <= 0.0 { return 0.0 }
+    let stretched = z * (8.0 * n + 3.0) / (8.0 * n + 1.0)
+    std.f64.sqrt(n * std.f64.expm1(stretched * stretched / n))
+}
