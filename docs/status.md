@@ -17,7 +17,8 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2),
   - eleven distributions (`Dist`), drawn by inversion and checked against quantiles computed to 40 digits;
   - the collectors `Tally`, `TimeWeighted` and `Counter`, and confidence intervals from Student's t (`Estimate`, `compare_paired`).
 - The first part of M5 is merged into `main`: experiments. An `Experiment` runs a model several times, in turn or on worker tasks, and gives an interval for each measure. The results are the same, bit for bit, for any number of workers. [docs/experiments.md](experiments.md) is the guide, and [examples/mmc/](../examples/mmc/) the example.
-- The rest of M5 is not built: model checking of protocols, and the job-shop and machine-repair examples of the spec.
+- The three examples of M5 are built. [examples/mmc/](../examples/mmc/) is the queue with several servers. [examples/job_shop/](../examples/job_shop/) is the job shop and the machine repair in one: mills that break down, rush jobs, and what a fourth mill buys. It is compared with Erlang C, with Cobham's formula for priorities, with the Pollaczek-Khinchine formula for a machine that breaks down, and with a second program in plain Python.
+- Model checking of protocols, the rest of M5, is not built.
 - The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
 
 ## Milestones
@@ -29,6 +30,6 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2),
 | M2 | Process layer and `Resource` (complete) |
 | M3 | Remaining resource types, interrupts, condition events, SimPy harness (built) |
 | M4 | Generator, variates, statistics (done) |
-| M5 | Experiment runner (done), examples (one of three), WebAssembly build (done); model checking of protocols (not started) |
+| M5 | Experiment runner (done), examples (done), WebAssembly build (done); model checking of protocols (not started) |
 
 Exit criteria for each are in [section 5 of the spec](spec.md#5-milestones).

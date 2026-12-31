@@ -128,6 +128,123 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 | a loop over seeds | `simpulse.Experiment`, which also gives confidence intervals; see [experiments.md](experiments.md) | [main.blood:14](../examples/mmc/main.blood#L14) |
 | `print` in a process | `sim.observe(key, value)`, and print after the run | [bank.blood:41](../examples/bank_renege/bank.blood#L41), [bank.blood:105](../examples/bank_renege/bank.blood#L105) |
 
+## A machine that breaks down
+
+SimPy's Machine Shop breaks a machine with an interrupt from a second process. For most shops there is a shorter way: **a machine knows itself when it will break down**. It is a process that owns its random streams and the running hours it has left. It takes a job from a store, and holds until the job is done or its hours are up, whichever comes first. After the repair it finishes the work that was left. [examples/job_shop](../examples/job_shop/) is the whole model, with rush jobs, an experiment and its checks; start from it.
+
+What a mill takes along, and the states it can be in:
+
+<!-- part of: examples/job_shop/shop.blood -->
+```blood
+// What a mill takes along from state to state.
+priv struct Mill {
+    // The running hours until the next breakdown.
+    hours_left: f64,
+    uptime: simpulse.Dist,
+    repair: simpulse.Dist,
+    uptimes: simpulse.RngStream,
+    repairs: simpulse.RngStream,
+}
+
+// The processes: one source and the mills. No state holds a `simpulse.Unit`, so this is not a `linear
+// enum`; a `Mill` owns random streams, so it cannot be `@derive(Copy)` either. It is a plain enum,
+// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.28 moves only
+// the last owned field of a pattern and copies the others.
+enum Actor {
+    // Waits for the arrival of job `next`.
+    Source { next: u64, jobs: Jobs },
+    // Waits for a job.
+    Idle { jobs: Jobs, mill: Mill },
+    // Runs until the job is done.
+    Finishing { jobs: Jobs, mill: Mill },
+    // Runs until the mill breaks down, with `left` hours of the job still to do.
+    Failing { left: f64, jobs: Jobs, mill: Mill },
+    // Stands still until it is repaired.
+    InRepair { left: f64, jobs: Jobs, mill: Mill },
+    Done,
+}
+```
+
+How it runs a job, new or resumed:
+
+<!-- part of: examples/job_shop/shop.blood -->
+```blood
+// Runs the mill on a job that needs `work` more hours: to its end, or until the mill breaks down if
+// that comes first. The mill knows when that will be, so nobody has to interrupt it.
+priv fn run_mill(mut sim: simpulse.Sim, pid: u64, work: f64, jobs: Jobs, move mill: Mill) -> Actor {
+    if work <= mill.hours_left {
+        mill.hours_left -= work
+        sim.hold(pid, work)
+        return Actor.Finishing { jobs, mill }
+    }
+    sim.hold(pid, mill.hours_left)
+    Actor.Failing { left: work - mill.hours_left, jobs, mill }
+}
+```
+
+And the arms of `step` (`take_job` calls `sim.get` and returns `Actor.Idle`; the hours until the first breakdown are drawn when the mill is made):
+
+<!-- part of: examples/job_shop/shop.blood -->
+```blood
+.Idle { jobs, mill } => {
+    // The first wake is `Wake.Start`; every later one brings a job.
+    let .Got { item, .. } = wake else { return take_job(mut sim, pid, jobs, move mill) }
+    let job = item.handle
+    let wait = sim.now() - sim.series_value(jobs.arrivals, job)
+    if sim.series_value(jobs.rush, job) > 0.0 {
+        sim.observe(RUSH_WAIT, wait)
+    } else {
+        sim.observe(NORMAL_WAIT, wait)
+        // The mean of ones and zeros is the share of the ones.
+        sim.observe(IS_LONG, if wait > LONG_WAIT { 1.0 } else { 0.0 })
+    }
+    run_mill(mut sim, pid, sim.series_value(jobs.works, job), jobs, move mill)
+}
+.Finishing { jobs, mill } => take_job(mut sim, pid, jobs, move mill),
+.Failing { left, jobs, mill } => {
+    sim.hold(pid, mill.repairs.draw(mill.repair))
+    Actor.InRepair { left, jobs, mill }
+}
+.InRepair { left, jobs, mill } => {
+    mill.hours_left = mill.uptimes.draw(mill.uptime)
+    run_mill(mut sim, pid, left, jobs, move mill)
+}
+```
+
+- **Which mill is it?** A `Resource` hands out units that have no identity, so a job that holds one cannot say which machine it is on. Machines that are processes and take jobs from a store have their own hours, streams and history.
+- **Rush jobs** come first because the store is a priority store and the key of a rush job is smaller; see "Equal keys in a priority store" below.
+- **A mill without breakdowns** has the uptime `simpulse.Dist.constant(1.0e12)?`; see "Distributions".
+
+### When something else decides about the breakdown
+
+If a machine fails with others, by the calendar or while it is idle, another process interrupts it with `sim.interrupt(mill, cause)`. The mill keeps the time at which its job would be done, so that it knows what is left. These are the arms of the idle and of the working mill, from [breakdown_tests.blood](code/breakdown_tests.blood):
+
+<!-- part of: docs/code/breakdown_tests.blood -->
+```blood
+.Idle { queue, job } => {
+    if wake is .Got { item, .. } {
+        // The key of an item is its work.
+        sim.hold(pid, item.key)
+        return Mill.Milling { queue, ends: sim.now() + item.key }
+    }
+    // An idle mill has been interrupted. Nothing breaks, but it has to go back to its
+    // `get`: otherwise the next job leaves the queue for a mill that never hears of it.
+    sim.rejoin(job)
+    Mill.Idle { queue, job }
+}
+.Milling { queue, ends } => {
+    if wake is .Interrupted { .. } {
+        // The hold for the job does not wake the mill any more.
+        sim.hold(pid, REPAIR)
+        return Mill.InRepair { queue, left: ends - sim.now() }
+    }
+    sim.observe(pid, sim.now())
+    Mill.Idle { queue, job: sim.get(queue, pid) }
+}
+```
+
+**`sim.rejoin(job)` is the line that is easy to forget.** Without it the next job leaves the queue for a mill that never hears of it. The run ends without an error, with no job in the store and nobody unfinished; the only sign is a job too few in the results.
+
 ## Pitfalls
 
 ### Model data
@@ -178,7 +295,49 @@ After a preemption the process still has the `Unit` and has to release it, altho
 
 The reverse also exists: if a process is granted a unit and does not collect it in that step, the run ends with `UncollectedGrant`.
 
-An enum in which no variant holds a unit cannot be a `linear enum`: the compiler refuses the `match` with the same message about a value that is not consumed. Declare it `@derive(Copy)` and write `match a` ([cable.blood](../examples/event_latency/cable.blood)).
+### Three kinds of process enum
+
+What the variants hold decides how the enum is declared, and the compiler refuses the wrong form.
+
+| The variants hold | Declare | Take apart with | `close` | Example |
+| --- | --- | --- | --- | --- |
+| a `Unit` in at least one variant | `linear enum` | `match move a` | an arm for each variant; releases the unit | [bank.blood](../examples/bank_renege/bank.blood) |
+| no `Unit`, but something that is owned, such as an `RngStream` or a `Dist` | `enum` | `match move a` | empty | [shop.blood](../examples/job_shop/shop.blood) |
+| numbers, ids and tickets only | `@derive(Copy)` and `enum` | `match a` | empty | [cable.blood](../examples/event_latency/cable.blood) |
+
+`@derive(Copy)` on the second kind is refused with `invalid_copy`, and `linear enum` on the second or third with `linear_not_consumed`, the message about a unit that was forgotten.
+
+### An interrupted `get` still takes an item
+
+An interrupt takes a process away from what it waits for. A request for a unit is the exception: it stays in its queue and wakes the process later. A `sim.get` is not a request in this sense. It stays in line too, but it no longer wakes anybody, so the next item leaves the store and is lost. The same goes for the amount of a `sim.draw`. SimPy does this too, if a process catches the interrupt and does not yield the same `get` again.
+
+In the step that hears `Wake.Interrupted`, call `sim.rejoin(ticket)` to go on waiting, or `sim.cancel(ticket)` to leave the line. If the item has come at the very moment of the interrupt, `rejoin` still brings it, but `cancel` returns `false` and the item is lost. So prefer `rejoin`, and keep the ticket of every `sim.get` in the state if the process can be interrupted.
+
+### Equal keys in a priority store
+
+Items with equal keys do not leave a `PriorityStore` in the order in which they came; SimPy's do not either. Keys such as 0 for a rush job and 1 for a normal one therefore shuffle the jobs of each class. Number the jobs, and give a rush job a lead that no number reaches:
+
+<!-- part of: docs/code/recipes_tests.blood -->
+```blood
+let by_number: f64 = if urgent { n.to_f64() - 1.0e12 } else { n.to_f64() }
+```
+
+A `PriorityResource` needs no such care: requests of equal priority are served in the order in which they were made.
+
+### Distributions
+
+- **`simpulse.Dist.lognormal` takes the mean and the deviation of the logarithm**, as Python's `random.lognormvariate` does. If you know those of the times themselves ("two hours, give or take one and a half"), convert them:
+
+  <!-- part of: docs/code/recipes_tests.blood -->
+  ```blood
+  fn lognormal_work(mean: f64, deviation: f64) -> simpulse.Dist fails { simpulse.DistError } {
+      let variance = std.f64.ln(1.0 + (deviation / mean) * (deviation / mean))
+      let work = simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))?
+      work
+  }
+  ```
+
+- **There is no "never".** Infinity is refused. A constant longer than any run does it: `simpulse.Dist.constant(1.0e12)?`.
 
 ### `leave` and `cancel`
 
@@ -202,7 +361,7 @@ In Carwash the car could hold for five minutes itself, without a washing process
 
 ### Errors come at the end
 
-No call on `Sim` fails. The first mistake ends the run and comes out of `Model.finish`. A program that does not catch it prints `blood failure: simpulse.ModelError` and not which error it was. While porting, print `m.sim.failure()` after the run.
+No call on `Sim` fails. The first mistake ends the run and comes out of `Model.finish`. A program that lets it leave `main` prints `blood failure: simpulse.ModelError` and not which error it was. Catch it and print it, as [the README's first model](../README.md#a-first-model) does: `the model is wrong: ModelError.BadDelay { pid: 1 }`. Between the run and `Model.finish`, `m.sim.failure()` has the same answer. An experiment fails with `simpulse.ExperimentError.Failed { replication, reason }`, whose `reason` is this text; [main.blood](../examples/job_shop/main.blood) of the job shop catches it.
 
 Because a `Model` has to be finished, `?` cannot be used on other calls while there is one. The ports keep such a result in a variable and look at it after `Model.finish`.
 
