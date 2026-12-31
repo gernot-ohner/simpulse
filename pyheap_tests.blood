@@ -1,0 +1,364 @@
+namespace simpulse
+
+// PyHeap has to agree with CPython's heapq entry by entry. The literals below come from
+// differential/pyheap_vectors.py, which runs the same operations with heapq.
+
+// The letters and priorities of the heap array, as `a1.0 b2.0`.
+priv fn PyHeap.layout(h: PyHeap<u8>) -> str {
+    let out = ""
+    for e in h.entries {
+        let name = item_letter(e.item)
+        let priority = e.priority
+        if !out.is_empty() { out.push(" ") }
+        out.push("$name$priority")
+    }
+    out
+}
+
+priv fn item_letter(item: u8) -> str {
+    let letters = "abcdefgh"
+    letters[item.to_u64()..item.to_u64() + 1].clone()
+}
+
+// A heap with these priorities pushed in order; the items are a, b, c and so on.
+priv fn lettered(priorities: Vec<f64>) -> PyHeap<u8> {
+    let h = PyHeap.new<u8>()
+    for i in 0..priorities.len() { h.push(priorities[i], i.to_u8()) }
+    h
+}
+
+// Pops everything and returns the letters in the order in which they left.
+priv fn drain_letters(mut h: PyHeap<u8>) -> str {
+    let out = ""
+    while h.pop() is .Some(e) { out.push(item_letter(e.item)) }
+    out
+}
+
+test "pyheap: five equal priorities leave as a c e b d" {
+    let h = lettered([1.0, 1.0, 1.0, 1.0, 1.0])
+    assert drain_letters(mut h) == "acebd"
+}
+
+// The arrays are those of the log 09_prioritystore_ties_not_stable.
+test "pyheap: the array after each pop of five equal priorities is SimPy's" {
+    let h = lettered([1.0, 1.0, 1.0, 1.0, 1.0])
+    let arrays: Vec<str> = []
+    while h.pop() is .Some(_) { arrays.push(h.layout()) }
+    assert arrays == ["c1.0 b1.0 e1.0 d1.0", "e1.0 b1.0 d1.0", "b1.0 d1.0", "d1.0", ""]
+}
+
+test "pyheap: a new heap is empty and has nothing to pop" {
+    let h = PyHeap.new<u8>()
+    assert h.is_empty()
+    assert h.len() == 0
+    assert h.peek() == .None
+    assert h.pop() == .None
+}
+
+test "pyheap: a push raises the new entry past the greater ones" {
+    // d goes in below b, and takes the place of b and then of a.
+    assert lettered([3.0, 5.0, 8.0, 1.0]).layout() == "d1.0 a3.0 c8.0 b5.0"
+}
+
+test "pyheap: a push stops below an equal entry" {
+    assert lettered([2.0, 1.0, 1.0]).layout() == "b1.0 a2.0 c1.0"
+}
+
+test "pyheap: a pop goes down to a leaf and raises the last entry from there" {
+    let h = lettered([1.0, 2.0, 3.0, 10.0, 11.0, 4.0])
+    // b and d move up along the smaller children. f lands where d was, and passes d again.
+    assert h.pop() == .Some(PyHeap.Entry { priority: 1.0, item: 0 })
+    assert h.layout() == "b2.0 f4.0 c3.0 d10.0 e11.0"
+}
+
+test "pyheap: peek shows the entry that pop returns and leaves it there" {
+    let h = lettered([2.0, 1.0])
+    assert h.peek() == .Some(PyHeap.Entry { priority: 1.0, item: 1 })
+    assert h.len() == 2
+    assert h.pop() == .Some(PyHeap.Entry { priority: 1.0, item: 1 })
+    assert h.len() == 1
+    assert !h.is_empty()
+}
+
+test "pyheap: zero and minus zero are equal" {
+    let h = lettered([0.0, -0.0, 0.0, -0.0, 0.0])
+    assert drain_letters(mut h) == "acebd"
+}
+
+test "pyheap: nothing passes a NaN, as in CPython" {
+    let h = lettered([std.f64.from_bits(VECTOR_NAN_BITS), 1.0, 0.0])
+    assert drain_letters(mut h) == "acb"
+}
+
+priv const VECTOR_NAN_BITS: u64 = 0x7ff8000000000000
+
+// What the vectors need of a heap, so that they run on PyHeap and on the faulty heaps.
+priv trait VectorHeap {
+    fn put(mut h: Self, priority: f64, item: u64)
+    fn take(mut h: Self) -> Option<PyHeap.Entry<u64>>
+    fn array(h: Self) -> Vec<PyHeap.Entry<u64>>
+}
+
+impl VectorHeap for PyHeap<u64> {
+    fn put(mut h: PyHeap<u64>, priority: f64, item: u64) { h.push(priority, item) }
+    fn take(mut h: PyHeap<u64>) -> Option<PyHeap.Entry<u64>> { h.pop() }
+    fn array(h: PyHeap<u64>) -> Vec<PyHeap.Entry<u64>> { h.entries.clone() }
+}
+
+// The generator and the checksum of pyheap_vectors.py. Every change has to be made in both.
+
+@derive(Copy)
+priv struct VectorGen { state: u64 }
+
+@overflow(wrap)
+priv fn vector_lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+// A number below `n`.
+priv fn VectorGen.pick(mut g: VectorGen, n: u64) -> u64 {
+    g.state = vector_lcg(g.state)
+    (g.state >> 33) % n
+}
+
+@overflow(wrap)
+priv fn vector_mix(h: u64, x: u64) -> u64 {
+    let y = (h ^ x) * 6364136223846793005
+    y ^ (y >> 32)
+}
+
+priv fn vector_mix_entry(h: u64, e: PyHeap.Entry<u64>) -> u64 { vector_mix(vector_mix(h, std.f64.to_bits(e.priority)), e.item) }
+
+// The upper 32 bits cover the popped entries in order, the lower 32 bits the final array.
+priv fn vector_checksum<H: VectorHeap>(move heap: H, seed: u64, max_ops: u64) -> u64 {
+    let all_levels: Vec<f64> = [1.0, 2.0, 0.0, -0.0, -1.5, 0.1, 1e300, std.f64.from_bits(VECTOR_NAN_BITS)]
+    let g = VectorGen { state: seed }
+    let ops = 1 + g.pick(max_ops)
+    let levels = 1 + g.pick(all_levels.len())
+    // Of 8 operations.
+    let pushes = 4 + g.pick(4)
+    let popped: u64 = 0
+    for i in 0..ops {
+        if g.pick(8) < pushes {
+            H.put(mut heap, all_levels[g.pick(levels)], i)
+        } else {
+            popped = match H.take(mut heap) {
+                .Some(e) => vector_mix_entry(popped, e),
+                .None => vector_mix(popped, std.u64.MAX)
+            }
+        }
+    }
+    let left: u64 = 0
+    for e in H.array(heap) { left = vector_mix_entry(left, e) }
+    ((popped & 0xffffffff) << 32) | (left & 0xffffffff)
+}
+
+priv const VECTOR_FAST_OPS: u64 = 200
+priv const VECTOR_SLOW_BLOCK: u64 = 500
+priv const VECTOR_SLOW_OPS: u64 = 1000
+
+test "pyheap: 256 random sequences agree with heapq" {
+    let want = fast_heap_vectors()
+    assert want.len() == 256
+    let differ: Vec<u64> = []
+    for seed in 0..want.len() {
+        if vector_checksum<PyHeap<u64>>(PyHeap.new<u64>(), seed, VECTOR_FAST_OPS) != want[seed] { differ.push(seed) }
+    }
+    assert differ == []
+}
+
+@tag("slow")
+test "pyheap: 10,000 longer random sequences agree with heapq" {
+    let want = slow_heap_vectors()
+    assert want.len() == 20
+    let differ: Vec<u64> = []
+    for block in 0..want.len() {
+        let first = fast_heap_vectors().len() + block * VECTOR_SLOW_BLOCK
+        let sum: u64 = 0
+        for i in 0..VECTOR_SLOW_BLOCK {
+            sum = vector_mix(sum, vector_checksum<PyHeap<u64>>(PyHeap.new<u64>(), first + i, VECTOR_SLOW_OPS))
+        }
+        if sum != want[block] { differ.push(block) }
+    }
+    assert differ == []
+}
+
+// A check that cannot fail proves nothing. `FaultyHeap` is a second PyHeap with one
+// deliberate fault switched on, and the vectors have to catch every fault.
+
+@derive(Copy, Eq, Show)
+priv enum HeapFault {
+    None,
+    // An entry is raised past its equals too.
+    RaisesPastEquals,
+    // The textbook pop: the last entry sinks from the root and stops as soon as it fits.
+    StopsEarly,
+    // Of two equal children, the left one moves up.
+    LeftChildOnTies,
+    // The right child moves up if it is less or equal, not if the left one is not less.
+    // Only a NaN tells the two apart.
+    AsksRightNotGreater,
+    // The last entry replaces the root and stays there.
+    NoSifting,
+    // The last entry stays at the leaf.
+    NotRaisedFromLeaf,
+    // The children of p are taken to be 2p + 2 and 2p + 3.
+    ChildOffByOne,
+    // A right child in the last place of the array is overlooked.
+    OverlooksLastRight,
+    // The parent of p is taken to be p / 2.
+    ParentOffByOne,
+}
+
+priv fn all_heap_faults() -> Vec<HeapFault> {
+    [HeapFault.RaisesPastEquals, HeapFault.StopsEarly, HeapFault.LeftChildOnTies, HeapFault.AsksRightNotGreater, HeapFault.NoSifting, HeapFault.NotRaisedFromLeaf, HeapFault.ChildOffByOne, HeapFault.OverlooksLastRight, HeapFault.ParentOffByOne]
+}
+
+priv struct FaultyHeap {
+    fault: HeapFault,
+    entries: Vec<PyHeap.Entry<u64>>,
+}
+
+priv fn faulty_heap(fault: HeapFault) -> FaultyHeap { FaultyHeap { fault, entries: Vec.new() } }
+
+priv fn FaultyHeap.raise(mut h: FaultyHeap, start: u64, x: PyHeap.Entry<u64>) {
+    let pos = start
+    while pos > 0 {
+        let parent = if h.fault == HeapFault.ParentOffByOne { pos / 2 } else { (pos - 1) / 2 }
+        let above = h.entries[parent].priority
+        let passes = if h.fault == HeapFault.RaisesPastEquals { x.priority <= above } else { x.priority < above }
+        if !passes { break }
+        h.entries[pos] = h.entries[parent]
+        pos = parent
+    }
+    h.entries[pos] = x
+}
+
+priv fn FaultyHeap.right_goes_up(h: FaultyHeap, left: f64, right: f64) -> bool {
+    match h.fault {
+        .LeftChildOnTies => right < left,
+        .AsksRightNotGreater => right <= left,
+        _ => !(left < right)
+    }
+}
+
+impl VectorHeap for FaultyHeap {
+    fn put(mut h: FaultyHeap, priority: f64, item: u64) {
+        let x = PyHeap.Entry { priority, item }
+        h.entries.push(x)
+        h.raise(h.entries.len() - 1, x)
+    }
+
+    fn take(mut h: FaultyHeap) -> Option<PyHeap.Entry<u64>> {
+        let last = h.entries.pop() catch { NotFound { .. } => { return .None } }
+        let len = h.entries.len()
+        if len == 0 { return .Some(last) }
+        let top = h.entries[0]
+        h.entries[0] = last
+        if h.fault == HeapFault.NoSifting { return .Some(top) }
+        let shift: u64 = if h.fault == HeapFault.ChildOffByOne { 2 } else { 1 }
+        let end = if h.fault == HeapFault.OverlooksLastRight { len - 1 } else { len }
+        let pos: u64 = 0
+        while 2 * pos + shift < len {
+            let child = 2 * pos + shift
+            if child + 1 < end && h.right_goes_up(h.entries[child].priority, h.entries[child + 1].priority) { child += 1 }
+            if h.fault == HeapFault.StopsEarly && !(h.entries[child].priority < last.priority) { break }
+            h.entries[pos] = h.entries[child]
+            pos = child
+        }
+        if h.fault == HeapFault.StopsEarly || h.fault == HeapFault.NotRaisedFromLeaf {
+            h.entries[pos] = last
+        } else {
+            h.raise(pos, last)
+        }
+        .Some(top)
+    }
+
+    fn array(h: FaultyHeap) -> Vec<PyHeap.Entry<u64>> { h.entries.clone() }
+}
+
+test "pyheap: the second heap without a fault agrees with heapq" {
+    let want = fast_heap_vectors()
+    for seed in 0..want.len() {
+        assert vector_checksum<FaultyHeap>(faulty_heap(HeapFault.None), seed, VECTOR_FAST_OPS) == want[seed]
+    }
+}
+
+test "pyheap: every seeded fault is caught by the vectors" {
+    let want = fast_heap_vectors()
+    let verdicts: Vec<verify.BreakVerdict> = []
+    for fault in all_heap_faults() {
+        let proof = verify.check(seed: 9130, trials: 300) { mut t =>
+            let seed = t.pick(want.len())
+            vector_checksum<FaultyHeap>(faulty_heap(fault), seed, VECTOR_FAST_OPS) == want[seed]
+        }
+        verdicts.push(verify.breaks("$fault", proof, .{}))
+    }
+    verify.assert_all_break(verdicts)
+}
+
+// The output of `python -I differential/pyheap_vectors.py`.
+
+priv fn fast_heap_vectors() -> Vec<u64> {
+    [
+        0x93151696c06f214d, 0xb2d2f35fc0ad7f3e, 0x314a9def7a1bd4e7, 0x6e26ba87d9b89a09, 0x6a4c369befe1b396,
+        0x292bb31aecd53177, 0x811647f5b708639b, 0x12e8ef4aa37eff4f, 0xfe5a04f3070c4662, 0xdc820db6e8c790e9,
+        0xf6ca28997a525d38, 0xf80bfa2e66cfa324, 0x9821c68c503d8869, 0xd0d2970120336f8d, 0x03d37472a58abd45,
+        0xec89b16bbe840164, 0x9e488054c741e60b, 0x00000000d3255fcb, 0xaf98ea6fb2a34356, 0x571f5481601cfb3d,
+        0x27475c1b6d3d34fd, 0x9a8d0d76111ad5fa, 0x0230cc3a6684bb87, 0x7005caab96c6e01d, 0x20998345c6963241,
+        0x3e6e20be95bf6744, 0xfe7a41516fbaf33c, 0xfae7b061d5900c73, 0xde6dbc654f0ab379, 0x5872939e2513d5ca,
+        0xf6e1eaf260c7bc78, 0x07754172b12f00c8, 0x2e1edb2300000000, 0x5b9a4e194f17d131, 0x67f4d455c06a1224,
+        0x835b7c51198f6ce5, 0x3cf477c137806b46, 0x77c317d47b0890c7, 0xbe3c3a9035d99b8e, 0xa0c2f28fd7af5752,
+        0x02ccbd0082621cab, 0x2bc8d21f9201ccbb, 0x553c5bbf5487a569, 0xdbad0353e9a7428b, 0x4eee7e81fa1828e4,
+        0x91a743671870057c, 0x5d2ccad73a897f2b, 0x1f8e1bc82a2fbc83, 0xa45359114c50dbd1, 0xa8875348e4749b7d,
+        0xc131f96a8ade58ee, 0x3a584cbee715b419, 0x36525a1700000000, 0x9aae45443734d6b4, 0x700dd755cc4eebb0,
+        0x3e56cc4a00a2a374, 0x91e04498b62ba314, 0xe6d1a3be6a27ac69, 0x0cc21c43f120fc9f, 0x962a795f3a98b093,
+        0x327f413b30e0516c, 0xff1b4225fd33dd68, 0x19129bbf5fb97848, 0xb378b43d2003936b, 0x39c7fa6d4b15142b,
+        0x0dc99bb38e25be48, 0x133b9fed24151a84, 0x2e07667153ed78a1, 0xab14e72a3bcdb056, 0x2ad8221500000000,
+        0x5a892e5e4655411d, 0xb59e5e316681a069, 0xd2865eb5f96261e7, 0x303b20d5b85c008d, 0xd567ed6632b730bd,
+        0x3e15fad7b3cb664c, 0xcc917c7236ad148c, 0x62e387b79f92949b, 0x89c6b61462d842b7, 0xc41736521c1632e0,
+        0x827490aa19295759, 0x85e25cc617206083, 0x86b26b7c17add8e2, 0xf36dde95793a716a, 0xb3862e9900000000,
+        0xa2f1cc743246fe9f, 0x66b1db2785628d5a, 0xdf5c351d3f207a6e, 0x86b264f24a51788f, 0x15146d15f8d831fb,
+        0x699570f48ff1343b, 0xabc21efbf6639eb2, 0x76c2da8bea13379d, 0xd5b3bff455647e72, 0xc7ca3b71c410ee0d,
+        0x2181c259cc08b7f5, 0xa70789ef6f0ad06a, 0xfc0028079f32f71a, 0x8ae4875fbff5dc18, 0x112ea429ac1e4465,
+        0x60913cc300000000, 0xd3255fcbabad3aa2, 0x360e1d0b8af274c0, 0x31db3931b178d972, 0xff06c2f37c10afa7,
+        0x07a46337f9eb56ee, 0xddd8bde5fa99e39d, 0x16d113e2ab964020, 0x3fc7944e3bbfba35, 0x290c90dd9402f068,
+        0x200cc2143a7c47b7, 0x82c6e1c537260fcd, 0x7c1cd292ba881943, 0x055b55f1d830896e, 0x9d9a762c141afc08,
+        0xfe7a0fe0d99f9d28, 0xb2511b0106c2778c, 0x5d95175360878dd1, 0x176278e44e8d3f40, 0x982bd314a2167a32,
+        0xa050ebbf8086afb0, 0x66b1734100000000, 0x6a6c19736adead1e, 0x0692581200000000, 0x48b0a5d98b4321ad,
+        0xbb15fefc27350e82, 0x27958da7568a04a6, 0xf9a06c256e6c3c25, 0xd5f4687d73ded10d, 0x6d0a5ce1752350f5,
+        0xd7bf54d900000000, 0xd96a77e37af77d14, 0xb2a7c9a03a4362c5, 0x53ebb3043b34d40a, 0x5a8f66317f746607,
+        0x88b183a3ffb41cdc, 0xcc2d5f103e209f31, 0xd7110ef378ea698c, 0x4eed22a366e79b23, 0x4daf82ab1162d06c,
+        0xe9e0b60c9c68abc0, 0x00000000eef4a208, 0xad6dd94d9402b9aa, 0x7bfe59511cec40df, 0xd07b1337afe730ba,
+        0x42d9a21f10a1cf74, 0xdf07fbef317a998c, 0x83ec4488fdd8bdc6, 0x9fd3a4d1064519c9, 0x3de1f634a592c4aa,
+        0xebd477d4b65c39d0, 0x7b723b88d144abe5, 0xdb9da43b0ca19310, 0x337866bfd1c81633, 0xcaca42223e64cb7e,
+        0x745c9cbd381ab0e8, 0x0f88f5e4254a4fc8, 0x80910cf79d596f9b, 0x747d12fe55f6e1f6, 0xb91b7a31f051f07e,
+        0x3068b1694f257789, 0x06c3700ca0460cd9, 0xd7bfe22832be8d14, 0x6382f2f9565a89b2, 0x11d8b09b6c05da5f,
+        0x71b44e975c8314c8, 0xf19dbf8ccc226a37, 0x0bc81fe222649cdd, 0x1373d12dce220f70, 0xdb96c05e06846202,
+        0x5f5d6204c318a470, 0x0bcbfd479295e3df, 0xa59ff4c3325512b7, 0xa88753480d11c699, 0x7704ae015cdc46ed,
+        0x1f9c14e83f350bad, 0xa96d6459b5660397, 0x84d68b196ea6bb5e, 0xddbad930f2083816, 0xa99f7b4af587a19a,
+        0xa1f9a2df46f4bc56, 0xfa8fa4a060a3af22, 0xb07b2c3756ea575d, 0x1db5516b00000000, 0x458116ab146587d6,
+        0x4ca618623210bb99, 0xe83c3588e9d2279c, 0xcf183d74c7934cfb, 0x46ffe67c03e82d53, 0xe8be7741cd1be919,
+        0xe319530b176b015d, 0x61f02e62321bba9f, 0x30c8fe6e2fc1fe0a, 0x00000000a751ab8e, 0x6798c4be97c8bdb8,
+        0x8b8e5894f73ef7f8, 0x890d8286a88a8c28, 0x6539181379f8eb4c, 0x5ded17053977ddf1, 0x170f6d30d74efae1,
+        0xf5cf9cc11e27d102, 0x02543eb1ae0e200f, 0x2222785a5eeb4449, 0x06f26f55f859fb74, 0x4511b5d83c0a17ef,
+        0x2b9c4895042c2a65, 0xab13bb16a24f981a, 0xfb72cfa6d0f439b4, 0x3d26fa209effccc0, 0x0e027c7ed7235c0f,
+        0x6f44e9250fcfaef3, 0x651ec1a4601c9d2a, 0x027aeb232517b5e1, 0xa80921a34e7ba924, 0x1f01eba39867eb72,
+        0x72bcd3e3ff50fad6, 0x05a395ef4fe46a1d, 0xa875acd0fb43a0ca, 0xb7ffc1b2f82040cb, 0xff4a9feab8623a3f,
+        0xeb7d118709963081, 0x862197e652682ee7, 0xed2e3909efd7e0f5, 0x4f1d84fdbe26c34a, 0x078a0ec6cd9c0f74,
+        0xb391c4989ae3b67f, 0x6a32fa19b74851c0, 0x399124522145c709, 0xf3a2272d52b0dd4d, 0x55759a5509a253f9,
+        0x98ecb5dd7821fbed, 0x5af88c6653bf3fbf, 0x3e218f0195d71a67, 0x78e702848492d9b6, 0x8fe22a276a3c3ed3,
+        0x77221e796bc1fd90, 0x897c18e85f3d643c, 0x2d8721f000000000, 0xbf2dcbd8a959af7e, 0x5921ef973f2d5f7e,
+        0x0cb2df0c32aa9b6a, 0x2975d77c909631d6, 0x5bcc202a95aa3aba, 0x193bb614c6fff656, 0x0b1de8e27d04de56,
+        0x14c48b00e186c975, 0xcc4284d7837a0bde, 0x2e3390be6cafc48d, 0xaa4a01d9f9588c7d, 0xabacf8a5381f2477,
+        0xd372ea53f11124fa, 0x50d65d629cc14f49, 0x0f4e6e1c2e333b25, 0x7a7dd1799fc7656f, 0x8c6dc6b2d17bc3dc,
+        0x054896e2473066cd,
+    ]
+}
+
+priv fn slow_heap_vectors() -> Vec<u64> {
+    [
+        0x214e89c84eb64dc5, 0xad556a4ab0aa4e8b, 0x641d11edf5e2f204, 0x8e88c1966759ca6f, 0xa7650937a45f7a06,
+        0x893b846b83fe7d59, 0xe7dae9b7a45cfbdb, 0x62e0067ad4addfc7, 0xe6b20d27d8133119, 0x10f9dec552edf5bd,
+        0x5d65d8c40ffb4733, 0x6892021b2b7900a4, 0x27e248c41dd736ba, 0x7d29dcdc130b6ba8, 0xcf1ba1a7e61379bb,
+        0x9f5986d071311563, 0x9eaa874d2bb17f4e, 0x6050730d2a95b552, 0x9daf6a44a3fc845a, 0xe8d6f9422dd0242d,
+    ]
+}
