@@ -3,6 +3,9 @@
 #
 # The archive comes from the GitHub release of anomalyco/blood and must match a hash
 # recorded in ci/blood-toolchain.sha256, so a changed or substituted archive fails the build.
+# CI caches the archive, never the unpacked toolchain, and the hash is checked on every run
+# before unpacking: a cache is shared by every workflow of the repository, so what comes out
+# of it is trusted no more than a download.
 # The layout is the one Blood's own installer creates:
 #   ~/.blood/toolchains/v<version>/   the unpacked archive
 #   ~/.blood/default                  -> toolchains/v<version>
@@ -24,35 +27,44 @@ archive="blood-$version-$platform.tar.gz"
 root="$HOME/.blood"
 target="$root/toolchains/v$version"
 
-if [ -x "$target/blood" ]; then
-    echo "Blood $version is already installed in $target"
-else
-    expected=$(awk -v f="$archive" '$2 == f { print $1 }' ci/blood-toolchain.sha256)
-    [ -n "$expected" ] || { echo "no hash for $archive in ci/blood-toolchain.sha256" >&2; exit 1; }
+expected=$(awk -v f="$archive" '$2 == f { print $1 }' ci/blood-toolchain.sha256)
+[ -n "$expected" ] || { echo "no hash for $archive in ci/blood-toolchain.sha256" >&2; exit 1; }
 
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL --retry 3 -o "$tmp/$archive" \
-        "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
-
+sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$tmp/$archive" | awk '{ print $1 }')
+        sha256sum "$1" | awk '{ print $1 }'
     else
-        actual=$(shasum -a 256 "$tmp/$archive" | awk '{ print $1 }')
+        shasum -a 256 "$1" | awk '{ print $1 }'
     fi
-    [ "$actual" = "$expected" ] || { echo "hash mismatch for $archive: got $actual" >&2; exit 1; }
+}
 
-    mkdir -p "$tmp/payload"
-    tar -xzf "$tmp/$archive" -C "$tmp/payload"
-    # The compiler sits at the top of the archive or one directory down.
-    binary=$(find "$tmp/payload" -maxdepth 2 -type f -name blood | head -n 1)
-    [ -n "$binary" ] || { echo "no blood binary in $archive" >&2; exit 1; }
-    mkdir -p "$root/toolchains"
-    rm -rf "$target"
-    mv "$(dirname "$binary")" "$target"
-    chmod +x "$target/blood"
-    chmod -R go-w "$target"
+store="${BLOOD_ARCHIVES:-$HOME/.cache/blood-archives}"
+mkdir -p "$store"
+if [ -f "$store/$archive" ] && [ "$(sha256_of "$store/$archive")" != "$expected" ]; then
+    echo "the stored $archive does not match its recorded hash; fetching it again" >&2
+    rm -f "$store/$archive"
 fi
+if [ ! -f "$store/$archive" ]; then
+    curl -fsSL --retry 3 -o "$store/$archive.part" \
+        "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+    mv "$store/$archive.part" "$store/$archive"
+fi
+actual=$(sha256_of "$store/$archive")
+[ "$actual" = "$expected" ] || { echo "hash mismatch for $archive: got $actual" >&2; exit 1; }
+
+# Always unpacked afresh from the checked archive, over anything already there.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/payload"
+tar -xzf "$store/$archive" -C "$tmp/payload"
+# The compiler sits at the top of the archive or one directory down.
+binary=$(find "$tmp/payload" -maxdepth 2 -type f -name blood | head -n 1)
+[ -n "$binary" ] || { echo "no blood binary in $archive" >&2; exit 1; }
+mkdir -p "$root/toolchains"
+if [ -e "$target" ]; then chmod -R u+w "$target"; rm -rf "$target"; fi
+mv "$(dirname "$binary")" "$target"
+chmod +x "$target/blood"
+chmod -R go-w "$target"
 
 mkdir -p "$root/bin"
 ln -sfn "toolchains/v$version" "$root/default"

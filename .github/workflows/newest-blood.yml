@@ -30,7 +30,13 @@ jobs:
       # Use the compiler this job installed, not the one workspace.blood pins.
       BLOOD_TOOLCHAIN: local
     steps:
+      # The compiler this job runs is not pinned by a hash kept here, so the job gets as little
+      # as possible: read access, no secrets, and no git credentials left in the checkout.
+      # The CI workflow does not trust anything this job could leave in a cache; see
+      # ci/install-blood.sh.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install the newest Blood
         id: blood
         env:
