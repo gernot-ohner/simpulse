@@ -6,13 +6,14 @@
 //   CHROME_FLAGS    extra flags for it, separated by spaces (CI passes --no-sandbox)
 //   LAB_SHOTS=dir   also save screenshots into this directory
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { inSystemSummary, linearScale, nearestIndex, referenceLabelY, runningMeanSummary, stillWaiting, tickLabels, ticksCovering, ticksUpTo, tickStep, valueAt, waitsSummary } from './charts.js';
 import { formatPercent } from './format.js';
@@ -22,6 +23,7 @@ import {
   DEFAULTS, everyToRate, LIMITS, MOMENTS, nearestStop, parseQuery, parseState, RATE_STOPS, rateToEvery, SCENARIOS, serviceStops,
   SIZES, stateToQuery, toQuery, unitPower,
 } from './settings.js';
+import * as settingsModule from './settings.js';
 import { erlangC, growthRate, hasSteadyState, smallestStableServers, staffing } from './theory.js';
 import { changeIn, differenceWords, durationUnit, formatDuration, inUnit, overloadSentence, resultSentence } from './words.js';
 
@@ -29,8 +31,18 @@ const SITE = fileURLToPath(new URL('.', import.meta.url));
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SHOTS = process.env.LAB_SHOTS;
 
+// The page has two states: today's, and the one for a public repository, which
+// web/go-public.mjs makes. Both are tested, the second on a copy of the site.
+const node = async (script, ...args) => (await promisify(execFile)(process.execPath, [join(SITE, '..', script), ...args])).stdout.trim();
+const PUBLIC_SITE = await mkdtemp(join(tmpdir(), 'lab-public-'));
+await cp(SITE, PUBLIC_SITE, { recursive: true });
+const isPublic = (await node('go-public.mjs', '--check')) === 'public';
+
 const tests = [];
-const test = (name, run) => tests.push({ name, run });
+const test = (name, options, run = options) => {
+  if (options.skip) console.log(`skip  ${name}`);
+  else tests.push({ name, run });
+};
 const near = (actual, expected, tolerance = 1e-12) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not within ${tolerance} of ${expected}`);
 const sum = (values) => values.reduce((total, value) => total + value, 0);
@@ -283,6 +295,111 @@ test('the moment of a link: a point of the run', () => {
   }
 });
 
+// ---- The introduction ------------------------------------------------------
+
+test('a link opens at the lab when it carries more than the defaults', () => {
+  const atLab = (query) => settingsModule.opensAtLab(parseState(query));
+  for (const query of ['', DEFAULT_QUERY, '?scenario=clinic', '?utm_source=mail', `${DEFAULT_QUERY}&before=this`]) {
+    assert.equal(atLab(query), false, query);
+  }
+  const more = ['?servers=4', '?seed=2', '?customers=1000', '?per=minute', '?scenario=checkout', '?pinned=this', '?pinned=servers:4', '?before=servers:4', '?moment=0'];
+  // Those the page cannot use as well: the lab says what was replaced.
+  for (const query of [...more, '?servers=x', '?pinned=nonsense']) assert.equal(atLab(query), true, query);
+});
+
+const html = await readFile(join(SITE, 'index.html'), 'utf8');
+/** The text of the first element that `opening` starts, up to `closing`. */
+const textOf = (opening, closing) => {
+  const from = html.indexOf(opening);
+  assert.ok(from >= 0, `no ${opening}`);
+  return html.slice(from, html.indexOf(closing, from)).replace(/<[^>]+>/g, ' ').replace(/&nbsp;|\s+/g, ' ');
+};
+
+test('the numbers of the introduction are the ones stated at the end of the page', async () => {
+  const story = textOf('<div class="wrap story"', '<section class="band" id="lab"');
+  const about = textOf('<section class="wrap about"', '</section>');
+  const facts = [/SimPy [\d.]+\d/, /[\d,]+ random models/, /one million customers/i, /about [\d.]+ ms/, /about [\d.]+ s\b/, /Apple M\d( Pro)?/, /a file of about \d+ KB/];
+  for (const fact of facts) {
+    assert.ok(fact.test(story), `the introduction has no ${fact}`);
+    for (const [stated] of story.matchAll(new RegExp(fact, 'gi'))) assert.equal(stated.toLowerCase(), fact.exec(about)?.[0].toLowerCase(), String(fact));
+  }
+  // Two numbers are only here: a quotient of two of the others, and one that the README states.
+  const number = (fact) => Number(fact.exec(story)[1]);
+  const faster = number(/about (\d+) times faster/);
+  const measured = (number(/about ([\d.]+) s\b/) * 1000) / number(/about ([\d.]+) ms/);
+  assert.ok(measured >= faster && measured < faster + 1, `${measured} is not about ${faster} times`);
+  const readme = await readFile(join(SITE, '../../README.md'), 'utf8');
+  assert.ok(readme.includes(`${number(/(\d+) small recorded SimPy programs/)} small SimPy programs with their recorded logs`));
+  // No number that this test does not know.
+  const known = [...facts, /about \d+ times faster/, /\d+ small recorded/];
+  if (isPublic) return; // the parts of web/when-public have numbers of their own
+  assert.doesNotMatch(known.reduce((text, fact) => text.replaceAll(new RegExp(fact, 'gi'), ''), story), /\d/);
+});
+
+test('before the switch, no published file has a trace of the repository', { skip: isPublic }, async () => {
+  const published = Object.keys(JSON.parse(await node('publish.mjs', 'manifest')));
+  assert.ok(published.includes('/index.html') && published.length > 10);
+  for (const file of published) {
+    assert.doesNotMatch(await readFile(join(SITE, file), 'latin1'), /git ?hub|gernot-|\.git\b|pkg add|v0\.1\.0/i, file);
+  }
+});
+
+test('the switch for a public repository: once, twice, and half done', async () => {
+  const page = join(PUBLIC_SITE, 'index.html');
+  assert.equal(await node('go-public.mjs', '--check', PUBLIC_SITE), isPublic ? 'public' : 'private');
+  await node('go-public.mjs', PUBLIC_SITE);
+  const once = await readFile(page, 'utf8');
+  assert.equal(await node('go-public.mjs', '--check', PUBLIC_SITE), 'public');
+  await node('go-public.mjs', PUBLIC_SITE);
+  assert.equal(await readFile(page, 'utf8'), once);
+  assert.doesNotMatch(once, /nothing to install|not released/);
+  assert.equal(await readFile(join(SITE, 'index.html'), 'utf8'), html, 'the site itself is left alone');
+  await writeFile(page, once.replace('>Source</a>', '>Code</a>'));
+  await assert.rejects(node('go-public.mjs', '--check', PUBLIC_SITE), /mixed: .*\(links missing or out of date\)/);
+  await node('go-public.mjs', PUBLIC_SITE);
+  assert.equal(await readFile(page, 'utf8'), once);
+});
+
+test('the version to install is the same on the page, in the README and in the package', async () => {
+  const read = (path) => readFile(join(SITE, '../..', path), 'utf8');
+  const [, version] = /^\s*version: "([\d.]+)"/m.exec(await read('package.blood'));
+  const [, toolchain] = /toolchain: "([\d.]+)"/.exec(await read('workspace.blood'));
+  const command = /blood pkg add \S+?@v[\d.]+\d/g;
+  const install = await read('web/when-public/install.html');
+  const text = install.replace(/<[^>]+>/g, '');
+  const readme = await read('README.md');
+  const [shown, ...others] = text.match(command);
+  assert.deepEqual(others, []);
+  assert.ok(shown.endsWith(`@v${version}`), shown);
+  assert.deepEqual([...new Set(readme.match(command))], [shown]);
+  assert.match(await read('web/when-public/status.html'), new RegExp(`Version ${version.replaceAll('.', '\\.')} `));
+  assert.ok(install.includes(`needs Blood ${toolchain}.`));
+  assert.ok(readme.includes(`git tag v${version} && git push origin v${version}`));
+  // The first program is the README's.
+  const program = /<pre[^>]*><code>([^]*?)<\/code>/.exec(install)[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+  assert.ok(readme.includes(program), 'another program than in the README');
+});
+
+test('the day in the picture is a run of the engine, and close to the long run', async () => {
+  const { loadEngine: loadReal } = await import('./engine.js');
+  const real = await loadReal(await readFile(join(SITE, 'lab.wasm')));
+  const day = settingsModule.PICTURED_DAY;
+  const { servers: _servers, ...clinic } = SCENARIOS[0].settings;
+  for (const [key, value] of Object.entries(clinic)) assert.equal(day[key], value, `the clinic of the lab: ${key}`);
+  const picture = textOf('<figure class="day"', '</figure>');
+  const shown = [...picture.matchAll(/With (\d+) doctors average wait ([\d.]+ min)/g)];
+  assert.deepEqual(shown.map(([, doctors]) => Number(doctors)), [3, 4]);
+  for (const [, doctors, wait] of shown) {
+    const model = { ...day, servers: Number(doctors) };
+    const result = real.run(model);
+    assert.equal(result.oracleMismatches, 0);
+    assert.equal(wait, formatDuration(result.meanWait, day.unit), `${doctors} doctors`);
+    const { meanWait } = erlangC(model);
+    near(result.meanWait, meanWait, 0.05 * meanWait);
+  }
+  assert.match(picture, new RegExp(`${day.customers} patients`));
+});
+
 // ---- Words ----------------------------------------------------------------
 
 test('durations use the unit a person would', () => {
@@ -506,12 +623,14 @@ function startServer() {
     let path = new URL(request.url, 'http://localhost').pathname;
     const variant = path.match(/^\/variant\/(\w+)(\/.*)$/);
     if (variant) path = variant[2];
+    const root = path.startsWith('/public/') ? PUBLIC_SITE : SITE;
+    path = path.replace(/^\/public\//, '/');
     if (path.endsWith('/')) path += 'index.html';
     try {
       if (path.includes('..')) throw new Error('outside the site');
       const replaced = variant && path === `/${engineFile}`;
       if (replaced && VARIANTS[variant[1]] === null) throw new Error('missing on purpose');
-      const body = replaced ? VARIANTS[variant[1]] : await readFile(join(SITE, path));
+      const body = replaced ? VARIANTS[variant[1]] : await readFile(join(root, path));
       response.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream' }).end(body);
     } catch {
       response.writeHead(404).end();
@@ -687,6 +806,17 @@ async function withPage(path, options, run) {
   }
 }
 
+/** Opens a page and goes to the lab the way a visitor does: with the control of the introduction. */
+const withLab = (path, options, run) =>
+  withPage(path, options, async (page) => {
+    await page.settled();
+    await page.evaluate(`document.querySelector('.try').click()`);
+    await page.until(AT_LAB, 'the lab at the top of the window');
+    await run(page);
+  });
+const LAB_TOP = `document.getElementById('lab').getBoundingClientRect().top`;
+const AT_LAB = `Math.abs(${LAB_TOP}) < 1`;
+
 // A page that is still loading has none of its elements yet, so a condition that reads one
 // throws at first. Waiting has to treat that as "not yet": CI failed once on exactly this.
 browserTest('waiting for a condition goes on while the condition cannot be evaluated yet', () =>
@@ -805,7 +935,7 @@ browserTest('a newer request replaces an older one, and the page stays responsiv
 browserTest('cause and effect are on screen together, whatever the screen', async () => {
   const controls = ['servers', 'arrivalRate', 'arrivals-range', 'serviceEvery', 'service-range', 'load-bar', 'unit', 'seed', 'new-seed'];
   for (const [width, height] of [[375, 667], [375, 812], [800, 1000], [1280, 720], [1280, 800]]) {
-    await withPage('/', { width, height }, async (page) => {
+    await withLab('/', { width, height }, async (page) => {
       await page.settled();
       const hidden = await page.evaluate(`(() => {
         const covered = [];
@@ -1094,7 +1224,7 @@ browserTest('a link with values out of range is rewritten to what the page shows
 // What a visitor can operate. A new control must be added here, and to the walk below if it
 // changes what the page shows.
 const WALKED = ['servers', 'arrivalRate', 'arrivalEvery', 'arrivals-range', 'serviceEvery', 'serviceRate', 'service-range', 'overload-fix', 'unit', 'seed', 'new-seed', 'pin', 'clear-baseline', 'play', 'moment'];
-const NOT_STATE = ['copy-link', 'link-text'];
+const NOT_STATE = ['copy-link', 'link-text', 'play-day', ...(isPublic ? ['copy-command'] : [])];
 
 browserTest('after every control, the address opens the same page in a new tab', () =>
   withPage('/', {}, async (page) => {
@@ -1363,7 +1493,7 @@ browserTest('a million customers, several times over, in the worker', () =>
   }));
 
 browserTest('charts can be read from the keyboard and as tables', () =>
-  withPage('/', {}, async (page) => {
+  withLab('/', {}, async (page) => {
     await page.settled();
     for (const id of ['waits', 'in-system', 'running-mean']) {
       await page.evaluate(`document.getElementById('${id}').focus()`);
@@ -1413,7 +1543,7 @@ browserTest('without JavaScript the page says what it needs', () =>
 browserTest('nothing overflows, on a phone or a desktop, in either colour scheme', async () => {
   for (const [width, height, wide] of [[320, 640], [375, 812], [1280, 800], [800, 1000], [320, 640, true], [375, 812, true], [800, 1000, true]]) {
     for (const dark of wide ? [false] : [false, true]) {
-      await withPage('/', { width, height, dark, before: wide ? WIDE_FONT : '' }, async (page) => {
+      await withLab('/', { width, height, dark, before: wide ? WIDE_FONT : '' }, async (page) => {
         await page.settled();
         const name = `${width}x${height}-${dark ? 'dark' : 'light'}${wide ? '-wide-font' : ''}`;
         if (SHOTS) await sleep(300); // let the results fade in
@@ -1423,6 +1553,12 @@ browserTest('nothing overflows, on a phone or a desktop, in either colour scheme
         await page.settled();
         const cut = await page.evaluate(`[...document.querySelectorAll('#board p, #board dd, .controls button, .controls label')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)`);
         assert.deepEqual(cut, [], `${name}: text is cut off`);
+        const [title, copy] = await page.evaluate(`(() => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById('lab-heading'));
+          return [range.getBoundingClientRect().right, document.getElementById('copy-link').getBoundingClientRect().left];
+        })()`);
+        assert.ok(title <= copy, `${name}: the heading of the lab runs into Copy link`);
         const buttons = await page.evaluate(`[...document.querySelectorAll('#staffing button')].map((e) => e.offsetHeight)`);
         assert.ok(Math.max(...buttons) <= 44, `${name}: the staffing buttons wrap`);
         const fullHeight = await page.evaluate('document.documentElement.scrollHeight');
@@ -1436,6 +1572,307 @@ browserTest('nothing overflows, on a phone or a desktop, in either colour scheme
         assert.deepEqual(page.problems, []);
       });
     }
+  }
+});
+
+// ---- The introduction, in the browser ----------------------------------------
+
+const STATES = isPublic ? ['public'] : ['private', 'public'];
+const pathOf = (state) => (state === 'public' ? '/public/' : '/');
+const FIRST_SIZES = [[320, 640], [375, 812], [800, 1000], [1280, 800]];
+const DAY_PICTURE = `[...document.querySelectorAll('.day .lane')].map((e) => e.innerHTML).join('')`;
+const DAY_READY = `!document.getElementById('play-day').hidden`;
+const stubClipboard = (page) =>
+  page.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } })`);
+
+browserTest('the introduction: what this is and the way onward are in the first window, and nothing collides in any font', async () => {
+  for (const [state, [width, height]] of STATES.flatMap((state) => FIRST_SIZES.map((size) => [state, size]))) {
+    for (const wide of [false, true]) {
+      for (const dark of wide ? [false] : [false, true]) {
+        await withPage(pathOf(state), { width, height, dark, still: true, before: wide ? WIDE_FONT : '' }, async (page) => {
+          await page.settled();
+          const name = `${state}-${width}x${height}-${dark ? 'dark' : 'light'}${wide ? '-wide-font' : ''}`;
+          await page.shot(name);
+          await page.evaluate(`document.querySelectorAll('.story details').forEach((d) => { d.open = true; })`);
+          const found = await page.evaluate(`(() => {
+            const parts = [...document.querySelectorAll(':is(.first, .story) :is(h1, h2, p, dt, dd, li, a, button, .lane, pre)')]
+              .filter((e) => e.getClientRects().length && !e.querySelector('p, a, button'));
+            const boxes = parts.map((e) => {
+              const range = document.createRange();
+              range.selectNodeContents(e);
+              const box = e.matches('a, button, .lane, pre') ? e.getBoundingClientRect() : range.getBoundingClientRect();
+              return { name: e.className + ' ' + e.textContent.trim().slice(0, 25), left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+            });
+            const collisions = [];
+            boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
+              if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) collisions.push(a.name + ' / ' + b.name);
+            }));
+            const lab = ${LAB_TOP};
+            return {
+              collisions, lab, parts: parts.length,
+              outside: boxes.filter((b) => b.left < 0 || b.right > innerWidth || b.bottom > lab).map((b) => b.name),
+              below: ['.first h1', '.what', '.try'].filter((q) => document.querySelector(q).getBoundingClientRect().bottom > innerHeight),
+              board: document.getElementById('board').getBoundingClientRect().top,
+              small: parts.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.textContent),
+            };
+          })()`);
+          assert.deepEqual(found.below, [], `${name}: only after scrolling`);
+          assert.ok(found.parts >= 20, `${name}: ${found.parts} parts looked at`);
+          assert.deepEqual(found.outside, [], `${name}: outside its place`);
+          assert.deepEqual(found.collisions, [], `${name}: on top of each other`);
+          assert.deepEqual(found.small, [], `${name}: too small to read`);
+          assert.ok(found.lab >= height && found.board > found.lab, `${name}: the lab and its board come after it`);
+          assert.ok((await page.evaluate(OVERFLOW)) <= 0, `${name} scrolls sideways`);
+          // The board belongs to the lab: anywhere in the introduction, it is not over the text.
+          const over = await page.evaluate(`(() => {
+            const board = document.getElementById('board');
+            const over = [];
+            for (let y = 0; y < ${LAB_TOP} + scrollY - innerHeight; y += innerHeight / 2) {
+              scrollTo(0, y);
+              if (board.getBoundingClientRect().top < innerHeight) over.push(y);
+            }
+            scrollTo(0, 0);
+            return over;
+          })()`);
+          assert.deepEqual(over, [], `${name}: the board is over the introduction`);
+          await page.shot(`${name}-whole`, { x: 0, y: 0, width, height: Math.ceil(found.lab) + 200, scale: 1 });
+        });
+      }
+    }
+  }
+});
+
+browserTest('the bare address and a link to the defaults open at the introduction, a result at the lab', async () => {
+  // In every frame: is something visible while the page is not where it will stay?
+  const watch = `window.shownAbove = 0; (function look() {
+    const lab = document.getElementById('lab');
+    if (lab && getComputedStyle(document.body).visibility === 'visible' && lab.getBoundingClientRect().top > 1) shownAbove++;
+    requestAnimationFrame(look);
+  })();`;
+  for (const path of ['/', `/${DEFAULT_QUERY}`, '/?scenario=clinic', '/?utm_source=mail']) {
+    await withPage(path, {}, async (page) => {
+      await page.settled();
+      assert.equal(await page.evaluate('scrollY'), 0, path);
+      assert.equal(await page.evaluate(`getComputedStyle(document.body).visibility`), 'visible', path);
+      assert.equal(await page.evaluate(`document.activeElement === document.body`), true, path);
+    });
+  }
+  const changed = DEFAULT_QUERY.replace('scenario=clinic&servers=3', 'servers=4');
+  for (const query of [changed, `${DEFAULT_QUERY}&pinned=this`, `${changed}&before=servers:3`, `${DEFAULT_QUERY}&moment=12`, '?scenario=checkout', '?servers=nonsense']) {
+    for (const [width, height] of [[375, 812], [1280, 800]]) {
+      await withPage(`/${query}`, { width, height, before: watch }, async (page) => {
+        await page.settled();
+        assert.equal(await page.evaluate(AT_LAB), true, `${query}: ${await page.evaluate(LAB_TOP)}`);
+        assert.equal(await page.evaluate('shownAbove'), 0, `${query}: something else was seen first`);
+        assert.deepEqual(page.problems, []);
+      });
+    }
+  }
+  // A link to a part of the page goes there, whatever it carries.
+  for (const query of ['', changed]) {
+    await withPage(`/${query}#about-heading`, {}, async (page) => {
+      await page.settled();
+      const top = await page.evaluate(`document.getElementById('about-heading').getBoundingClientRect().top`);
+      assert.ok(top >= 0 && top < 800, `${query}#about-heading at ${top}`);
+    });
+  }
+});
+
+browserTest('a reload stays where the visitor was', () =>
+  withPage('/?servers=4', {}, async (page) => {
+    await page.settled();
+    assert.equal(await page.evaluate(AT_LAB), true);
+    await page.evaluate('scrollTo(0, 0); window.old = true');
+    await sleep(300);
+    await page.send('Page.reload');
+    await page.until(`!window.old && ${SETTLED}`);
+    assert.equal(await page.evaluate('scrollY'), 0);
+  }));
+
+browserTest('the control of the introduction leads to the lab and takes the focus along; the address stays', async () => {
+  for (const still of [false, true]) {
+    await withPage('/', { still }, async (page) => {
+      await page.settled();
+      await sleep(ADDRESS_RESTS);
+      await stubClipboard(page);
+      const entries = await page.evaluate('history.length');
+      await page.evaluate(`document.querySelector('.try').focus()`);
+      await page.key('Enter');
+      await sleep(40);
+      if (still) assert.equal(await page.evaluate(AT_LAB), true, 'at once');
+      else assert.equal(await page.evaluate(AT_LAB), false, 'on the way');
+      await page.until(AT_LAB);
+      assert.equal(await page.evaluate('document.activeElement.id'), 'lab');
+      await page.key('Tab');
+      assert.equal(await page.evaluate('document.activeElement.id'), 'copy-link', 'the next stop is in the lab');
+      await sleep(ADDRESS_RESTS);
+      assert.equal(await page.evaluate('location.href'), `${site}/${DEFAULT_QUERY}`);
+      assert.equal(await page.evaluate('history.length'), entries);
+      await click(page, '#copy-link');
+      assert.equal(await page.evaluate('copied'), `${site}/${DEFAULT_QUERY}`);
+    });
+  }
+});
+
+browserTest('an address that ends in #lab opens at the lab and keeps its end', async () => {
+  for (const query of ['', '?servers=4']) {
+    await withPage(`/${query}#lab`, {}, async (page) => {
+      await page.settled();
+      assert.equal(await page.evaluate(AT_LAB), true, `${query}: ${await page.evaluate(LAB_TOP)}`);
+      await page.set('servers', 6);
+      await page.settled();
+      await sleep(ADDRESS_RESTS);
+      await stubClipboard(page);
+      await click(page, '#copy-link');
+      const href = await page.evaluate('location.href');
+      assert.match(href, /\?servers=6&.*#lab$/);
+      assert.equal(await page.evaluate('copied'), href);
+      assert.equal(await page.evaluate(AT_LAB), true, 'writing the address does not move the page');
+    });
+  }
+});
+
+browserTest('the picture of the introduction plays a real run, then rests; it adds nothing to the address', () =>
+  withPage('/', { before: RECORD_RUNS }, async (page) => {
+    const recorded = await page.until(`document.querySelectorAll('.day .lane svg').length === 2`).then(() => page.evaluate(`document.getElementById('day-moment').textContent`));
+    await page.until(DAY_READY);
+    assert.deepEqual((await page.evaluate('runs')).toSorted(), [3, 3, 4], 'the lab, and one run for each line');
+    assert.equal(await page.text('play-day'), 'Pause');
+    const seen = await page.evaluate(`(async () => {
+      const seen = new Set();
+      for (let i = 0; i < 30; i++) { seen.add(${DAY_PICTURE}); await new Promise((resolve) => setTimeout(resolve, 50)); }
+      return seen.size;
+    })()`);
+    assert.ok(seen > 4, `${seen} pictures`);
+    await click(page, '#play-day');
+    const paused = await page.evaluate(DAY_PICTURE);
+    await sleep(250);
+    assert.equal(await page.evaluate(DAY_PICTURE), paused, 'Pause pauses');
+    assert.equal(await page.text('play-day'), 'Play the day');
+    await click(page, '#play-day');
+    // Out of sight, nothing moves; back in sight, it goes on.
+    await page.evaluate(`scrollTo(0, document.getElementById('board').offsetTop + 400)`);
+    await sleep(200);
+    const away = await page.evaluate(DAY_PICTURE + ` + document.getElementById('day-moment').textContent`);
+    await sleep(400);
+    assert.equal(await page.evaluate(DAY_PICTURE + ` + document.getElementById('day-moment').textContent`), away, 'moves out of sight');
+    await page.evaluate('scrollTo(0, 0)');
+    await page.until(`document.getElementById('play-day').textContent === 'Play the day'`, 'the end of the day', 25_000);
+    assert.equal(await page.text('day-moment'), recorded, 'it rests at the longest line');
+    assert.equal(await page.evaluate('location.href'), `${site}/${DEFAULT_QUERY}`);
+    assert.deepEqual(page.requests.filter((url) => !url.startsWith(site) && !url.startsWith('data:')), []);
+    assert.deepEqual(page.problems, []);
+  }));
+
+browserTest('the still picture in the file is the one the engine gives; without the engine it stays', async () => {
+  let still;
+  await withPage('/', { scripts: false }, async (page) => {
+    await page.until(`document.querySelectorAll('.day .lane svg').length === 2`);
+    still = await page.evaluate(`[${DAY_PICTURE}, document.getElementById('day-moment').textContent]`);
+    assert.equal(await page.evaluate(`document.querySelectorAll('.day .person').length`), 11);
+  });
+  await withPage('/', { still: true }, async (page) => {
+    await page.until(`document.getElementById('day-source').textContent.includes('your browser')`);
+    assert.deepEqual(await page.evaluate(`[${DAY_PICTURE}, document.getElementById('day-moment').textContent]`), still);
+  });
+  for (const variant of ['failing', 'missing', 'mismatch', 'marked']) {
+    await withPage(`/variant/${variant}/`, {}, async (page) => {
+      await page.until(`!document.getElementById('run-error').hidden || ${SETTLED}`);
+      await sleep(400);
+      assert.deepEqual(await page.evaluate(`[${DAY_PICTURE}, document.getElementById('day-moment').textContent]`), still, variant);
+      assert.equal(await page.evaluate(`document.getElementById('play-day').hidden`), true, variant);
+      assert.doesNotMatch(await page.text('day-source'), /your browser/, variant);
+    });
+  }
+});
+
+browserTest('with reduced motion nothing in the introduction moves', () =>
+  withPage('/', { still: true }, async (page) => {
+    await page.until(`document.getElementById('day-source').textContent.includes('your browser')`);
+    const before = await page.evaluate(`document.querySelector('.first').innerHTML`);
+    await sleep(700);
+    assert.equal(await page.evaluate(`document.querySelector('.first').innerHTML`), before);
+    assert.equal(await page.evaluate(`document.getElementById('play-day').hidden`), true);
+    assert.equal(await page.evaluate(`document.getAnimations().length`), 0);
+  }));
+
+browserTest('the headline comes first, there is one h1, and no heading level is skipped', async () => {
+  for (const state of STATES) await withPage(pathOf(state), {}, async (page) => {
+    await page.settled();
+    const levels = await page.evaluate(`[...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((e) => Number(e.tagName[1]))`);
+    assert.equal(levels[0], 1);
+    assert.equal(levels.filter((level) => level === 1).length, 1);
+    levels.slice(1).forEach((level, i) => assert.ok(level <= levels[i] + 1, `${levels}`));
+    const { nodes } = await page.send('Accessibility.getFullAXTree');
+    const first = nodes.find((node) => !node.ignored && ['heading', 'paragraph', 'StaticText', 'link', 'button', 'image', 'list'].includes(node.role?.value));
+    assert.equal(first.role.value, 'heading');
+    assert.equal(first.name.value, await page.evaluate(`document.querySelector('.first h1').textContent.trim()`));
+    await page.evaluate(`document.activeElement.blur()`);
+    const stops = [];
+    for (let i = 0; i < (state === 'public' ? 9 : 5); i++) {
+      await page.key('Tab');
+      stops.push(await page.evaluate(`document.activeElement.id || document.activeElement.className.replace('needs-script', '') || document.activeElement.hash || document.activeElement.textContent`));
+    }
+    const [links, install] = state === 'public' ? [['#install', 'Source'], ['copy-command', 'Show a first program']] : [[], []];
+    assert.deepEqual(stops, ['#lab', ...links, 'try', 'play-day', ...install, 'try', 'copy-link']);
+  });
+});
+
+browserTest('the page of a public repository: the command is copied as it is shown, and Source is the only way out', () =>
+  withPage('/public/', {}, async (page) => {
+    await page.settled();
+    await sleep(ADDRESS_RESTS);
+    const [, marked] = /<code id="command">(.*?)<\/code>/.exec(await readFile(join(SITE, '../when-public/install.html'), 'utf8'));
+    const command = marked.replace(/<[^>]+>/g, '');
+    await stubClipboard(page);
+    await click(page, '#copy-command');
+    await page.until(`document.getElementById('copy-command').textContent === 'Copied'`);
+    assert.equal(await page.evaluate('copied'), command);
+    assert.equal(await page.evaluate(`document.getElementById('command').innerText`), command);
+    await page.evaluate(`navigator.clipboard.writeText = async () => { throw new Error('denied'); }; document.getElementById('copy-command').click()`);
+    await page.until(`getSelection().toString() === ${JSON.stringify(command)}`, 'the command selected, to be copied by hand');
+    const { url } = /^(?<host>https:\/\/)?(?<url>.*)$/.exec(command.replace(/^.*github:(.*)@.*$/, 'https://github.com/$1')).groups;
+    assert.deepEqual(await page.evaluate(`[...document.links].filter((a) => a.origin !== location.origin).map((a) => [a.textContent, a.href])`), [['Source', `https://${url}`]]);
+
+    await click(page, '.bar a[href="#install"]');
+    await page.until(`(() => { const { top, bottom } = document.getElementById('install-heading').getBoundingClientRect(); return top >= 0 && bottom < innerHeight / 2; })()`, 'the section in the window');
+    assert.equal(await page.evaluate('document.activeElement.id'), 'install');
+    assert.equal(await page.evaluate('location.href'), `${site}/public/${DEFAULT_QUERY}`, 'the address stays');
+    assert.deepEqual(page.requests.filter((address) => !address.startsWith(site) && !address.startsWith('data:')), []);
+    assert.deepEqual(page.problems, []);
+  }));
+
+browserTest('without JavaScript the introduction reads as it should, with no control that leads nowhere', () =>
+  withPage('/', { scripts: false }, async (page) => {
+    await page.until(`document.querySelector('.first h1')?.offsetHeight > 0`);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.first a, .first button, .story a, .story button')].filter((e) => e.getClientRects().length).map((e) => e.textContent)`), isPublic ? ['Install', 'Source'] : []);
+    const text = await page.evaluate(`document.querySelector('.first').innerText + document.querySelector('.story').innerText`);
+    for (const part of [/simpulse/, isPublic ? /source is public/ : /not released/, /5,000 random models/, /With 3 doctors/, /21\.1\smin/]) assert.match(text, part);
+    assert.doesNotMatch(text, /your browser just now/);
+    await page.shot('first-noscript-1280');
+  }));
+
+browserTest('the text of the introduction has enough contrast', async () => {
+  for (const [state, dark] of STATES.flatMap((state) => [[state, false], [state, true]])) {
+    await withPage(pathOf(state), { dark }, async (page) => {
+      await page.settled();
+      const low = await page.evaluate(`(() => {
+        const channels = (color) => color.match(/[\\d.]+/g).map(Number);
+        const luminance = (color) => {
+          const [r, g, b] = channels(color).map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const behind = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (channels(c)[3] !== 0) return c; } };
+        const ratio = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+        const texts = [...document.querySelectorAll('.first *, .story *')].filter((e) => e.getClientRects().length && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()));
+        const shapes = [...document.querySelectorAll('.day .person, .day .server')];
+        return [
+          ...texts.map((e) => [e.textContent.trim().slice(0, 30), ratio(getComputedStyle(e).color, behind(e)), 4.5]),
+          ...shapes.map((e) => [e.getAttribute('class'), ratio(getComputedStyle(e)[e.matches('.person') ? 'fill' : 'stroke'], behind(e)), 3]),
+        ].filter(([, found, needed]) => !(found >= needed));
+      })()`);
+      assert.deepEqual(low, []);
+    });
   }
 });
 
@@ -1457,6 +1894,7 @@ async function runAll(list) {
 await runAll(tests);
 if (existsSync(CHROME)) {
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
+  await node('go-public.mjs', PUBLIC_SITE);
   server = await startServer();
   site = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -1469,5 +1907,6 @@ if (existsSync(CHROME)) {
 } else {
   console.log(`SKIPPED ${browserTests.length} browser tests: no Chrome at ${CHROME}`);
 }
+await rm(PUBLIC_SITE, { recursive: true, force: true });
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;
