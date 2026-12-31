@@ -298,6 +298,8 @@ priv fn filter_at_random(seed: u64, capacity: u64, keys: u64) -> (u64, u64) fail
     (taken, longest)
 }
 
+// Too many steps for the VM engine.
+@tag("slow")
 test "a filter store agrees with one that tries everything every time" {
     let taken: u64 = 0
     let longest: u64 = 0
