@@ -1,0 +1,455 @@
+namespace simpulse
+
+// The exact quantiles are in variates_vectors_tests.blood, which
+// differential/variates_vectors.py writes with 40 digits of precision.
+
+// The distance to the next double above `x`, which is positive.
+priv fn ulp_of(x: f64) -> f64 { std.f64.from_bits(std.f64.to_bits(x) + 1) - x }
+
+// One distribution of the reference.
+priv struct QuantileRow {
+    name: str,
+    dist: Dist,
+    want: Vec<u64>,
+    // The error is counted in units in the last place of the exact quantile, or of `origin` if
+    // that is greater: the size of the numbers that are added up to the quantile.
+    origin: f64,
+    // The greatest error allowed.
+    limit: f64,
+}
+
+// The greatest error over all points, in the unit of the row.
+priv fn QuantileRow.worst(row: QuantileRow) -> f64 {
+    let points = quantile_points()
+    assert points.len() == row.want.len()
+    let worst: f64 = 0.0
+    for i in 0..points.len() {
+        let want = std.f64.from_bits(row.want[i])
+        let got = row.dist.quantile(std.f64.from_bits(points[i]))
+        let error = std.f64.abs(got - want) / ulp_of(std.f64.max(std.f64.abs(want), row.origin))
+        // A NaN counts as infinitely wrong.
+        if !(error <= worst) { worst = if error > worst { error } else { std.f64.INFINITY } }
+    }
+    worst
+}
+
+priv fn closed_form_rows() -> Vec<QuantileRow> fails { DistError } {
+    [
+        QuantileRow { name: "uniform 0 1", dist: Dist.uniform(0.0, 1.0)?, want: quantiles_uniform_0_1(), origin: 0.0, limit: 0.0 },
+        QuantileRow { name: "uniform -3 7", dist: Dist.uniform(-3.0, 7.0)?, want: quantiles_uniform_m3_7(), origin: 7.0, limit: 1.0 },
+        QuantileRow { name: "uniform 2.5 2.75", dist: Dist.uniform(2.5, 2.75)?, want: quantiles_uniform_2p5_2p75(), origin: 2.75, limit: 1.0 },
+        QuantileRow { name: "exponential 1", dist: Dist.exponential(1.0)?, want: quantiles_exponential_1(), origin: 0.0, limit: 1.0 },
+        QuantileRow { name: "exponential 0.1", dist: Dist.exponential(0.1)?, want: quantiles_exponential_0p1(), origin: 0.0, limit: 2.0 },
+        QuantileRow { name: "triangular 0 1 4", dist: Dist.triangular(0.0, 1.0, 4.0)?, want: quantiles_triangular_0_1_4(), origin: 4.0, limit: 2.0 },
+        QuantileRow { name: "triangular -2 -2 3", dist: Dist.triangular(-2.0, -2.0, 3.0)?, want: quantiles_triangular_m2_m2_3(), origin: 3.0, limit: 2.0 },
+        QuantileRow { name: "triangular 1 5 5", dist: Dist.triangular(1.0, 5.0, 5.0)?, want: quantiles_triangular_1_5_5(), origin: 5.0, limit: 2.0 },
+        QuantileRow { name: "triangular -1 0.1 2", dist: Dist.triangular(-1.0, 0.1, 2.0)?, want: quantiles_triangular_m1_0p1_2(), origin: 2.0, limit: 2.0 },
+        QuantileRow { name: "weibull 1 1", dist: Dist.weibull(1.0, 1.0)?, want: quantiles_weibull_1_1(), origin: 0.0, limit: 1.0 },
+        QuantileRow { name: "weibull 0.1 1", dist: Dist.weibull(0.1, 1.0)?, want: quantiles_weibull_0p1_1(), origin: 0.0, limit: 10.0 },
+        QuantileRow { name: "weibull 0.5 2", dist: Dist.weibull(0.5, 2.0)?, want: quantiles_weibull_0p5_2(), origin: 0.0, limit: 4.0 },
+        QuantileRow { name: "weibull 1.5 3", dist: Dist.weibull(1.5, 3.0)?, want: quantiles_weibull_1p5_3(), origin: 0.0, limit: 4.0 },
+        QuantileRow { name: "weibull 3.7 0.1", dist: Dist.weibull(3.7, 0.1)?, want: quantiles_weibull_3p7_0p1(), origin: 0.0, limit: 4.0 },
+        QuantileRow { name: "normal 0 1", dist: Dist.normal(0.0, 1.0)?, want: quantiles_normal_0_1(), origin: 0.0, limit: 5.0 },
+        QuantileRow { name: "normal 10 2.5", dist: Dist.normal(10.0, 2.5)?, want: quantiles_normal_10_2p5(), origin: 10.0, limit: 5.0 },
+        QuantileRow { name: "lognormal 0 1", dist: Dist.lognormal(0.0, 1.0)?, want: quantiles_lognormal_0_1(), origin: 0.0, limit: 40.0 },
+        QuantileRow { name: "lognormal 3 0.25", dist: Dist.lognormal(3.0, 0.25)?, want: quantiles_lognormal_3_0p25(), origin: 0.0, limit: 15.0 },
+        QuantileRow { name: "lognormal -2 2", dist: Dist.lognormal(-2.0, 2.0)?, want: quantiles_lognormal_m2_2(), origin: 0.0, limit: 100.0 },
+    ]
+}
+
+priv fn gamma_rows() -> Vec<QuantileRow> fails { DistError } {
+    [
+        QuantileRow { name: "erlang 1 1", dist: Dist.erlang(1, 1.0)?, want: quantiles_erlang_1_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "erlang 2 0.5", dist: Dist.erlang(2, 0.5)?, want: quantiles_erlang_2_0p5(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "erlang 5 3", dist: Dist.erlang(5, 3.0)?, want: quantiles_erlang_5_3(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "erlang 30 1", dist: Dist.erlang(30, 1.0)?, want: quantiles_erlang_30_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "erlang 1000 1", dist: Dist.erlang(1000, 1.0)?, want: quantiles_erlang_1000_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 0.01 1", dist: Dist.gamma(0.01, 1.0)?, want: quantiles_gamma_0p01_1(), origin: 0.0, limit: 1000.0 },
+        QuantileRow { name: "gamma 0.1 1", dist: Dist.gamma(0.1, 1.0)?, want: quantiles_gamma_0p1_1(), origin: 0.0, limit: 100.0 },
+        QuantileRow { name: "gamma 0.5 2", dist: Dist.gamma(0.5, 2.0)?, want: quantiles_gamma_0p5_2(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 0.99 1", dist: Dist.gamma(0.99, 1.0)?, want: quantiles_gamma_0p99_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 1.01 1", dist: Dist.gamma(1.01, 1.0)?, want: quantiles_gamma_1p01_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 2.5 1.5", dist: Dist.gamma(2.5, 1.5)?, want: quantiles_gamma_2p5_1p5(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 9.99 1", dist: Dist.gamma(9.99, 1.0)?, want: quantiles_gamma_9p99_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 10 1", dist: Dist.gamma(10.0, 1.0)?, want: quantiles_gamma_10_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 10.01 1", dist: Dist.gamma(10.01, 1.0)?, want: quantiles_gamma_10p01_1(), origin: 0.0, limit: 50.0 },
+        QuantileRow { name: "gamma 75.3 2", dist: Dist.gamma(75.3, 2.0)?, want: quantiles_gamma_75p3_2(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 1234.5 1", dist: Dist.gamma(1234.5, 1.0)?, want: quantiles_gamma_1234p5_1(), origin: 0.0, limit: 20.0 },
+        QuantileRow { name: "gamma 1000000 1", dist: Dist.gamma(1000000.0, 1.0)?, want: quantiles_gamma_1000000_1(), origin: 0.0, limit: 20.0 },
+    ]
+}
+
+// The rows whose worst error is over their limit.
+priv fn inaccurate(rows: Vec<QuantileRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let worst = row.worst()
+        if !(worst <= row.limit) { out.push("${row.name}: $worst") }
+    }
+    out
+}
+
+test "variates: the closed-form quantiles are exact to a few units in the last place" {
+    assert inaccurate(closed_form_rows()?) == []
+}
+
+test "variates: the gamma quantiles are exact to a few units in the last place" {
+    assert inaccurate(gamma_rows()?) == []
+}
+
+test "variates: the quantiles of 0 and 1 are the ends, and outside them there are none" {
+    let half_line: Vec<Dist> = [Dist.exponential(2.0)?, Dist.weibull(1.5, 2.0)?, Dist.lognormal(1.0, 0.5)?, Dist.gamma(0.3, 2.0)?, Dist.gamma(20.0, 2.0)?, Dist.erlang(3, 2.0)?]
+    for d in half_line {
+        assert d.quantile(0.0) == 0.0
+        assert d.quantile(1.0) == std.f64.INFINITY
+    }
+    let whole_line = Dist.normal(3.0, 2.0)?
+    assert whole_line.quantile(0.0) == std.f64.NEG_INFINITY
+    assert whole_line.quantile(1.0) == std.f64.INFINITY
+    let bounded: Vec<Dist> = [Dist.uniform(2.0, 5.0)?, Dist.triangular(2.0, 3.0, 5.0)?, Dist.empirical([5.0, 3.0, 2.0])?, Dist.discrete([5.0, 2.0, 1.0], [1.0, 1.0, 0.0])?]
+    for d in bounded {
+        assert d.quantile(0.0) == 2.0
+        assert d.quantile(1.0) == 5.0
+    }
+    let outside: Vec<f64> = [-0.1, 1.1, std.f64.NAN, std.f64.INFINITY]
+    for d in varied_dists()? {
+        for u in outside { assert std.f64.is_nan(d.quantile(u)) }
+    }
+}
+
+// One or more of every kind.
+priv fn varied_dists() -> Vec<Dist> fails { DistError } {
+    [
+        Dist.constant(4.0)?, Dist.uniform(-3.0, 7.0)?, Dist.exponential(2.0)?, Dist.triangular(0.0, 1.0, 4.0)?, Dist.triangular(-1.0, 2.0, 2.0)?,
+        Dist.weibull(0.5, 2.0)?, Dist.weibull(1.5, 3.0)?, Dist.normal(10.0, 2.5)?, Dist.normal(1.0, 0.0)?, Dist.lognormal(3.0, 0.25)?,
+        Dist.erlang(1, 2.0)?, Dist.erlang(4, 0.5)?, Dist.gamma(0.01, 1.0)?, Dist.gamma(0.7, 3.0)?, Dist.gamma(9.99, 1.0)?, Dist.gamma(10.0, 1.0)?, Dist.gamma(300.0, 0.1)?,
+        Dist.discrete([3.0, 1.0, 2.0, 9.0], [0.5, 0.2, 0.3, 0.0])?, Dist.empirical([2.0, 9.0, 4.0, 4.0, 5.5])?,
+    ]
+}
+
+test "variates: every variate takes exactly one number" {
+    let s = RngStream.nth(RngState.default(), 11)
+    let plain = RngStream.nth(RngState.default(), 11)
+    for d in varied_dists()? {
+        for _ in 0..50 {
+            let x = s.draw(d)
+            assert x == d.quantile(plain.next())
+            assert s.state() == plain.state()
+        }
+    }
+}
+
+// The number k / 4294967088 as the generator makes it.
+priv fn grid(k: u64) -> f64 { k.to_f64() * (1.0 / 4294967088.0) }
+
+test "variates: a greater number never gives a smaller variate" {
+    // Where a formula changes: the ends, 0.075 and 0.925 (normal), 0.25 (the mode of one
+    // triangle), the steps of the discrete and the empirical distribution, and 1/2 (gamma).
+    let places: Vec<f64> = [0.0, 0.075, 0.2, 0.25, 0.5, 0.6321205588285577, 0.75, 0.925, 1.0]
+    let s = RngStream.nth(RngState.default(), 12)
+    let ks: Vec<u64> = []
+    for p in places {
+        let middle = (p * 4294967088.0).to_u64()
+        for i in 0..41 {
+            if middle + i > 20 && middle + i - 20 < 4294967088 { ks.push(middle + i - 20) }
+        }
+    }
+    for _ in 0..200 {
+        // A random number and the ones next to it.
+        let k = 1 + (s.next() * 4294967000.0).to_u64()
+        ks.push(k)
+        ks.push(k + 1)
+        ks.push(k + 2)
+    }
+    ks.sort()
+    for d in varied_dists()? {
+        let before = d.quantile(0.0)
+        for k in ks {
+            let x = d.quantile(grid(k))
+            assert before <= x
+            before = x
+        }
+        assert before <= d.quantile(1.0)
+    }
+}
+
+test "variates: the gamma quantile rises across the change from the series to the fraction" {
+    // The two meet where x is shape + 1.
+    let shapes: Vec<f64> = [0.01, 0.3, 1.0, 2.5, 9.99, 10.0, 50.0]
+    for shape in shapes {
+        let d = Dist.gamma(shape, 1.0)?
+        let low: u64 = 1
+        let high: u64 = 4294967087
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if d.quantile(grid(middle)) > shape + 1.0 { high = middle } else { low = middle }
+        }
+        let before: f64 = 0.0
+        for i in 0..60 {
+            let x = d.quantile(grid(low + i - 30))
+            assert before < x
+            before = x
+        }
+    }
+}
+
+test "variates: antithetic numbers give opposite variates" {
+    let s = RngStream.nth(RngState.default(), 13)
+    let mirrored = RngStream.nth(RngState.default(), 13)
+    mirrored.set_antithetic(true)
+    let even = Dist.uniform(2.0, 6.0)?
+    let tent = Dist.triangular(2.0, 4.0, 6.0)?
+    let bell = Dist.normal(10.0, 2.0)?
+    let sample = Dist.empirical([1.0, 2.0, 4.0, 5.0])?
+    for _ in 0..2000 {
+        assert std.f64.abs(s.draw(even) + mirrored.draw(even) - 8.0) <= 2e-15
+        assert std.f64.abs(s.draw(tent) + mirrored.draw(tent) - 8.0) <= 1e-12
+        // 1 - u is rounded, and in the far tail that moves the quantile a little.
+        assert std.f64.abs(s.draw(bell) + mirrored.draw(bell) - 20.0) <= 1e-7
+        assert std.f64.abs(s.draw(sample) + mirrored.draw(sample) - 6.0) <= 1e-14
+    }
+}
+
+test "variates: another seed for one stream leaves the others as they were" {
+    // Three sources that take turns, the middle one an irregular number of times.
+    let arrivals = Dist.exponential(1.0)?
+    let services = Dist.gamma(2.5, 0.3)?
+    let repairs = Dist.normal(5.0, 1.0)?
+    let logs: Vec<Vec<f64>> = []
+    let seeds: Vec<RngState> = [RngState.default().stream(1), RngState.new(1, 2, 3, 4, 5, 6)?]
+    for seed in seeds {
+        let streams = RngStreams.new()
+        let a = streams.open()
+        streams.open()
+        let b = RngStream.new(seed)
+        let c = streams.open()
+        let others: Vec<f64> = []
+        let changed: Vec<f64> = []
+        for replication in 0..3 {
+            for i in 0..200 {
+                others.push(a.draw(arrivals))
+                if a.next() < 0.3 { changed.push(b.draw(services)) }
+                others.push(c.draw(repairs))
+            }
+            a.reset_next_substream()
+            b.reset_next_substream()
+            c.reset_next_substream()
+        }
+        logs.push(others)
+        logs.push(changed)
+    }
+    assert logs[0].len() == 1200
+    for i in 0..1200 { assert std.f64.to_bits(logs[0][i]) == std.f64.to_bits(logs[2][i]) }
+    assert logs[1].len() == logs[3].len()
+    for i in 0..logs[1].len() { assert logs[1][i] != logs[3][i] }
+}
+
+test "variates: a replication starts at the same numbers however many the one before used" {
+    let d = Dist.exponential(1.0)?
+    let first: Vec<f64> = []
+    let uses: Vec<u64> = [3, 1000]
+    for used in uses {
+        let s = RngStream.new(RngState.default())
+        for _ in 0..used { s.draw(d) }
+        s.reset_next_substream()
+        first.push(s.draw(d))
+    }
+    assert first[0] == first[1]
+}
+
+// The bits of a thousand variates of every kind. The value is what variates.blood gave when its
+// quantiles were first checked, so it proves nothing about them. It shows that both engines,
+// every platform and every later compiler give the same bits.
+test "variates: the bits are the same everywhere" {
+    let h: u64 = 0
+    let s = RngStream.nth(RngState.default(), 14)
+    for d in varied_dists()? {
+        for _ in 0..100 { h = vector_mix(h, std.f64.to_bits(s.draw(d))) }
+    }
+    assert h == 10490502539817894856
+}
+
+test "variates: a tape of variates passes through any distribution" {
+    let d = Dist.exponential(1.0)?
+    let t = RngStream.from_variates([[7.0, 0.5]])
+    assert t.draw(d) == 7.0
+    assert t.draw(d) == 0.5
+    assert std.f64.is_nan(t.draw(d))
+    let u = RngStream.from_uniforms([[0.5]])?
+    assert u.draw(d) == d.quantile(0.5)
+    assert std.f64.is_nan(u.draw(d))
+}
+
+test "variates: a discrete distribution gives each value its share" {
+    let d = Dist.discrete([30.0, 10.0, 20.0], [1.0, 1.0, 2.0])?
+    assert d.quantile(0.25) == 10.0
+    assert d.quantile(0.2500001) == 20.0
+    assert d.quantile(0.75) == 20.0
+    assert d.quantile(0.7500001) == 30.0
+}
+
+test "variates: the discrete quantile is the one that a walk through whole weights finds" {
+    let s = RngStream.nth(RngState.default(), 15)
+    for _ in 0..300 {
+        let n = 1 + (s.next() * 12.0).to_u64()
+        let values: Vec<f64> = []
+        let weights: Vec<f64> = []
+        let whole: Vec<u64> = []
+        let total: u64 = 0
+        for i in 0..n {
+            // In descending order, so that the constructor has to sort.
+            values.push(100.0 - i.to_f64())
+            let w = (s.next() * 5.0).to_u64()
+            weights.push(w.to_f64())
+            whole.push(w)
+            total += w
+        }
+        if total == 0 {
+            assert (try Dist.discrete(values, weights)).is_err()
+        } else {
+            let d = Dist.discrete(values, weights)?
+            for k in 1..64 {
+                // The least value with 64 * sum >= k * total, in whole numbers.
+                let sum: u64 = 0
+                let i = n
+                while 64 * sum < k * total {
+                    i -= 1
+                    sum += whole[i]
+                }
+                assert d.quantile(k.to_f64() / 64.0) == values[i]
+            }
+        }
+    }
+}
+
+test "variates: the empirical quantile runs straight between the values" {
+    let d = Dist.empirical([1.0, 7.0, 3.0, 2.0, 11.0])?
+    assert d.quantile(0.125) == 1.5
+    assert d.quantile(0.25) == 2.0
+    assert d.quantile(0.5) == 3.0
+    assert d.quantile(0.625) == 5.0
+    assert d.quantile(0.9375) == 10.0
+}
+
+test "variates: bad parameters are refused" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let none: Vec<f64> = []
+    let refused: Vec<(Result<Dist, DistError>, DistError)> = [
+        (try Dist.constant(nan), .BadMean),
+        (try Dist.uniform(2.0, 2.0), .BadRange),
+        (try Dist.uniform(3.0, 2.0), .BadRange),
+        (try Dist.uniform(nan, 2.0), .BadRange),
+        (try Dist.uniform(0.0, inf), .BadRange),
+        (try Dist.uniform(-1.7e308, 1.7e308), .TooLarge),
+        (try Dist.exponential(0.0), .BadMean),
+        (try Dist.exponential(-1.0), .BadMean),
+        (try Dist.exponential(nan), .BadMean),
+        (try Dist.exponential(inf), .BadMean),
+        (try Dist.exponential(1e307), .TooLarge),
+        (try Dist.triangular(0.0, -0.1, 1.0), .BadMode),
+        (try Dist.triangular(0.0, 1.1, 1.0), .BadMode),
+        (try Dist.triangular(0.0, nan, 1.0), .BadMode),
+        (try Dist.triangular(1.0, 1.0, 1.0), .BadRange),
+        (try Dist.weibull(0.0, 1.0), .BadShape),
+        (try Dist.weibull(nan, 1.0), .BadShape),
+        (try Dist.weibull(1.0, 0.0), .BadScale),
+        (try Dist.normal(nan, 1.0), .BadMean),
+        (try Dist.normal(0.0, -1.0), .BadDeviation),
+        (try Dist.normal(0.0, nan), .BadDeviation),
+        (try Dist.normal(0.0, 1e308), .TooLarge),
+        (try Dist.lognormal(inf, 1.0), .BadMean),
+        (try Dist.lognormal(0.0, -1.0), .BadDeviation),
+        (try Dist.lognormal(0.0, 100.0), .TooLarge),
+        (try Dist.erlang(0, 1.0), .BadShape),
+        (try Dist.erlang(1000001, 1.0), .BadShape),
+        (try Dist.erlang(2, 0.0), .BadMean),
+        (try Dist.gamma(0.009, 1.0), .BadShape),
+        (try Dist.gamma(1000001.0, 1.0), .BadShape),
+        (try Dist.gamma(nan, 1.0), .BadShape),
+        (try Dist.gamma(1.0, -1.0), .BadScale),
+        (try Dist.discrete(none, none), .BadValues),
+        (try Dist.discrete([1.0, inf], [1.0, 1.0]), .BadValues),
+        (try Dist.discrete([1.0, 2.0], [1.0]), .BadWeights),
+        (try Dist.discrete([1.0, 2.0], [1.0, -1.0]), .BadWeights),
+        (try Dist.discrete([1.0, 2.0], [0.0, 0.0]), .BadWeights),
+        (try Dist.discrete([1.0, 2.0], [1.0, nan]), .BadWeights),
+        (try Dist.discrete([1.0, 2.0], [1.7e308, 1.7e308]), .BadWeights),
+        (try Dist.empirical([1.0]), .BadValues),
+        (try Dist.empirical([1.0, nan]), .BadValues),
+        (try Dist.empirical([-1.7e308, 1.7e308]), .TooLarge),
+    ]
+    let wrong: Vec<u64> = []
+    for i in 0..refused.len() {
+        let is_right = match refused[i].0 {
+            .Ok(_) => false,
+            .Err(e) => e == refused[i].1
+        }
+        if !is_right { wrong.push(i) }
+    }
+    assert wrong == []
+}
+
+// The mean, the variance and the kurtosis of a distribution in closed form.
+priv struct MomentRow {
+    dist: Dist,
+    mean: f64,
+    variance: f64,
+    kurtosis: f64,
+}
+
+// Two-sided bands at confidence 1 - 10^-6 (specification, section 4.5): 4.8916 standard errors
+// of the mean and of the variance. The seeds are fixed, so the test passes always or never.
+@tag("slow")
+test "variates: the mean and the variance of 200,000 variates lie in their bands" {
+    let rows: Vec<MomentRow> = [
+        MomentRow { dist: Dist.uniform(-3.0, 7.0)?, mean: 2.0, variance: 100.0 / 12.0, kurtosis: 1.8 },
+        MomentRow { dist: Dist.exponential(2.0)?, mean: 2.0, variance: 4.0, kurtosis: 9.0 },
+        // (a + m + b) / 3 and (a^2 + m^2 + b^2 - am - ab - mb) / 18.
+        MomentRow { dist: Dist.triangular(0.0, 1.0, 4.0)?, mean: 5.0 / 3.0, variance: 13.0 / 18.0, kurtosis: 2.4 },
+        MomentRow { dist: Dist.weibull(1.5, 3.0)?, mean: 2.708235878852801, variance: 3.381212563325388, kurtosis: 4.390403561595789 },
+        MomentRow { dist: Dist.normal(10.0, 2.5)?, mean: 10.0, variance: 6.25, kurtosis: 3.0 },
+        MomentRow { dist: Dist.lognormal(3.0, 0.25)?, mean: 20.723120306578686, variance: 27.696998027975006, kurtosis: 4.095931274730182 },
+        // k b, k b^2 and 3 + 6 / k.
+        MomentRow { dist: Dist.erlang(4, 0.5)?, mean: 2.0, variance: 1.0, kurtosis: 4.5 },
+        MomentRow { dist: Dist.gamma(0.5, 2.0)?, mean: 1.0, variance: 2.0, kurtosis: 15.0 },
+        MomentRow { dist: Dist.gamma(30.0, 0.1)?, mean: 3.0, variance: 0.3, kurtosis: 3.2 },
+        // 1, 2 and 3 with probabilities 0.2, 0.3 and 0.5.
+        MomentRow { dist: Dist.discrete([3.0, 1.0, 2.0], [5.0, 2.0, 3.0])?, mean: 2.3, variance: 0.61, kurtosis: 1.8642837946788495 },
+        // Uniform on 0 to 1 or, as likely, on 1 to 3.
+        MomentRow { dist: Dist.empirical([0.0, 1.0, 3.0])?, mean: 1.25, variance: 37.0 / 48.0, kurtosis: 1.89466764061359 },
+    ]
+    let n: u64 = 200000
+    let streams = RngStreams.seeded(RngState.new(2026, 12, 30, 4, 6, 1)?)
+    let outside: Vec<str> = []
+    for i in 0..rows.len() {
+        let s = streams.open()
+        let first: f64 = 0.0
+        let second: f64 = 0.0
+        for _ in 0..n {
+            let away = s.draw(rows[i].dist) - rows[i].mean
+            first += away
+            second += away * away
+        }
+        let mean_band = 4.8916384757 * std.f64.sqrt(rows[i].variance / n.to_f64())
+        let variance_band = 4.8916384757 * rows[i].variance * std.f64.sqrt((rows[i].kurtosis - 1.0) / n.to_f64())
+        if !(std.f64.abs(first / n.to_f64()) <= mean_band) { outside.push("mean $i") }
+        if !(std.f64.abs(second / n.to_f64() - rows[i].variance) <= variance_band) { outside.push("variance $i") }
+    }
+    assert outside == []
+}
+
+// Drawing allocates nothing.
+@budget(max_heap_allocs: 0)
+priv fn draw_each(mut s: RngStream, dists: Vec<Dist>) -> f64 {
+    let sum: f64 = 0.0
+    for d in dists {
+        for _ in 0..100 { sum += s.draw(d) }
+    }
+    sum
+}
+
+test "variates: drawing allocates nothing" {
+    let s = RngStream.new(RngState.default())
+    assert draw_each(mut s, varied_dists()?) > 0.0
+}

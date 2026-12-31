@@ -315,6 +315,7 @@ test "tape: a tape of a stream's numbers replays the stream" {
 // Everything that the checksums cover, for one program; the same steps as `checksum` in
 // mrg32k3a_vectors.py. Every change has to be made in both.
 
+@derive(Copy)
 priv struct RngGen { state: u64 }
 
 priv fn RngGen.bits(mut g: RngGen) -> u64 {
