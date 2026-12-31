@@ -53,9 +53,9 @@ test('the page states the size of the engine file as it is', async () => {
   const here = fileURLToPath(new URL('.', import.meta.url));
   const bytes = (await readFile(join(here, 'lab.wasm'))).length;
   const html = await readFile(join(here, 'index.html'), 'utf8');
-  const stated = /a file of about (\d+) KB/.exec(html);
-  assert.ok(stated, 'the page no longer states the size');
-  assert.equal(Number(stated[1]), Math.round(bytes / 1000));
+  const stated = [...html.matchAll(/(\d+)(?:&nbsp;| )KB/g)].map(([, size]) => Number(size));
+  assert.ok(stated.length > 0, 'the page no longer states the size');
+  for (const size of stated) assert.equal(size, Math.round(bytes / 1000));
 });
 
 test('Erlang C: M/M/1 at half load', () => {
@@ -144,7 +144,7 @@ test('the other chart summaries name what they count', () => {
   const waits = (waitedFraction) => waitsSummary({ waitHistogram: Float64Array.of(70, 21, 9), waitedFraction, customers: 100, histogramMax: 30 }, 'min', 'min');
   assert.equal(waits(0.6), '40.0% of jobs did not wait at all. 9.0% waited 20.0 min or longer.');
   assert.equal(waits(1), 'Every job had to wait. 9.0% waited 20.0 min or longer.');
-  assert.match(inSystemSummary({ inSystem: [0, 5, 0], endTime: 10 }, 'min', 'min'), /^The most jobs seen at once was 5, waiting or running, after 5\.00 min\. The chart looks at 3 evenly spaced moments, /);
+  assert.match(inSystemSummary({ inSystem: [0, 5, 0], endTime: 10 }, 'min', 'min'), /^At its busiest, the chart shows 5 jobs, waiting or running, after 5\.00 min\. /);
 });
 
 test('a scenario says whose time its service time is', () => {
@@ -356,22 +356,50 @@ const textOf = (opening, closing) => {
 test('the numbers of the introduction are the ones stated at the end of the page', async () => {
   const story = textOf('<div class="wrap story"', '<section class="band" id="lab"');
   const about = textOf('<section class="wrap about"', '</section>');
-  const facts = [/SimPy [\d.]+\d/, /[\d,]+ random models/, /one million jobs/i, /about [\d.]+ ms/, /about [\d.]+ s\b/, /Apple M\d( Pro)?/, /a file of about \d+ KB/];
+  const facts = [/[\d,]+ random models/, /one million jobs/i, /\b0\.\d+ s\b/, /(?<![\d.])[1-9][\d.]* s\b/, /\d+ times faster/, /\d+ KB/];
   for (const fact of facts) {
     assert.ok(fact.test(story), `the introduction has no ${fact}`);
     for (const [stated] of story.matchAll(new RegExp(fact, 'gi'))) assert.equal(stated.toLowerCase(), fact.exec(about)?.[0].toLowerCase(), String(fact));
   }
-  // Two numbers are only here: a quotient of two of the others, and one that the README states.
-  const number = (fact) => Number(fact.exec(story)[1]);
-  const faster = number(/about (\d+) times faster/);
-  const measured = (number(/about ([\d.]+) s\b/) * 1000) / number(/about ([\d.]+) ms/);
-  assert.ok(measured >= faster && measured < faster + 1, `${measured} is not about ${faster} times`);
-  const readme = await readFile(join(SITE, '../../README.md'), 'utf8');
-  assert.ok(readme.includes(`${number(/(\d+) small recorded SimPy programs/)} small SimPy programs with their recorded logs`));
-  // No number that this test does not know.
-  const known = [...facts, /about \d+ times faster/, /\d+ small recorded/, /[\d,]+ times with other random numbers/, /(less|more) than [\d.]+ h\b/];
+  // No number that this test, or the one about the months, does not know.
+  const known = [...facts, /0 differences/, /\d+ recorded SimPy programs/, /[\d,]+ times with other random numbers/, /(less|more) than [\d.]+ h\b/];
   if (isPublic) return; // the parts of web/when-public have numbers of their own
   assert.doesNotMatch(known.reduce((text, fact) => text.replaceAll(new RegExp(fact, 'gi'), ''), story), /\d/);
+});
+
+test('the speed, the comparison and the experiments are as the README has them', async () => {
+  const readme = await readFile(join(SITE, '../../README.md'), 'utf8');
+  const story = textOf('<div class="wrap story"', '<section class="band" id="lab"');
+  const [, fastest, slowest] = /the event loop took (\d+) to (\d+) ms/.exec(readme);
+  const simpy = Number(/([\d,]+) ms in SimPy/.exec(readme)[1].replace(',', ''));
+  const [, own, other] = /simpulse ([\d.]+) s\s+SimPy ([\d.]+) s/.exec(story).map(Number);
+  for (const ms of [fastest, slowest]) assert.equal((ms / 1000).toFixed(2), String(own));
+  assert.equal((simpy / 1000).toFixed(1), String(other));
+  // Every place that says how much faster says the same, and no more than was measured.
+  const faster = [...html.matchAll(/(\d+)(?:&nbsp;| )times faster/g)].map(([, times]) => Number(times));
+  assert.ok(faster.length >= 4, `${faster.length} places`);
+  for (const times of faster) {
+    assert.equal(times, Math.floor(other / own));
+    assert.ok(times <= simpy / slowest);
+  }
+  const css = await readFile(join(SITE, 'lab.css'), 'utf8');
+  assert.ok(css.includes(`calc(100% * ${own} / ${other})`), 'the bars are not to scale');
+
+  assert.ok(readme.includes(`runs ${/([\d,]+) random models/.exec(story)[1]} random models on both sides, and none differs`));
+  assert.ok(readme.includes(`has ${/(\d+) recorded SimPy programs/.exec(story)[1]} small SimPy programs with their recorded logs, which the design follows`));
+  assert.match(story, /all seven of its resource types/);
+  assert.match(readme, /SimPy's seven resource types/);
+  assert.match(story, /same to the last bit/);
+  assert.match(readme, /The results are the same, bit for bit, for any number of workers/);
+});
+
+// How something was measured is for docs/performance.md and the paper. The page says what is true.
+test('the page sells: no measurement conditions, no hedges, no apologies', async () => {
+  const parts = await Promise.all(['install', 'links', 'status'].map((name) => readFile(join(SITE, `../when-public/${name}.html`), 'utf8')));
+  const text = [html, ...parts].join(' ').replace(/<!--[^]*?-->|<script>[^]*?<\/script>/g, ' ').replace(/<[^>]+>|&nbsp;|\s+/g, ' ').replace(/\s+/g, ' ');
+  assert.doesNotMatch(text, /\bApple\b|\bM1\b|\bnative|not in a browser|one computer|one queueing model|other models|will give other/i);
+  assert.doesNotMatch(text, /\babout \d|for now|not released|nothing to install|\bdeliberately simple|\bsorry\b|unfortunately|one run at a time|another question/i);
+  assert.doesNotMatch(text, /\bfastest\b|\bbest\b|world-class|revolutionary/i, 'a superlative that nobody can check');
 });
 
 test('before the switch, no published file has a trace of the repository', { skip: isPublic }, async () => {
@@ -390,9 +418,9 @@ test('the switch for a public repository: once, twice, and half done', async () 
   assert.equal(await node('go-public.mjs', '--check', PUBLIC_SITE), 'public');
   await node('go-public.mjs', PUBLIC_SITE);
   assert.equal(await readFile(page, 'utf8'), once);
-  assert.doesNotMatch(once, /nothing to install|not released/);
-  assert.match(once, /Version [\d.]+ can be installed, and its source is public\./);
-  if (!isPublic) assert.match(html, /It is not released yet, so there is nothing to install\./);
+  assert.doesNotMatch(once, /in preparation/);
+  assert.match(once, /Version [\d.]+ is out, open source under the MIT licence\./);
+  if (!isPublic) assert.match(html, /The first release is in preparation\./);
   assert.equal(await readFile(join(SITE, 'index.html'), 'utf8'), html, 'the site itself is left alone');
   await writeFile(page, once.replace('>Source</a>', '>Code</a>'));
   await assert.rejects(node('go-public.mjs', '--check', PUBLIC_SITE), /mixed: .*\(links missing or out of date\)/);
@@ -441,6 +469,7 @@ test('the month in the picture is a run of the engine, and close to the long run
     near(result.endTime, 480, 0.02 * 480);
     return result.meanWait;
   });
+  assert.equal(Number(/The fourth mill cuts the average wait by (\d+)%/.exec(picture)[1]), Math.floor(100 * (1 - waits[1] / waits[0])));
   assert.match(picture, new RegExp(`One simulated month .*${month.customers} jobs`));
   assert.match(picture, new RegExp(`Average time between jobs ${formatDuration(1 / month.arrivalRate, 'h').replace('.00', '')} `));
   assert.match(picture, new RegExp(`Average time for one job ${1 / month.serviceRate} h`));
@@ -493,8 +522,7 @@ test('the page says nothing that it no longer means', () => {
   assert.doesNotMatch(spoken, OTHER_TRADES);
   // The library has them now, and the page is no place for an apology.
   assert.doesNotMatch(text, /not finished|early stage|does not yet have|has no random|no statistics|no experiment/i);
-  // What the page itself runs is one run, on its own random numbers.
-  assert.match(text, /The lab on this page makes one run at a time/);
+  // The lab has random numbers of its own, not the library's streams.
   assert.doesNotMatch(text, /MRG32k3a/);
   // What the visitor plays with is said in full.
   const about = textOf('<section class="wrap about"', '</section>');
@@ -942,7 +970,7 @@ browserTest('the page loads, runs and shows every result without errors or outsi
     for (const id of ['waited', 'utilisation']) assert.match(await page.text(id), /^[<>]?[\d.]+%$/, id);
     assert.equal(await page.evaluate(`document.querySelectorAll('#numbers tr').length`), 5);
     assert.equal(await page.text('verdict'), 'All 10,000 simulated waiting times equal an exact calculation');
-    assert.match(await page.text('speed'), /^Your browser took [\d.,]+ ms to simulate 10,000 jobs \([\d,]+ steps\) and check them\.$/);
+    assert.match(await page.text('speed'), /^Simulated and checked in [\d.,]+ ms: 10,000 jobs, [\d,]+ steps\.$/);
     assert.equal(await page.text('checked'), '10,000 waits checked');
     assert.equal(await page.text('sentence'), `Jobs waited ${Number(parseFloat(await page.text('mean-wait')).toFixed(1))} h on average. ${Math.round(parseFloat(await page.text('waited')))}% had to wait.`);
     assert.equal(await page.evaluate(`document.querySelectorAll('#waits .line').length`), 1);
@@ -1911,6 +1939,23 @@ browserTest('the still picture in the file is the one the engine gives; without 
   }
 });
 
+// The caption changes once the engine has run. A line more would push the lab away from a visitor on the way to it.
+browserTest('the caption of the month is as high before the engine has run as after it', async () => {
+  const recorded = /<span id="month-source">([^<]*)</.exec(html)[1];
+  for (const [width, wide] of [320, 360, 375, 390, 412, 430, 600, 768, 800, 1024, 1280, 1440].flatMap((width) => [[width, false], [width, true]])) {
+    await withPage('/', { width, height: 1000, still: true, before: wide ? WIDE_FONT : '' }, async (page) => {
+      await page.until(`document.getElementById('month-source').textContent.includes('your browser')`);
+      const heights = await page.evaluate(`(() => {
+        const height = () => document.querySelector('.month').getBoundingClientRect().height;
+        const after = height();
+        document.getElementById('month-source').textContent = ${JSON.stringify(recorded)};
+        return [height(), after];
+      })()`);
+      assert.equal(heights[0], heights[1], `${width}${wide ? ' in a wide font' : ''}`);
+    });
+  }
+});
+
 browserTest('with reduced motion nothing in the introduction moves', () =>
   withPage('/', { still: true }, async (page) => {
     await page.until(`document.getElementById('month-source').textContent.includes('your browser')`);
@@ -1975,7 +2020,7 @@ browserTest('without JavaScript the introduction reads as it should, with no con
     for (const part of [/simpulse/, /5,000 random models/, /With 3 mills/, /3\.34\sh/]) assert.match(text, part);
     assert.doesNotMatch(text, /your browser just now/);
     // How to get it is said at the end of the page, for whoever looks for that.
-    assert.match(await page.evaluate(`document.querySelector('.about').innerText`), isPublic ? /source is public/ : /It is not released yet, so there is nothing to install\./);
+    assert.match(await page.evaluate(`document.querySelector('.about').innerText`), isPublic ? /open source/ : /The first release is in preparation\./);
     await page.shot('first-noscript-1280');
   }));
 
