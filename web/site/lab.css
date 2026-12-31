@@ -79,7 +79,7 @@ body {
 h1, h2, p, dl, dd, figure, fieldset, ul { margin: 0; padding: 0; }
 fieldset { border: 0; min-width: 0; }
 h1, h2 { font-family: var(--sign); font-weight: 700; line-height: 1.1; }
-h2 { font-size: 1.375rem; }
+h2 { font-size: 1.375rem; text-wrap: balance; }
 
 /* Whatever gets the focus is scrolled clear of the board. */
 html { scroll-padding-top: 7.5rem; }
@@ -113,9 +113,9 @@ button:disabled { cursor: default; opacity: 0.6; }
 
 .band { background: var(--band); color: var(--band-ink); padding-block: 1.1rem 1rem; }
 
-.intro { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem 2.5rem; align-items: center; }
+.intro { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem 2rem; align-items: center; }
 .intro h1 { font-size: 2.25rem; line-height: 1; white-space: nowrap; }
-.intro p { color: var(--band-ink-2); max-width: 41rem; line-height: 1.45; text-wrap: pretty; }
+.intro p { color: var(--band-ink-2); max-width: 47rem; line-height: 1.45; text-wrap: pretty; }
 .no-script { margin-top: 1rem; font-weight: 600; }
 
 .band button { background: none; border: 1.5px solid var(--band-edge); border-radius: 8px; }
@@ -137,10 +137,11 @@ button:disabled { cursor: default; opacity: 0.6; }
 
 .board { position: sticky; top: 0; z-index: 5; background: var(--board); color: var(--band-ink); padding-block: 0.6rem 0.7rem; }
 .board .wrap { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 2rem; align-items: center; }
-.board dl { display: flex; gap: 0 3.5rem; }
+.board dl { display: flex; gap: 0 3rem; }
 .board dl > div { min-width: 7.5rem; }
-.board dt { color: var(--band-ink-2); font-size: 0.875rem; line-height: 1.3; }
-.board dd { font-family: var(--sign); font-weight: 700; font-size: 1.75rem; line-height: 1.15; white-space: nowrap; }
+.board dt { color: var(--band-ink-2); font-size: 0.875rem; line-height: 1.3; white-space: nowrap; }
+.board dd { font-family: var(--sign); font-weight: 700; font-size: 1.5rem; line-height: 2.125rem; white-space: nowrap; }
+.board .lead dd:not(.change) { font-size: 2rem; } /* the number people came for */
 .board .change { font: 0.875rem/1.3 var(--text); font-variant-numeric: tabular-nums; min-height: 1.3em; }
 .board-foot { display: grid; justify-items: end; gap: 0.2rem; text-align: right; }
 .checked { display: flex; align-items: center; gap: 0.45rem; font-weight: 600; min-height: 1.55em; }
@@ -156,7 +157,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 
 /* Results that no longer match the settings fade, but only when the new ones take a while. */
 .board dl, .results > * { transition: opacity 0.1s; }
-.stale dl, .results.stale > * { opacity: 0.45; transition: opacity 0.15s 0.35s; }
+.stale dl, .results.stale > * { opacity: 0.6; transition: opacity 0.15s 0.35s; }
 
 /* ---- Controls ---- */
 
@@ -224,7 +225,7 @@ input[type="range"]::-moz-range-thumb { box-sizing: border-box; width: 22px; hei
 .load-track { height: 8px; border-radius: 4px; background: var(--axis); overflow: hidden; margin-block: 0.3rem 0.4rem; }
 .load-track div { height: 100%; background: var(--serving); }
 .load-track div.over { background: var(--waiting); }
-.overload { margin-top: 0.6rem; padding-left: 0.75rem; border-left: 4px solid var(--waiting); font-size: 0.9375rem; line-height: 1.45; }
+.overload { margin-top: 0.6rem; padding: 0.6rem 0.75rem 0.75rem; border: 1px solid var(--waiting); border-radius: 6px; font-size: 0.9375rem; line-height: 1.45; }
 .controls .overload button { margin-top: 0.5rem; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* Where the whole panel fits under the board, it stays beside the results. */
@@ -244,7 +245,7 @@ input[type="range"]::-moz-range-thumb { box-sizing: border-box; width: 22px; hei
 .answer { padding-top: 0.25rem; }
 .answer h2 { font-size: clamp(1.5rem, 2.6vw, 1.875rem); line-height: 1.2; text-wrap: balance; }
 .comparison { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem 1.5rem; margin-top: 0.6rem; }
-.comparison p { flex: 1 1 18rem; max-width: 40rem; }
+.comparison p { flex: 1 1 18rem; max-width: 40rem; text-wrap: pretty; }
 .comparison-actions { display: flex; gap: 0.5rem; }
 .comparison button, .scrub button, .staffing button { --target: 2.25rem; }
 
@@ -260,15 +261,15 @@ input[type="range"]::-moz-range-thumb { box-sizing: border-box; width: 22px; hei
 .about-figure { margin-top: 0.3rem; color: var(--ink-2); font-size: 0.9375rem; line-height: 1.45; max-width: 44rem; }
 
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-.staffing table, .numbers table { margin-top: 0.7rem; max-width: 44rem; }
+.staffing table, .numbers table { margin-top: 0.7rem; }
 .staffing th, .staffing td, .numbers th, .numbers td { text-align: right; padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--grid); }
 .staffing :is(th, td):first-child, .numbers :is(th, td):first-child { text-align: left; padding-left: 0; }
-.numbers table.alone :is(th, td):nth-child(4) { display: none; }
+.numbers table.alone :is(th, td):nth-child(4), .staffing table.not-run :is(th, td):nth-child(4) { display: none; }
 .numbers thead td { border-bottom-color: var(--axis); }
 .staffing thead th, .numbers thead th { font-size: 0.875rem; line-height: 1.3; color: var(--ink-2); font-weight: 600; vertical-align: bottom; border-bottom-color: var(--axis); }
 .staffing thead span { display: block; font-weight: 400; }
 .numbers tbody th { font-weight: 400; line-height: 1.35; }
-.numbers tbody td { white-space: nowrap; }
+.numbers tbody td, .staffing tbody td { white-space: nowrap; }
 .numbers tbody td:nth-child(2) { font-weight: 600; }
 
 /* The button's hit area is its whole row. */
@@ -293,7 +294,7 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 .moment-caption { margin-top: 0.6rem; min-height: 1.55em; }
 .scrub { display: flex; align-items: center; gap: 0.9rem; margin-top: 0.25rem; }
 .scrub input { flex: 1; min-width: 0; }
-.moment-time { min-width: 9rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 0.9375rem; }
+.moment-time { min-width: 11.5rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 0.9375rem; }
 .scrub button { min-width: 8rem; }
 
 /* The two plots line up however long the text above each one is. */
@@ -383,6 +384,12 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
   .pair { grid-template-columns: minmax(0, 1fr); }
   .pair .chart + .chart { margin-top: 2.25rem; }
   .lab { gap: 1.5rem; }
+  .board dl { gap: 0 1.5rem; }
+  .board .wrap { column-gap: 1.25rem; }
+  .staffing th, .staffing td, .numbers th, .numbers td { padding-inline: 0.4rem; }
+  .scrub { flex-wrap: wrap; }
+  .scrub input { flex: 1 1 100%; order: 4; }
+  .moment-time { flex: 1; min-width: 0; }
   .about { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -399,8 +406,13 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
   .board .wrap { grid-template-columns: minmax(0, 1fr); }
   .board dl { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 0.6rem; }
   .board dl > div { min-width: 0; }
-  .board dt, .board .change { font-size: 0.8125rem; white-space: nowrap; }
-  .board dd { font-size: 1.5rem; }
+  .board dt, .board .change { font-size: 0.8125rem; }
+  .board .change { white-space: nowrap; }
+  .board dt { line-height: 1.2; white-space: normal; text-wrap: balance; }
+  .board dl > div { display: grid; grid-template-rows: 1fr auto auto; }
+  .board dt { align-self: end; }
+  .board dd { font-size: 1.375rem; line-height: 1.875rem; }
+  .board .lead dd:not(.change) { font-size: 1.625rem; }
   .board-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.75rem; }
   .board-foot p { font-size: 0.8125rem; min-height: 1.4em; line-height: 1.4; }
   .checked { flex: none; order: 2; margin-left: auto; }
@@ -410,11 +422,6 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
   .lab { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; padding-block: 0.75rem 2.25rem; }
   .controls { margin-inline: -0.5rem; padding-inline: 0.9rem; }
   .moment-caption { min-height: 3.1em; }
-  .scrub { flex-wrap: wrap; }
-  .scrub input { flex: 1 1 100%; order: 4; }
-  .moment-time { flex: 1; min-width: 0; }
-  .staffing th, .staffing td, .numbers th, .numbers td { padding-inline: 0.4rem; }
-  .staffing td { white-space: nowrap; }
   .staffing :is(th, td) { padding-inline: 0.25rem; }
   .staffing table { font-size: 0.9375rem; }
   .staffing button { min-width: 0; padding-inline: 0.4rem; }
@@ -423,12 +430,13 @@ footer { padding-block: 0.5rem 2.5rem; color: var(--ink-2); font-size: 0.9375rem
 @media (max-width: 22rem) {
   .intro h1 { font-size: 1.5rem; }
   .copy { min-width: 0; }
-  .board dd { font-size: 1.25rem; }
+  .board dd { font-size: 1.125rem; }
+  .board .lead dd:not(.change) { font-size: 1.375rem; }
   .board dt, .board .change { font-size: 0.75rem; }
   .sizes { grid-template-columns: 1fr 1fr; }
   .controls .inline > label { white-space: normal; }
   .staffing table, .numbers table { font-size: 0.875rem; }
-  .staffing td { white-space: normal; }
+  .staffing tbody td { white-space: normal; }
   .staffing :is(th, td, thead th), .staffing :is(th, td):first-child { padding-inline: 0.2rem; }
 }
 
