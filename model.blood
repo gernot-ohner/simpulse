@@ -178,11 +178,14 @@ priv fn Model.execute_signal<P: Process + std.Storable + ?Discard>(mut m: Model<
     loop (n: u64 = 0) {
         if m.sim.error.is_some() { break n }
         // Nobody joins the line any more, and a listener can leave it before its turn.
-        let slot = signal_at(m.sim, line).first
+        let s = signal_at(m.sim, line)
+        let slot = s.first
         if slot == NOTHING { break n }
         let l = m.sim.listeners[slot]
-        let news = news_for(m.sim, l, slot)
-        step_out(mut m.sim, slot)
+        let news = news_for(l, slot, s.value)
+        s.first = l.next
+        if l.next == NOTHING { s.last = NOTHING } else { m.sim.listeners[l.next].prev = NOTHING }
+        put_signal(mut m.sim, line, s)
         free_listener(mut m.sim, slot)
         if l.link % 2 == 1 {
             member_happened(mut m.sim, l.link / 2)
@@ -219,7 +222,7 @@ priv fn Model.wake_ready<P: Process + std.Storable + ?Discard>(mut m: Model<P>, 
         let l = m.sim.listeners[slot]
         free_listener(mut m.sim, slot)
         if l.state != ListenState.Due || l.link != link_to(m.sim, l.owner) { continue(n) }
-        continue(n + m.step(e, l.owner, news_for(m.sim, l, slot)))
+        continue(n + m.step(e, l.owner, news_for(l, slot, signal_at(m.sim, l.line).value)))
     }
 }
 
