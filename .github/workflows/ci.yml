@@ -44,6 +44,28 @@ jobs:
       - name: Test the library in a release build
         run: blood test simpulse --release
 
+  web:
+    name: Live queue lab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The WebAssembly file is committed, because building it needs a linker from LLVM 21.
+      # This fails when the library or the lab's model changed without a rebuild.
+      - name: The committed WebAssembly file matches its sources
+        run: web/sources.sh --check
+      - name: Test the engine
+        run: node web/site/engine.test.mjs
+      # Unit tests, then the page itself in the runner's headless Chrome.
+      - name: Test the page
+        run: |
+          CHROME=$(command -v google-chrome || command -v chromium || true)
+          if [ -z "$CHROME" ]; then echo "no Chrome on this runner" >&2; exit 1; fi
+          CHROME="$CHROME" CHROME_FLAGS="--no-sandbox" node web/site/page.test.mjs
+
   spike:
     name: Reproduce the feasibility spike
     runs-on: ubuntu-24.04
