@@ -1,0 +1,136 @@
+namespace simpulse
+
+// P2
+test "kill the extreme priorities compare" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    enter(mut m, r, 0.0, std.i64.MAX, true, 5.0)
+    enter(mut m, r, 1.0, std.i64.MIN, true, 5.0)
+    assert ran(played(move m)?) == "0@0.0 !0@1.0 1@1.0 -1@6.0 "
+}
+
+// P8: users in the order bad, worst, middle.
+test "kill the worst of three stands in the middle" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(3)
+    enter(mut m, r, 0.0, 5, true, 20.0)
+    enter(mut m, r, 0.0, 9, true, 20.0)
+    enter(mut m, r, 0.0, 7, true, 20.0)
+    enter(mut m, r, 1.0, 0, true, 1.0)
+    assert ran(played(move m)?).contains("!1@1.0")
+}
+
+@derive(Copy)
+priv enum Lurker {
+    // Holds for 0 and looks for a unit, which is not its own.
+    Thief { left: u64 },
+    // Asks, loses the unit, goes back to the request and ignores the grant.
+    Loser { r: ResourceId, ask: Option<Ticket>, group: bool },
+    Taker { r: ResourceId },
+}
+
+priv linear struct Lurk { p: Lurker, unit: Option<Unit> }
+
+impl Process for Lurk {
+    fn step(move x: Lurk, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Lurk>) -> Lurk {
+        let Lurk { p, unit } = move x
+        match p {
+            .Thief { left } => {
+                if left < 3 {
+                    match sim.collect() {
+                        .Some(u) => {
+                            sim.observe(77, 1.0)
+                            sim.release(move u)
+                        }
+                        .None => {}
+                    }
+                }
+                if left > 0 { sim.hold(pid, 0.0) }
+                if left > 0 { p = Lurker.Thief { left: left - 1 } }
+            }
+            .Loser { r, ask, group } => {
+                match wake {
+                    .Start => {
+                        let t = sim.request_with(r, pid, 9, true)
+                        if group {
+                            let limit = sim.hold(pid, 0.0)
+                            sim.any_of(pid, [t, limit])
+                        }
+                        p = Lurker.Loser { r, ask: .Some(t), group }
+                    }
+                    .Preempted { .. } => if !group && ask is .Some(t) { sim.rejoin(t) },
+                    _ => {}
+                }
+            }
+            .Taker { r } => {
+                if wake is .Start { sim.request_with(r, pid, 0, true) }
+                match std.mem.replace(mut unit, sim.collect()) {
+                    .Some(u) => sim.release(move u),
+                    .None => {}
+                }
+            }
+        }
+        Lurk { p, unit }
+    }
+    fn close(move x: Lurk, pid: u64, mut sim: Sim) {
+        let Lurk { p: _, unit } = move x
+        match move unit {
+            .Some(u) => sim.release(move u),
+            .None => {}
+        }
+    }
+}
+
+// S11
+test "kill a lost unit is not there for the next process" {
+    let m = Model.new<Lurk>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Lurk { p: Lurker.Loser { r, ask: .None, group: false }, unit: .None })
+    m.spawn(Lurk { p: Lurker.Thief { left: 3 }, unit: .None })
+    m.spawn(Lurk { p: Lurker.Taker { r }, unit: .None })
+    m.run()
+    assert Model.finish(move m)?.observations.len() == 0
+}
+
+// S12
+test "kill the record of a condition with a lost unit is used again" {
+    let m = Model.new<Lurk>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Lurk { p: Lurker.Loser { r, ask: .None, group: true }, unit: .None })
+    m.spawn(Lurk { p: Lurker.Taker { r }, unit: .None })
+    m.run()
+    assert m.sim.groups.len() == m.sim.free_groups.len()
+    assert m.sim.groups.len() == 1
+    let _ = Model.finish(move m)?
+}
+
+// C2, C13
+test "kill infinite amounts" {
+    let inf = std.f64.INFINITY
+    assert tank_log(inf, 0.0, [[.Fill { amount: inf }, .Draw { amount: inf }, .Look]])? == "p0 filled inf@0.0; p0 drew NaN@0.0; p0 level NaN@0.0; "
+    assert tank_log(inf, inf, [[.Fill { amount: 1.0 }]])? == ""
+}
+
+// C6
+test "kill tiny amounts" {
+    assert tank_log(1.0, 0.0, [[.Fill { amount: 5e-324 }]])? == "p0 filled 5e-324@0.0; "
+}
+
+// C14
+test "kill a container that is not the first serves its own queue" {
+    let m = Model.new<Tanker>()
+    m.sim.add_container(5.0, 0.0)
+    let tank = m.sim.add_container(5.0, 0.0)
+    m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: [.Draw { amount: 1.0 }] })
+    m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: [.Fill { amount: 1.0 }] })
+    m.run()
+    assert Model.finish(move m)?.unfinished == 0
+}
+
+// T17
+test "kill a put brings no item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(9)
+    trade(mut m, s, [.Put { key: 5.0, handle: 9 }, .Take, .Rest, .Rest, .Put { key: 3.0, handle: 1 }, .Pause { delay: 1.0 }, .Any { n: 2, or: 3 }, .Rest, .Collect { n: 2 }])
+    assert trades(move m)?.contains("nothing")
+}
