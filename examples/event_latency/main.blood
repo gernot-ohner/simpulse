@@ -1,0 +1,9 @@
+namespace event_latency
+
+/// blood run event_latency.main -- [TAPE [SIM_DURATION]]
+/// Prints what original.py prints. TAPE is ignored, because the example draws nothing.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, simpulse.ModelError } {
+    let args = std.os.args()
+    let until = if args.len() > 1 { std.num.parse_f64(args[1])? } else { 100.0 }
+    std.sys.Stdio.write_out(run(until)?)?
+}

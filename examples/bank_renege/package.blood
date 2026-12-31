@@ -1,0 +1,6 @@
+Package {
+    name: "bank_renege"
+    version: "0.1.0"
+    entry: "bank_renege.main"
+    deps: [Dep { name: "simpulse" }, Dep { name: "porting" }]
+}
