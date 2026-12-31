@@ -1454,11 +1454,13 @@ browserTest('after every control, the address opens the same page in a new tab',
     };
     const seen = [];
     for (const [name, step] of Object.entries(steps)) {
+      const beforeHref = seen.at(-1) ?? '';
       await step();
       await page.settled();
+      await page.until(`location.href !== ${JSON.stringify(beforeHref)}`, `${name}: the address did not change`, 1500);
       await sleep(ADDRESS_RESTS);
       const href = await page.evaluate('location.href');
-      assert.notEqual(href, seen.at(-1), `${name}: the address did not change`);
+      assert.notEqual(href, beforeHref, `${name}: the address did not change`);
       seen.push(href);
       const shown = await page.evaluate(SHOWN);
       await withPage(href.slice(site.length), {}, async (copy) => {
@@ -1804,6 +1806,18 @@ browserTest('the hero replay runs 2, 3 and 4 workers live in WebAssembly once, w
     assert.match(await page.text('replay-status'), /^Simulated in [\d.,]+ ms$/);
     assert.equal(await page.text('play-replay'), 'Pause');
     assert.equal(await page.evaluate(`document.querySelector('.replay-speeds [aria-pressed="true"]').dataset.speed`), '1');
+    // Speed buttons and Play/Pause share one exact height, aligned row, and stable width.
+    const geomBefore = await page.evaluate(`(() => {
+      const rect = (e) => { const r = e.getBoundingClientRect(); return { top: r.top, width: r.width, height: r.height }; };
+      const cta = ['.actions .try', '.actions .secondary'].map((q) => rect(document.querySelector(q)));
+      const controls = [...document.querySelectorAll('.replay-speeds button, #play-replay')].map(rect);
+      return { cta, controls };
+    })()`);
+    assert.ok(Math.abs(geomBefore.cta[0].height - geomBefore.cta[1].height) < 1, `hero CTA heights differ: ${geomBefore.cta.map((r) => r.height)}`);
+    const heights = geomBefore.controls.map((r) => r.height);
+    assert.ok(Math.max(...heights) - Math.min(...heights) < 1, `replay control heights differ: ${heights}`);
+    const tops = geomBefore.controls.map((r) => r.top);
+    assert.ok(Math.max(...tops) - Math.min(...tops) < 1, `replay control tops differ: ${tops}`);
     // At 1x, it advances slowly rather than racing through the run.
     const slowStart = await page.text('replay-moment');
     await sleep(1100);
@@ -1811,6 +1825,8 @@ browserTest('the hero replay runs 2, 3 and 4 workers live in WebAssembly once, w
     assert.notEqual(slowLater, slowStart, '1x advances visibly');
     assert.equal(await page.text('play-replay'), 'Pause', 'still playing at 1x');
     await click(page, '#play-replay');
+    const playWidth = await page.evaluate(`document.getElementById('play-replay').getBoundingClientRect().width`);
+    assert.ok(Math.abs(playWidth - geomBefore.controls.at(-1).width) < 1, `Play/Pause width jumped: ${geomBefore.controls.at(-1).width} -> ${playWidth}`);
     const paused = await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`);
     await sleep(300);
     assert.equal(await page.evaluate(REPLAY_PICTURE + ` + document.getElementById('replay-moment').textContent`), paused, 'Pause pauses');
