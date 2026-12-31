@@ -5,9 +5,10 @@ test "seed 1 gives a fixed model" {
     let b = generate(1)
     assert b.capacities == [1, 2, 1]
     assert b.programs.len() == 5
-    assert b.programs[0] == [510, 3, 110, 402, 610, 100, 0, 200, 400, 511, 210]
-    assert b.programs[2] == [413, 1, 1000, 600, 200, 210]
-    assert b.programs[4] == [9, 509, 519, 529]
+    assert b.programs[0] == [510, 3, 300, 610, 200]
+    assert b.programs[3] == [511, 2, 821, 2, 220]
+    // At the end it moves what is stuck in the stores.
+    assert b.programs[4].slice(0, 7) == [9, 509, 519, 529, 3204, 4043204, 3214]
 }
 
 // Process 0 takes the only unit for 2. Process 1 asks at 0 and process 2 at 1, so they are
@@ -61,4 +62,28 @@ test "an inner condition dies with the outer one" {
 test "requests in conditions are granted together or given up" {
     let b = Blueprint { capacities: [1, 1], programs: [[100, 5, 200], [803, 1], [1000, 200, 210], [806, 200]] }
     assert run(b)? == " p0.0+r0@0.0 p3.0?2@2.0 p1.0?2@3.0 p1.1=@4.0 p0.1=@5.0 p0.2-r0@5.0 p2.0?3@5.0 p2.1-r0@5.0 p2.2-r1@5.0"
+}
+
+// The logs of the following three are those of model.py.
+
+// Process 0 waits for an item of store 0 and gets the one that process 1 puts, when process 3
+// asks. The put of process 1 then serves process 3, whose hold of 0 is over already but whose
+// get cannot be cancelled any more.
+test "an operation on a store that is served too late to be cancelled still arrives" {
+    let b = Blueprint { capacities: [1], programs: [[3000], [243000], [1343000], [3100]] }
+    assert run(b)? == " p1.0>b0=0@0.0 p2.0>b0=0@0.0 p0.0<b0=2:0@0.0 p3.0~b0@0.0 p3.0^b0@0.0 p3.0<b0=3:1@0.0"
+}
+
+// Process 0 fills the priority store and leaves a third put in the queue. At 2 process 1 takes
+// both items. The event of its first get lets in the third, which goes to process 2.
+test "a put left in the queue of a priority store enters unheard" {
+    let b = Blueprint { capacities: [1], programs: [[1, 143224, 1143224, 2043224, 3043121], [2, 3323], [2, 3223], [2, 3220]] }
+    assert run(b)? == " p0.0=@1.0 p0.1?3@1.0 p0.1>b2=1@1.0 p0.2?3@1.0 p0.2>b2=2@1.0 p0.3?2@1.0 p1.0=@2.0 p2.0=@2.0 p3.0=@2.0 p0.4~b2@2.0 p1.1?3@2.0 p1.1<b2=1:0@2.0 p1.1<b2=1:1@2.0 p3.1?2@2.0 p2.1?1@2.0 p2.1<b2=0:2@2.0"
+}
+
+// Process 0 wants the key 2, process 1 a key from 1 to 2, process 2 item 5. The put of item 4
+// serves both of the first two, because item 5 is in the store by then.
+test "gets with filters are served from the filter store" {
+    let b = Blueprint { capacities: [1], programs: [[213010], [123311], [533213], [1, 4143010, 5243010]] }
+    assert run(b)? == " p3.0=@1.0 p3.1>b1=0@1.0 p3.2>b1=0@1.0 p1.0?1@1.0 p1.0<b1=1:4@1.0 p0.0<b1=2:5@1.0 p2.0?2@3.0"
 }

@@ -1,0 +1,143 @@
+namespace simpulse
+
+// Filter stores: rules 9.7 to 9.10 of docs/simpy-semantics.md. Rule 9.11, a filter whose
+// answer changes, has no counterpart, because a filter here is a value. The processes are
+// those of store_tests.blood. In the case files a, b and c stand for the keys 1, 2 and 3.
+
+// Rule 9.7, case 09_filterstore_head_does_not_block.
+test "a get that finds nothing does not block the gets behind it" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 2.0, handle: 1 }, .Pause { delay: 1.0 }, .Rest, .Rest, .Put { key: 1.0, handle: 2 }])
+    assert trades(move m)? == "1.0: p2.held p2.put p1.got1/2.0 2.0: p2.held p2.put p0.got2/1.0 "
+}
+
+// Rule 9.7: "It keeps its place". Processes 0 and 2 want the same; the scans that pass them
+// over do not change their order.
+test "a get that is passed over keeps its place" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 3.0 } }])
+    trade(mut m, s, [.Put { key: 2.0, handle: 1 }, .Rest, .Pause { delay: 1.0 }, .Rest, .Put { key: 1.0, handle: 2 }, .Rest, .Pause { delay: 1.0 }, .Rest, .Put { key: 1.0, handle: 3 }])
+    assert trades(move m)? == "0.0: p4.put p1.got1/2.0 1.0: p4.held p4.put p0.got2/1.0 2.0: p4.held p4.put p2.got3/1.0 "
+}
+
+// Rule 9.8, case 09_filterstore_scan_order. Two items of the key 1 are there; the third get
+// takes the older one.
+test "a get takes the oldest item that fits" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.Put { key: 1.0, handle: 1 }, .Put { key: 1.0, handle: 2 }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 3.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 2.0, handle: 3 }])
+    m.run()
+    assert m.sim.stored(s) == 1
+    assert trades(move m)? == "0.0: p0.put p0.put p3.got1/1.0 1.0: p4.held p4.put p2.got3/2.0 "
+}
+
+// Rule 9.8: an item that an earlier get has taken in this scan is not there for a later one.
+test "two gets in one scan do not take the same item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.TakeWhere { filter: .KeyBetween { low: 1.0, high: 2.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 1.0, handle: 1 }])
+    m.run()
+    assert m.sim.stored(s) == 0
+    assert trades(move m)? == "1.0: p2.held p2.put p0.got1/1.0 "
+}
+
+// Rule 9.9, case 09_filterstore_serves_all_in_one_trigger. The same model as in "the event of
+// a put serves one get of a store", with the other result: both gets come before the hold.
+test "the event of a put serves every get of a filter store that finds an item" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Take])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Put { key: 0.0, handle: 1 }, .Pause { delay: 0.0 }, .Put { key: 0.0, handle: 2 }, .Rest, .Rest, .Pause { delay: 0.0 }])
+    assert trades(move m)? == "1.0: p2.held p2.put p2.held p2.put p0.got1/0.0 p1.got2/0.0 p2.held "
+}
+
+// Rule 9.4 in a filter store: only its gets are served all at once. The room for two is there
+// after the gets at 1, and the first event lets in one put.
+test "the event of a get lets one put into a filter store" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(2)
+    trade(mut m, s, [.Put { key: 0.0, handle: 1 }, .Put { key: 0.0, handle: 2 }])
+    trade(mut m, s, [.Put { key: 0.0, handle: 3 }])
+    trade(mut m, s, [.Put { key: 0.0, handle: 4 }])
+    trade(mut m, s, [.Pause { delay: 1.0 }, .Rest, .Take, .Take, .Look, .Rest, .Look])
+    assert trades(move m)? == "0.0: p0.put p0.put 1.0: p3.held p3.has0 p3.got1/0.0 p3.has1 p3.got2/0.0 p1.put p2.put "
+}
+
+test "each filter admits what it says and leaves the rest in order" {
+    let filters: Vec<Filter> = [.Any, .KeyIs { key: 2.0 }, .KeyBetween { low: 2.0, high: 3.0 }, .KeyBetween { low: 2.5, high: 4.0 }, .HandleIs { handle: 13 }, .KeyBetween { low: 3.0, high: 2.0 }, .KeyIs { key: 2.5 }]
+    let taken: Vec<u64> = [11, 12, 12, 13, 13, 0, 0]
+    for i in 0..filters.len() {
+        let m = Model.new<Trader>()
+        let s = m.sim.add_filter_store(9)
+        // The keys 1 to 4.
+        trade(mut m, s, [.Put { key: 1.0, handle: 11 }, .Put { key: 2.0, handle: 12 }, .Put { key: 3.0, handle: 13 }, .Put { key: 4.0, handle: 14 }])
+        m.run()
+        trade(mut m, s, [.TakeWhere { filter: filters[i] }, .Take, .Take, .Take, .Take])
+        let expected = "0.0: p0.put p0.put p0.put p0.put "
+        if taken[i] != 0 {
+            let first = taken[i]
+            let key = (first - 10).to_f64()
+            expected.push("p1.got$first/$key ")
+        }
+        for handle in 11..15 {
+            let key = (handle - 10).to_f64()
+            if handle != taken[i] { expected.push("p1.got$handle/$key ") }
+        }
+        assert trades(move m)? == expected
+    }
+}
+
+// 0.1 + 0.2 is not 0.3, and the ends of a range belong to it.
+test "keys are compared exactly" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.Put { key: 0.1 + 0.2, handle: 1 }, .TakeWhere { filter: .KeyIs { key: 0.3 } }, .TakeWhere { filter: .KeyBetween { low: 0.2, high: 0.3 } }, .Look, .TakeWhere { filter: .KeyBetween { low: 0.1 + 0.2, high: 0.1 + 0.2 } }, .Look])
+    assert trades(move m)? == "0.0: p0.has1 p0.has0 p0.put p0.got1/0.30000000000000004 "
+}
+
+// The cancelled get stands between two others, and its slot is free after the next scan.
+test "a cancelled get in the middle of a filter store's line is dropped" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }, .Pause { delay: 1.0 }, .Rest, .Cancel { n: 0 }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }])
+    trade(mut m, s, [.Pause { delay: 2.0 }, .Rest, .Put { key: 2.0, handle: 1 }])
+    m.run()
+    // Only process 0 still waits.
+    assert m.sim.asks.len() == m.sim.free_asks.len() + 1
+    assert m.sim.stores[s.index].gets.len() == 1
+    assert trades(move m)? == "1.0: p1.held p1.cancel1 2.0: p3.held p3.put p2.got1/2.0 "
+}
+
+// A consumer that gives up again and again finds nothing. Its cancelled gets do not pile up.
+test "cancelled gets are dropped although the store stays empty" {
+    for filtering in [false, true] {
+        let m = Model.new<Trader>()
+        let s = if filtering { m.sim.add_filter_store(9) } else { m.sim.add_store(9) }
+        let deeds: Vec<Deed> = []
+        for i in 0..10 {
+            deeds.push(.Take)
+            deeds.push(.Cancel { n: i })
+        }
+        trade(mut m, s, move deeds)
+        m.run()
+        assert m.sim.stores[s.index].gets.len() == 1
+        assert m.sim.asks.len() == 2
+        assert Model.finish(move m)?.unfinished == 0
+    }
+}
