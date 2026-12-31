@@ -196,7 +196,7 @@ A replication that fails ends the experiment with `ExperimentError.Failed { repl
 
 ## Why the worker loop is written by hand
 
-The standard library has `std.tasks.for_n_bounded`, which hands out numbers to a given number of workers. With Blood 0.0.28 a library cannot put a closure of its caller inside the closure it passes on:
+The standard library has `std.tasks.for_n_bounded`, which hands out numbers to a given number of workers. With Blood 0.0.29 a library cannot put a closure of its caller inside the closure it passes on:
 
 ```blood
 pub fn refused<R: std.Portable>(n: u64, one: |u64| -> R from {}) -> Vec<R> needs { std.tasks.Tasks } {

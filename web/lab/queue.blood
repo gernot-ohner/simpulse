@@ -1,7 +1,7 @@
 namespace lab
 
 /// The processes of the queue. The states carry only small values: a state is taken apart on
-/// every wake, and Blood 0.0.28 may then copy the lists in it.
+/// every wake, and Blood 0.0.29 may then copy the lists in it.
 pub linear enum Actor {
     /// Waiting for the arrival of customer `next`.
     Source { next: u64, gaps: simpulse.SeriesId, services: simpulse.SeriesId, servers: simpulse.ResourceId },

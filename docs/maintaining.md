@@ -4,13 +4,15 @@ For people who work on simpulse itself. How to use it is in the [README](../READ
 
 ## Development
 
-The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
+The Blood version is pinned to 0.0.29 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
 
 ```
 blood check
 blood test
 blood lint
 ```
+
+`blood lint` is clean. `blood-lint.json` turns one rule off, `shared_core_fan_in`: it objects to three public functions over one private helper, and the two places it names are meant that way. `add_store`, `add_filter_store` and `add_priority_store` are SimPy's three store types, and `RngState.after`, `stream` and `substream` are three different jumps.
 
 `blood test` last gave 777 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
@@ -49,7 +51,7 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 
 The library home page in `web/site/index.html` introduces simpulse to simulation programmers and coding agents, and `web/site/lab.html` hosts the interactive queue lab on its own page. The home page pairs the headline with a live two-run WebAssembly replay (3 servers vs 4 servers on the same 480 customers), compares speed and event order with SimPy, shows a selection from the [SimPy table](simpy-to-simpulse.md), and explains compile-time resource safety and parallel experiments. Top navigation links point to real pages (`lab.html`, `./`, and GitHub once public). `page.test.mjs` checks the table, replay, release state and claims against the repository. Measurement details belong in [Speed](../README.md#speed) and [Performance](performance.md).
 
-`web/lab` is an M/M/c queue on simpulse. Its WebAssembly file, `web/site/lab.wasm`, is 96,969 bytes. The lab page runs it in a Web Worker, charts the results beside the Erlang C steady state and counts waits that differ from the Kiefer-Wolfowitz recursion. The count should be zero. The lab has its own random-number generator and does not use the library’s streams or experiment runner. Neither page has external dependencies or makes requests to other hosts.
+`web/lab` is an M/M/c queue on simpulse. Its WebAssembly file, `web/site/lab.wasm`, is 96,553 bytes. The lab page runs it in a Web Worker, charts the results beside the Erlang C steady state and counts waits that differ from the Kiefer-Wolfowitz recursion. The count should be zero. The lab has its own random-number generator and does not use the library’s streams or experiment runner. Neither page has external dependencies or makes requests to other hosts.
 
 The replay on the home page compares three and four servers with the same 480 customers and seed 897 (`REPLAY_MODEL` in `web/site/settings.js`). The average waits are 3.34 h and 31.0 min, a drop of 84 percent. The tests reproduce both waits, compare them with Erlang C, check the recorded picture and repeat the runs over 2,000 seeds. The replay runs when it comes into view. Without JavaScript or with reduced motion, the picture stays still.
 
