@@ -1,6 +1,6 @@
 # Porting a SimPy model to simpulse
 
-For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. What was not tried is not described, or is marked as such.
+For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) What was not tried is not described, or is marked as such.
 
 simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.28). Names can change.
 
@@ -97,30 +97,30 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 
 | SimPy | simpulse | Used in |
 | --- | --- | --- |
-| `yield env.timeout(d)` | `sim.hold(pid, d)` and return the next state | @bank_renege/bank.blood:sim.hold(pid, bank.tape.draw(mut sim))@ |
-| `env.process(f(..))` | `sim.spawn(mut born, State)` in a step, `m.spawn(State)` before the run. Both return the pid | @bank_renege/bank.blood:sim.spawn(@, @machine_shop/shop.blood:let target = m.spawn(@ |
-| `with res.request() as req: yield req` | `sim.request(r, pid)`; when woken, `sim.collect()` gives the unit; `sim.release(move unit)` where the `with` block ends | @carwash/carwash.blood:sim.request(@, @carwash/carwash.blood:sim.collect()@, @carwash/carwash.blood:sim.release(move machine)@ |
-| `yield req \| env.timeout(p)` | `sim.any_of(pid, [request, patience])` with the tickets that `sim.request` and `sim.hold` returned | @bank_renege/bank.blood:sim.any_of(@ |
-| `if req in results` | `sim.collect_for(request)`: `.Some(unit)` or `.None` | @bank_renege/bank.blood:sim.collect_for(@ |
-| leaving the `with` block without the unit | `sim.leave(request)` | @bank_renege/bank.blood:sim.leave(@ |
-| `yield env.process(f(..))` | `let p = sim.spawn(..)`, then `sim.await_end(p, pid)`; the other process calls `sim.end(pid, value)` in its last step | @carwash/carwash.blood:sim.await_end(@, @carwash/carwash.blood:sim.end(@ |
-| `e = env.event()` | `m.sim.add_signal()` | @movie_renege/theater.blood:let first_sold_out = m.sim.add_signal()@ |
-| `e.succeed()` | `sim.fire(s, value)`; the value is a number and has to be given | @movie_renege/theater.blood:sim.fire(@ |
-| `yield req \| e` | `sim.any_of(pid, [sim.request(..), sim.wait(s, pid)])` | @movie_renege/theater.blood:sim.wait(@ |
-| `p.interrupt()` | `sim.interrupt(p, cause)`; the cause is a number and has to be given | @machine_shop/shop.blood:sim.interrupt(@ |
-| `except simpy.Interrupt` around a `yield` | `if wake is .Interrupted { .. }` in the arm of that `yield` | @machine_shop/shop.blood:wake is .Interrupted@ |
-| `except simpy.Interrupt` of a preempted user | `if wake is .Preempted { .. }`: a wake of its own | @machine_shop/shop.blood:wake is .Preempted@ |
-| `PreemptiveResource(env, n)`, `request(priority=1)` | `m.sim.add_preemptive_resource(n)`, `sim.request_with(r, pid, 1, true)` | @machine_shop/shop.blood:add_preemptive_resource@, @machine_shop/shop.blood:REPAIR_PRIORITY, true)@ |
-| `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | @gas_station/station.blood:add_container@ |
-| `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | @gas_station/station.blood:sim.draw(@, @gas_station/station.blood:sim.fill(@ |
-| `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | @gas_station/station.blood:sim.level(station.tank) / TANK_SIZE@ |
-| `Store(env)` | `m.sim.add_store(std.u64.MAX)` | @event_latency/cable.blood:add_store@ |
-| `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | @event_latency/cable.blood:sim.put(@, @event_latency/cable.blood:wake is .Got@ |
-| `env.now` | `sim.now()` | @bank_renege/bank.blood:let wait = sim.now()@ |
-| `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | @bank_renege/bank.blood:m.run()@, @carwash/carwash.blood:m.run_until(@ |
-| constants of the module | `const`, or a struct that each state carries | @bank_renege/bank.blood:pub struct Bank@ |
-| variables of the module, attributes of shared objects | no direct form; see "Model data" | @movie_renege/theater.blood:board.set(mut sim, AVAILABLE + movie, left)@ |
-| `print` in a process | `sim.observe(key, value)`, and print after the run | @bank_renege/bank.blood:sim.observe(CALLS * id + HERE@, @bank_renege/bank.blood:priv fn print(@ |
+| `yield env.timeout(d)` | `sim.hold(pid, d)` and return the next state | [bank.blood:34](../examples/bank_renege/bank.blood#L34) |
+| `env.process(f(..))` | `sim.spawn(mut born, State)` in a step, `m.spawn(State)` before the run. Both return the pid | [bank.blood:33](../examples/bank_renege/bank.blood#L33), [shop.blood:136](../examples/machine_shop/shop.blood#L136) |
+| `with res.request() as req: yield req` | `sim.request(r, pid)`; when woken, `sim.collect()` gives the unit; `sim.release(move unit)` where the `with` block ends | [carwash.blood:45](../examples/carwash/carwash.blood#L45), [carwash.blood:48](../examples/carwash/carwash.blood#L48), [carwash.blood:59](../examples/carwash/carwash.blood#L59) |
+| `yield req \| env.timeout(p)` | `sim.any_of(pid, [request, patience])` with the tickets that `sim.request` and `sim.hold` returned | [bank.blood:41](../examples/bank_renege/bank.blood#L41) |
+| `if req in results` | `sim.collect_for(request)`: `.Some(unit)` or `.None` | [bank.blood:46](../examples/bank_renege/bank.blood#L46) |
+| leaving the `with` block without the unit | `sim.leave(request)` | [bank.blood:54](../examples/bank_renege/bank.blood#L54) |
+| `yield env.process(f(..))` | `let p = sim.spawn(..)`, then `sim.await_end(p, pid)`; the other process calls `sim.end(pid, value)` in its last step | [carwash.blood:52](../examples/carwash/carwash.blood#L52), [carwash.blood:68](../examples/carwash/carwash.blood#L68) |
+| `e = env.event()` | `m.sim.add_signal()` | [theater.blood:105](../examples/movie_renege/theater.blood#L105) |
+| `e.succeed()` | `sim.fire(s, value)`; the value is a number and has to be given | [theater.blood:71](../examples/movie_renege/theater.blood#L71) |
+| `yield req \| e` | `sim.any_of(pid, [sim.request(..), sim.wait(s, pid)])` | [theater.blood:53](../examples/movie_renege/theater.blood#L53) |
+| `p.interrupt()` | `sim.interrupt(p, cause)`; the cause is a number and has to be given | [shop.blood:88](../examples/machine_shop/shop.blood#L88) |
+| `except simpy.Interrupt` around a `yield` | `if wake is .Interrupted { .. }` in the arm of that `yield` | [shop.blood:66](../examples/machine_shop/shop.blood#L66) |
+| `except simpy.Interrupt` of a preempted user | `if wake is .Preempted { .. }`: a wake of its own | [shop.blood:106](../examples/machine_shop/shop.blood#L106) |
+| `PreemptiveResource(env, n)`, `request(priority=1)` | `m.sim.add_preemptive_resource(n)`, `sim.request_with(r, pid, 1, true)` | [shop.blood:133](../examples/machine_shop/shop.blood#L133), [shop.blood:68](../examples/machine_shop/shop.blood#L68) |
+| `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | [station.blood:125](../examples/gas_station/station.blood#L125) |
+| `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | [station.blood:60](../examples/gas_station/station.blood#L60), [station.blood:95](../examples/gas_station/station.blood#L95) |
+| `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | [station.blood:75](../examples/gas_station/station.blood#L75) |
+| `Store(env)` | `m.sim.add_store(std.u64.MAX)` | [cable.blood:52](../examples/event_latency/cable.blood#L52) |
+| `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | [cable.blood:33](../examples/event_latency/cable.blood#L33), [cable.blood:38](../examples/event_latency/cable.blood#L38) |
+| `env.now` | `sim.now()` | [bank.blood:45](../examples/bank_renege/bank.blood#L45) |
+| `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:85](../examples/bank_renege/bank.blood#L85), [carwash.blood:94](../examples/carwash/carwash.blood#L94) |
+| constants of the module | `const`, or a struct that each state carries | [bank.blood:7](../examples/bank_renege/bank.blood#L7) |
+| variables of the module, attributes of shared objects | no direct form; see "Model data" | [theater.blood:69](../examples/movie_renege/theater.blood#L69) |
+| `print` in a process | `sim.observe(key, value)`, and print after the run | [bank.blood:38](../examples/bank_renege/bank.blood#L38), [bank.blood:96](../examples/bank_renege/bank.blood#L96) |
 
 ## Pitfalls
 
@@ -150,7 +150,7 @@ To give the same results as the original, a port must make its draws in the same
 
 - Put each draw in the arm that has the code around it in Python. The time a customer needs at the counter is drawn when the counter is granted, not on arrival; a customer who gives up never draws it.
 - `env.process(..)` and `sim.spawn(..)` do not run the new process at once. In `source`, the time to the next customer is drawn before the new customer draws its patience, although the line stands below the call.
-- Python makes the whole generator wait at a `yield`, so a draw in the argument of the next `yield` belongs to the step before it.
+- A draw in the argument of a `yield`, as in `yield env.timeout(random.expovariate(..))`, happens before the wait. It belongs to the arm that calls `sim.hold`, not to the arm that is woken.
 
 The ports read draws that the original recorded, and fail if any are left over. For Movie Renege and Machine Shop, which print only a summary, that check says more than the output.
 
@@ -174,7 +174,7 @@ An enum in which no variant holds a unit cannot be a `linear enum`: the compiler
 
 ### `leave` and `cancel`
 
-`sim.leave(request)` is what the end of a `with` block does. It is right in every state of the request. `sim.cancel(request)` is SimPy's `req.cancel()`: if the unit has been granted at the same moment, it returns `false`, and the unit still comes.
+`sim.leave(request)` is what the end of a `with` block does. It is right as long as the unit has not been collected; after that, use `sim.release`. `sim.cancel(request)` is SimPy's `req.cancel()`: if the unit has been granted at the same moment, it returns `false`, and the unit still comes.
 
 For a port of a `with` block use `leave`. In Bank Renege and Movie Renege, `cancel` gave the same output for 30 seeds, because it takes a grant and the end of the patience at exactly the same time to tell them apart. A test that passes does not show that `cancel` is right.
 
@@ -214,7 +214,7 @@ Met while porting:
 
 - **Variables that all processes share**, except through the workaround above.
 - **Output during the run.**
-- **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Other messages need a table outside the processes, and that table cannot grow during the run, for the reason above.
+- **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Text cannot be sent. Several numbers could go into a series that the sender adds with `sim.add_series`, with its index as the item; this was not tried.
 - **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one.
 
 From section 6 of [m3-design.md](m3-design.md), not met in the examples:
@@ -229,16 +229,46 @@ Two of the originals can stop with a Python exception where the port goes on. Mo
 
 ## The examples in numbers
 
-`compare.sh` in each directory runs both sides on the same draws and compares the output byte by byte. Each of the 200 seeds was run at two sizes.
+`compare.sh` in each directory runs both sides on the same draws and compares the output byte by byte. Each of the 200 seeds, 1001 to 1200, was run at two sizes.
 
-@COMPARE@
+| Example | Sizes | Result | Lines compared |
+| --- | --- | --- | --- |
+| Bank Renege | 5 and 200 customers | `seeds=200 differ=0` | 102678 |
+| Carwash | 20 and 1000 minutes | `seeds=200 differ=0` | 122398 |
+| Gas Station Refueling | 1000 and 50000 seconds | `seeds=200 differ=0` | 146983 |
+| Movie Renege | 120 and 240 minutes | `seeds=200 differ=0` | 2800 |
+| Machine Shop | 4 and 12 weeks | `seeds=200 differ=0` | 4800 |
+| Process Communication | 100 and 2000 time units | `seeds=200 differ=0` | 159574 |
+| Event Latency | horizons 1 to 200, and ten times each; there are no seeds, as it draws nothing | `seeds=200 differ=0` | 43516 |
 
 Lines of code, without blank lines, comments and docstrings. The original is counted as published. The port is the file with the model and `main.blood`. The ports share another 50 lines in `examples/porting`: the tape, the board and the number formats.
 
-@LOC@
+| Example | SimPy | simpulse |
+| --- | --- | --- |
+| Bank Renege | 33 | 99 |
+| Carwash | 38 | 108 |
+| Gas Station Refueling | 46 | 142 |
+| Movie Renege | 60 | 113 |
+| Machine Shop | 70 | 133 |
+| Process Communication | 50 | 87 |
+| Event Latency | 28 | 59 |
 
-Run time in seconds of the whole program, three runs each. The SimPy side draws from `random` and records nothing; the simpulse side reads the draws from a file, which is part of its time. Both sides wrote their output to a pipe, and it was the same. The machine was busy with other work (load averages between 10 and 73 on this day), so the numbers show an order of magnitude and no more.
+Run time in seconds of the whole program, three runs each. The SimPy side draws from `random` and records nothing; the simpulse side reads the draws from a file, which is part of its time. Both sides wrote their output to a pipe, and it was the same. The machine was busy with other work (load average falling from 38 to 12), so the numbers show an order of magnitude and no more. At the small sizes the SimPy time is mostly the start of Python.
 
-@TIME@
+| Example | Size | SimPy | simpulse |
+| --- | --- | --- | --- |
+| Bank Renege | 500 customers | 0.06, 0.06, 0.06 | 0.004, 0.003, 0.003 |
+| Bank Renege | 200,000 customers | 2.12, 2.10, 2.12 | 0.176, 0.180, 0.177 |
+| Carwash | 2,000 minutes | 0.05, 0.05, 0.05 | 0.003, 0.004, 0.003 |
+| Carwash | 1,000,000 minutes | 1.50, 1.52, 1.66 | 0.153, 0.155, 0.161 |
+| Gas Station Refueling | 100,000 seconds | 0.06, 0.06, 0.07 | 0.007, 0.004, 0.004 |
+| Gas Station Refueling | 10,000,000 seconds | 1.18, 1.18, 1.19 | 0.086, 0.088, 0.088 |
+| Movie Renege | 12,000 minutes | 0.08, 0.08, 0.08 | 0.007, 0.007, 0.007 |
+| Movie Renege | 12,000 minutes, 5000 tickets | 0.18, 0.18, 0.18 | 0.010, 0.010, 0.010 |
+| Machine Shop | 400 weeks | 4.98, 5.08, 5.55 | 0.446, 0.452, 0.454 |
+| Process Communication | 10,000 time units | 0.07, 0.07, 0.07 | 0.005, 0.005, 0.005 |
+| Process Communication | 1,000,000 time units | 2.17, 2.17, 2.14 | 0.153, 0.155, 0.155 |
+| Event Latency | 10,000 time units | 0.06, 0.06, 0.06 | 0.004, 0.004, 0.005 |
+| Event Latency | 1,000,000 time units | 1.27, 1.27, 1.40 | 0.096, 0.096, 0.123 |
 
 The last line for Movie Renege has 5000 tickets for each movie instead of 50, on both sides. With a longer horizon alone, nothing happens after the movies are sold out except arrivals that leave at once.
