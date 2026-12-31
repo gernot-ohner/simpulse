@@ -78,8 +78,8 @@ pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ti
     n
 }
 
-// Delivers one event to the process it names.
-// Executes one event. Returns whether it woke a process; a returned unit does not.
+// Executes one event: delivers a wake to the process it names, or lets a returned unit go
+// to the next in line. Returns whether it woke a process; a returned unit does not.
 priv fn Model.wake<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>) -> bool {
     let pid = e.target
     let kind = e.tag % 4
