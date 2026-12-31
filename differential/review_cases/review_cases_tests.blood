@@ -20,6 +20,10 @@ priv linear enum Actor {
     // 06: is interrupted in get & hold 3, pauses for 1 and goes back.
     Taker { store: simpulse.StoreId, nested: bool },
     Taking { get: simpulse.Ticket, on: simpulse.Ticket, back: bool },
+    // 07: is interrupted in (hold 3) | hold 2 and goes back to the inner condition. Gives the outer one
+    // up first if `cancels`.
+    Limited { cancels: bool },
+    InLimited { inner: simpulse.Ticket, outer: simpulse.Ticket, cancels: bool },
     // Has a unit until `till`.
     Blocker { r: simpulse.ResourceId, till: f64 },
     Busy { unit: simpulse.Unit },
@@ -138,6 +142,20 @@ impl simpulse.Process for Actor {
                 sim.observe(ITEM, if sim.collect_item(get) is .Some(item) { item.handle.to_f64() } else { 0.0 })
                 Actor.Done
             }
+            .Limited { cancels } => {
+                let inner = sim.all_of(pid, [sim.hold(pid, 3.0)])
+                let outer = sim.any_of(pid, [inner, sim.hold(pid, 2.0)])
+                Actor.InLimited { inner, outer, cancels }
+            }
+            .InLimited { inner, outer, cancels } => {
+                if wake is .Interrupted { .. } {
+                    if cancels { assert sim.cancel(outer) }
+                    assert sim.rejoin(inner)
+                    return Actor.InLimited { inner, outer, cancels }
+                }
+                sim.observe(INNER, 1.0)
+                Actor.Done
+            }
             .Blocker { r, till } => match sim.collect() {
                 .Some(unit) => {
                     sim.hold(pid, till)
@@ -187,6 +205,8 @@ impl simpulse.Process for Actor {
             .Pausing { .. } => {}
             .Taker { .. } => {}
             .Taking { .. } => {}
+            .Limited { .. } => {}
+            .InLimited { .. } => {}
             .Blocker { .. } => {}
             .Striker { .. } => {}
             .Putter { .. } => {}
@@ -266,4 +286,14 @@ test "06 an interrupted process can pause before it goes back to a condition tha
     let pid = m.spawn(Actor.Taker { store, nested: false })
     m.spawn(Actor.Striker { at: 1.0, target: pid })
     assert log_of(move m) == " 5:7.0@3.0"
+}
+
+// The one case in which simpulse can do what SimPy cannot: `sim.cancel` of a condition.
+test "07 an outer condition kills the inner one that the process waits for, unless it is given up" {
+    for cancels in [false, true] {
+        let m = simpulse.Model.new<Actor>()
+        let pid = m.spawn(Actor.Limited { cancels })
+        m.spawn(Actor.Striker { at: 1.0, target: pid })
+        assert log_of(move m) == (if cancels { " 2:1.0@3.0" } else { "" })
+    }
 }

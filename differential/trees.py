@@ -1,3 +1,15 @@
+"""The random models of trees/trees.blood, made from the same seeds and run in SimPy.
+
+Usage: python -I trees.py FIRST_SEED COUNT FLAGS   one line per model: the seed, then the log
+       python -I trees.py show SEED FLAGS          what happens in one model, in words
+
+FLAGS is a sum; trees/trees.blood says what each means. Flag 8 needs care. There the model calls
+`Sim.cancel` for holds, for waits for signals and ends, and for conditions, and SimPy has no such call
+(docs/m3-design.md, sections 2 and 6). It matters if a process gives up a condition and goes on with
+one inside it: in SimPy the outer one is still met and then kills the inner one (events.py:544-548 and
+571). So `withdraw` takes the wait out of the callback lists by hand, which is what `Sim.cancel` is
+documented to do. Without flag 8 nothing in SimPy is touched.
+"""
 import sys, simpy
 MASK=(1<<64)-1
 class Rng:
@@ -7,8 +19,32 @@ class Rng:
         return (s.s>>33)%n
 RES,SIGS=2,5
 class Node:
-    def __init__(s,kind,what,ev,first,res=None): s.kind,s.what,s.t,s.first,s.res=kind,what,ev,first,res
-    def at(s,first): return Node(s.kind,s.what,s.t,first,s.res)
+    # `heard` holds the callbacks by which conditions hear of this wait.
+    def __init__(s,kind,what,ev,first,res=None,heard=None):
+        s.kind,s.what,s.t,s.first,s.res=kind,what,ev,first,res
+        s.heard=[] if heard is None else heard
+    def at(s,first): return Node(s.kind,s.what,s.t,first,s.res,s.heard)
+def condition(env,any_,kids):
+    """AnyOf or AllOf of the nodes. Notes with each node the very callback that the condition has put
+    into its event, because two waits for one signal share the event."""
+    ends={id(k.t):len(k.t.callbacks or ()) for k in kids}
+    c=(simpy.AnyOf if any_ else simpy.AllOf)(env,[k.t for k in kids])
+    for k in kids:
+        if k.t.callbacks is not None:
+            k.heard.append(k.t.callbacks[ends[id(k.t)]]); ends[id(k.t)]+=1
+    return c
+def strike(event,check):
+    """Takes this very callback, and none that is equal to it, out of the event."""
+    if event.callbacks is not None: event.callbacks[:]=[c for c in event.callbacks if c is not check]
+def withdraw(n):
+    """What `Sim.cancel` does to anything but a request or an operation: no condition hears of the wait
+    any more. A condition that is not decided yet never is, and those inside it live on. One that is
+    decided is on the event list and still kills those inside it."""
+    if n.t.callbacks is None: return
+    for check in n.heard: strike(n.t,check)
+    if n.kind>=6 and not n.t.triggered:
+        for e in n.t._events:
+            if e.callbacks is not None: e.callbacks[:]=[c for c in e.callbacks if c!=n.t._check]
 def show(n): return ["hold","sig","end","req","fill","draw","ANY","ALL"][n.kind]+f"{n.what}"
 class World:
     def __init__(w,seed,flags,verbose=False):
@@ -69,10 +105,10 @@ class Actor:
         for _ in range(n):
             if depth>0 and g.pick(3)==0: a.tree(depth-1)
             else: a.nodes.append(a.leaf(len(a.nodes)))
-            kids.append(a.nodes[-1].t)
-            if g.pick(8)==0 and a.w.flags%2==0: kids.append(a.nodes[-1].t)
+            kids.append(a.nodes[-1])
+            if g.pick(8)==0 and a.w.flags%2==0: kids.append(a.nodes[-1])
         kind=6+g.pick(2)
-        a.nodes.append(Node(kind,len(kids),(simpy.AnyOf if kind==6 else simpy.AllOf)(a.w.env,kids),first))
+        a.nodes.append(Node(kind,len(kids),condition(a.w.env,kind==6,kids),first))
     def settle(a,first,last,drop,spare,leave):
         for i,n in enumerate(a.nodes):
             if first<=i<=last: continue
@@ -84,7 +120,7 @@ class Actor:
             if n.kind in(4,5) and drop and i!=spare: n.t.cancel()
             if a.w.flags//8%2==1 and (n.kind<3 or n.kind>5):
                 inside=spare<len(a.nodes) and a.nodes[spare].first<=i<=spare
-                if not inside: a.g.pick(3)
+                if not inside and a.g.pick(3)==0: withdraw(n)
     def choose(a,inner):
         n=len(a.nodes); j=a.g.pick(n+1)
         if j==n: return n
