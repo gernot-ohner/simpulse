@@ -128,8 +128,9 @@ priv fn put_signal(mut sim: Sim, line: u64, s: Signal) {
 
 priv fn listen(mut sim: Sim, line: u64, pid: u64) -> Ticket {
     let serial = next_serial(mut sim)
-    let due = signal_at(sim, line).state == SignalState.Over
-    let l = Listener { serial, owner: pid, line, link: link_to(sim, pid), state: if due { .Due } else { .Waiting }, prev: NOTHING, next: NOTHING }
+    let s = signal_at(sim, line)
+    let due = s.state == SignalState.Over
+    let l = Listener { serial, owner: pid, line, link: link_to(sim, pid), state: if due { .Due } else { .Waiting }, prev: if due { NOTHING } else { s.last }, next: NOTHING }
     let slot = sim.free_listeners.pop() catch {
         NotFound { .. } => {
             sim.listeners.push(l)
@@ -137,7 +138,7 @@ priv fn listen(mut sim: Sim, line: u64, pid: u64) -> Ticket {
         }
     }
     sim.listeners[slot] = l
-    if due { sim.ready.push_back(slot) } else { line_up(mut sim, slot) }
+    if due { sim.ready.push_back(slot) } else { become_last(mut sim, line, s, slot) }
     Ticket { kind: ON_SIGNAL, owner: pid, serial, slot }
 }
 
@@ -147,6 +148,12 @@ priv fn line_up(mut sim: Sim, slot: u64) {
     let s = signal_at(sim, line)
     sim.listeners[slot].prev = s.last
     sim.listeners[slot].next = NOTHING
+    become_last(mut sim, line, s, slot)
+}
+
+// Writes listener `slot` into signal `s` and into the listener that has been the last so far.
+priv fn become_last(mut sim: Sim, line: u64, before: Signal, slot: u64) {
+    let s = before
     if s.last == NOTHING { s.first = slot } else { sim.listeners[s.last].next = slot }
     s.last = slot
     put_signal(mut sim, line, s)
