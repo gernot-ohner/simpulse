@@ -4,7 +4,8 @@ namespace differential
 
 /// A model before it runs. A program is a list of steps, each coded as one number: the kind
 /// times 100, plus the index of a resource times 10, plus a duration. The kinds that request a
-/// unit of a resource with priorities are those below with a rank in front; see RANKED.
+/// unit of a resource with priorities are those below with a rank in front; see RANKED. A step
+/// on a store has more to say; see stores.blood.
 pub struct Blueprint {
     pub capacities: Vec<u64>,
     pub programs: Vec<Vec<u64>>,
@@ -83,9 +84,10 @@ priv fn tank_level(sim: simpulse.Sim) -> u64 { sim.level(tank()).to_u64() }
 @overflow(wrap)
 priv fn lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
 
-// `count` is the number of processes in the model.
+// `count` is the number of processes in the model, `made` that of the items it puts into stores,
+// and `hot` the store that it uses most.
 @derive(Copy)
-priv struct Gen { state: u64, count: u64 }
+priv struct Gen { state: u64, count: u64, made: u64, hot: u64 }
 
 // A number below `n`. model.py draws the same numbers in the same order.
 priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
@@ -93,9 +95,12 @@ priv fn Gen.pick(mut g: Gen, n: u64) -> u64 {
     (g.state >> 33) % n
 }
 
+// The same for the other files: Blood keeps a private method to its own file.
+priv fn draw(mut g: Gen, n: u64) -> u64 { g.pick(n) }
+
 // One time in four an interrupt, then two times in three a hold of 0 to 3. Without a hold,
 // the next step falls in the same wake. In between, one time in two, something with signals
-// or the end of a process.
+// or the end of a process, and at the end, one time in three, something with a store.
 priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
     if g.pick(4) == 0 {
         let target = g.pick(g.count)
@@ -112,6 +117,7 @@ priv fn Gen.pause(mut g: Gen, mut program: Vec<u64>) {
     if g.pick(4) == 0 { g.pour(mut program) }
     let d = g.pick(6)
     if d < 4 { program.push(HOLD + d) }
+    if g.pick(3) == 0 { trade(mut g, mut program) }
 }
 
 // A resource: three times in eight a plain one, four times one that preempts.
@@ -198,20 +204,23 @@ priv fn Gen.rival(mut g: Gen) -> Vec<u64> {
     program
 }
 
-/// The model of `seed`: six resources with one or two units, three signals, a container, two to
-/// five processes, in half the models three or four rivals for one resource, and one that fires
-/// at time 9 what has not been fired by then.
+/// The model of `seed`: six resources with one or two units, three signals, a container, six
+/// stores, two to five processes, in half the models three or four rivals for one resource, and
+/// one that fires at time 9 what has not been fired by then and moves what is stuck in the stores.
 pub fn generate(seed: u64) -> Blueprint {
-    let g = Gen { state: seed, count: 0 }
+    let g = Gen { state: seed, count: 0, made: 0, hot: 0 }
     let capacities: Vec<u64> = []
     for _ in 0..RESOURCES { capacities.push(1 + g.pick(2)) }
     let programs: Vec<Vec<u64>> = []
     g.count = 2 + g.pick(4)
+    g.hot = g.pick(6)
     for _ in 0..g.count { programs.push(g.program()) }
     if g.pick(2) == 0 {
         for _ in 0..3 + g.pick(2) { programs.push(g.rival()) }
     }
-    programs.push([HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29])
+    let last: Vec<u64> = [HOLD + 9, FIRE + 9, FIRE + 19, FIRE + 29]
+    clear_stores(mut g, mut last)
+    programs.push(last)
     Blueprint { capacities, programs }
 }
 
@@ -249,6 +258,11 @@ pub enum Pending {
     Late { ask: simpulse.Ticket },
     PourEither { ask: simpulse.Ticket, limit: simpulse.Ticket, on: simpulse.Ticket },
     Swap { fill: simpulse.Ticket, draw: simpulse.Ticket, on: simpulse.Ticket },
+    /// An operation on a store and what goes with it: a hold, a second operation or nothing,
+    /// and then all three are the same. `on` is the condition of the two if there is one.
+    Trade { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    /// An operation on a store that it was too late to cancel.
+    LateTrade { ask: simpulse.Ticket },
 }
 
 // Requests a unit of `resource` with the rank in `code`; see RANKED.
@@ -273,6 +287,10 @@ priv fn give_up(ask: simpulse.Ticket, by_cancel: bool, mut sim: simpulse.Sim) ->
     assert sim.leave(ask)
     .None
 }
+
+priv fn is_store_wait(p: Pending) -> bool { p is .Trade { .. } || p is .LateTrade { .. } }
+
+priv fn breaks_off(wake: simpulse.Wake) -> bool { wake is .Interrupted { .. } || wake is .Preempted { .. } }
 
 /// A process that follows a program. The program is a series of the simulation state, and
 /// `next` is the position of the step to do when the process is woken.
@@ -356,9 +374,12 @@ priv const POUR_GAVE_UP: u64 = 11
 // An operation that was served too late to be cancelled.
 priv const POUR_LATE: u64 = 12
 priv const POUR_MET: u64 = 13
-// A unit that a preemption took away.
+// A unit that a preemption took away. The time of its grant comes on top, times 10000.
 priv const LOST: u64 = 14
-priv const MARKS: [str; 15] = ["=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "+c", "-c", "~c", "^c", "?c", "#r"]
+// 15 to 18 are in stores.blood. For the first the handle of the item comes on top, times 10000.
+priv const MARKS: [str; 19] = [
+    "=", "+r", "-r", "~r", "!", "^r", "*s", "%p", "?", "+c", "-c", "~c", "^c", "?c", "#r", "<b", ">b", "^b", "~b",
+]
 
 priv fn entry(mark: u64, which: u64, digit: u64) -> f64 { (mark * 100 + which * 10 + digit).to_f64() }
 
@@ -395,6 +416,10 @@ impl simpulse.Process for Runner {
         // What to do about the wait that an interrupt or a preemption broke off.
         let struck: Option<u64> = .None
         match wake {
+            _ if is_store_wait(pending) && !breaks_off(wake) => {
+                pending = answer_trade(pending, wake, sim.series_value(program, next - 1).to_u64(), last, mut sim)
+                if is_store_wait(pending) { return Runner { program, next, pending, hands } }
+            }
             .Start => {}
             .Held { ticket } => {
                 if pending is .Race { ask, limit } {
@@ -521,6 +546,11 @@ impl simpulse.Process for Runner {
                 assert sim.rejoin(ask)
                 return Runner { program, next, pending, hands }
             }
+            if is_store_wait(pending) {
+                if resume_trade(pending, cause, sim.series_value(program, next - 1).to_u64(), mut sim) {
+                    return Runner { program, next, pending, hands }
+                }
+            }
             if cause % 2 == 1 {
                 match pending {
                     .One { wait } => { assert sim.rejoin(wait) }
@@ -543,6 +573,7 @@ impl simpulse.Process for Runner {
                 return Runner { program, next, pending, hands }
             }
             match pending {
+                .Trade { .. } => {}
                 .One { wait } => {
                     let code = sim.series_value(program, next - 1).to_u64()
                     let on_ask = code % RANKED / 100 * 100 == REQUEST
@@ -577,6 +608,10 @@ impl simpulse.Process for Runner {
             let resource = code / 10 % 10
             let duration = (code % 10).to_f64()
             next += 1
+            if is_trade(code) {
+                pending = begin_trade(code, pid, mut sim)
+                return Runner { program, next, pending, hands }
+            }
             if kind == HOLD {
                 pending = .One { wait: sim.hold(pid, duration) }
                 return Runner { program, next, pending, hands }
@@ -705,12 +740,15 @@ priv fn note_poured(key: u64, mark: u64, pending: Pending, ticket: simpulse.Tick
 /// resource 3, held since 5, to process 2. `+c3=4` says that 3 have gone
 /// into the container and the level is 4 when the process hears of it, `-c` the same of a
 /// draw, `~c` that patience ran out, `^c` that the operation happened all the same, and `?c` is
-/// a condition with the container in it. If the level is not at its first value in the end,
+/// a condition with the container in it. `>b0=2` is a put into store 0, which has 2 items then,
+/// `<b1=3:7` a get of item 7 with the key 3, `~b1` patience that ran out and `^b1` an operation
+/// that came all the same. If the level is not at its first value in the end,
 /// the last entry is `c=` and the level. A model whose processes block one another ends early,
 /// and so does its log.
 pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Runner>()
     for _ in 0..3 { m.sim.add_signal() }
+    add_stores(mut m.sim)
     let _ = m.sim.add_container(5.0, TANK_LEVEL.to_f64())
     for i in 0..b.capacities.len() {
         let units = b.capacities[i]
@@ -735,18 +773,23 @@ pub fn run(b: Blueprint) -> str fails { simpulse.ModelError } {
     for o in report.observations {
         let pid = o.key / STEPS
         let at = o.key % STEPS
-        let code = o.value.to_u64()
-        let mark = MARKS[code / 100 % 100]
-        let since = code / 10000
+        // The time of a lost unit's grant, or the handle of an item.
+        let top = o.value.to_u64() / DEALS
+        let code = o.value.to_u64() % DEALS
+        let mark = MARKS[code / 100]
         let which = code / 10 % 10
         let digit = code % 10
-        let what = match code / 100 % 100 {
+        let what = match code / 100 {
             HELD => "",
             STRUCK => "$digit",
             MET => "$digit",
             SIGNALLED => "$which=$digit",
             ENDED => "$which=$digit",
-            LOST => "$digit<p$which=$since",
+            LOST => "$digit<p$which=$top",
+            GOT => "$which=$digit:$top",
+            PUT => "$which=$digit",
+            LATE => "$which",
+            TIRED => "$which",
             c if c >= FILLED => "$which=$digit",
             _ => "$which"
         }

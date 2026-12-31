@@ -71,8 +71,8 @@ pub enum ModelError {
     /// Process `pid` put a wait into a condition while it was waiting for another condition
     /// with it, or went back to a condition whose members it had used for another one.
     TicketInUse { pid: u64 },
-    /// Something was asked of a type that is only a skeleton so far.
-    NotBuilt,
+    /// `Sim.get_where` was given a filter for store `store`, which is not a filter store.
+    NoFilters { store: u64 },
     /// `Sim.request_with` named a resource without priorities.
     NoPriorities { resource: u64 },
     /// `Sim.add_container` was given a capacity that is not positive, or a level that is

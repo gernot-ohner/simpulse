@@ -104,7 +104,7 @@ The trace has one line for each wake: kinds 1 start, 2 held, 3 granted, 4 interr
 
 ## 4. What the later types stand on
 
-`Sim` owns everything, so each type has its field there: `ranked`, `containers` and `stores`, lists of a struct that is declared in the type's own file. These fields, the wakes, the model errors, the trace kinds and the calls between the files exist. `container.blood` is built. What is missing is in `priority.blood` and `store.blood`, whose public functions record `ModelError.NotBuilt`. The three can be built at the same time without touching a shared file, except for one line each in `Model.finish` and `new_sim` if a type needs another field.
+`Sim` owns everything, so each type has its field there: `ranked`, `containers` and `stores`, lists of a struct that is declared in the type's own file. These fields, the wakes, the model errors, the trace kinds and the calls between the files exist. The types are built on them in `priority.blood`, `container.blood` and `store.blood`.
 
 **An ask (`ask.blood`)** is anything a process can ask a resource, a container or a store for. It has a serial number, an owner, a kind (`Unit`, `Fill`, `Draw`, `Store`, `Get`), the index of its object, a state and a link. Tickets, `cancel`, `rejoin`, conditions, interrupts, `unfinished` and the trace work on asks of every kind and are tested with asks that a test serves by hand (`skeleton_tests.blood`). What only one kind needs, such as an amount, belongs in the queue of the type. Two functions are all that a type needs:
 
@@ -125,7 +125,9 @@ priv fn serve(mut sim, slot: u64)                                          // se
 
 ## 5. What each type has to do
 
-For all three: write the tests first, one for each rule, from the cases in `differential/simpy_cases` whose names begin with the number of the section. Show that each test can fail. Add the operations to `differential/` on both sides, with a new kind number for each, in `Gen.pause` or in a kind of round of their own, and list the planted faults in section 4.8 of the specification. Asks belong in `either` and `pair` conditions too, and must meet interrupts with all four causes. Update the table in section 3.5 of the specification, and remove the lines about `NotBuilt` and the cases of the last test in `skeleton_tests.blood`.
+All of them are built, as described here: `PriorityResource` and `PreemptiveResource` in `priority.blood`, `Container` in `container.blood`, `Store`, `FilterStore` and `PriorityStore` in `store.blood`. What follows is the specification they were built to.
+
+For all three: write the tests first, one for each rule, from the cases in `differential/simpy_cases` whose names begin with the number of the section. Show that each test can fail. Add the operations to `differential/` on both sides, with a new kind number for each, in `Gen.pause` or in a kind of round of their own, and list the planted faults in section 4.8 of the specification. Asks belong in `either` and `pair` conditions too, and must meet interrupts with all four causes. Update the table in section 3.5 of the specification.
 
 ### `priority.blood`: PriorityResource and PreemptiveResource
 
@@ -133,12 +135,12 @@ Source: `resources/resource.py`. Rules: sections 6 and 7. Cases: `06_priority_*`
 
 | Function | What it has to do |
 | --- | --- |
-| `Sim.add_priority_resource`, `Sim.add_preemptive_resource` | Drop the `fault`. |
+| `Sim.add_priority_resource`, `Sim.add_preemptive_resource` | A `Resource` with a `ranked` entry. `BadCapacity` for 0. |
 | `Sim.request_with(r, pid, priority, preempt)` | `may_wait`; `NoPriorities` for a resource whose `ranked` is NOTHING; `new_ask(.Unit)`; count it in `Resource.waiting`; insert its `Rank` into `line` behind all whose key is not greater, the key being (priority, time of the request, not preempt) (6.1, 6.2); `scan_ranked`. |
 | `scan_ranked(index)` | Try the head only (7.12). A free unit goes to it. Without one, if the resource is preemptive and the head wants to preempt, the user with the greatest key loses its unit if that key is strictly greater (7.1, 7.2), the first granted among equals (7.3). Then, in this order: strike the victim off `users`, `preempt_user`, add the winner to `users`, `serve` it (7.6). `in_use` does not change in a preemption. At most one grant for each scan (6.5). |
 | `strike_user(index, serial)` | Take the ask off `users`; `false` if it is not there (7.8). |
 
-`request`, `release`, `leave`, `cancel`, `collect` and the event of a release call these already. `Rank.time` is `sim.now()` at the request. If the victim's grant has not been processed (7.10), its ask is still `Granted`: set its state to `Cancelled`, so that its event frees the slot and tells nobody. One thing is then missing: leaving the `with` block still makes a release event in SimPy (7.8), which can cause a late preemption (7.13), while `sim.leave` answers `false` for an ask that is `Cancelled` and makes none. A state of its own for such an ask is the clean way. If it is `Parked` in a condition, the unit stays with the ticket, and `collect_for` hands over a unit that is no longer good, as SimPy leaves such a request in the result. When the victim has ended or is running, `preempt_user` records the model error (7.14); the run ends with it, so the damaged state that SimPy leaves behind cannot be seen.
+`request`, `release`, `leave`, `cancel`, `collect` and the event of a release call these already. `Rank.time` is `sim.now()` at the request. If the victim's grant has not been processed (7.10), its ask is still `Granted` and becomes `Struck`: the event then tells the process only if it went back to the request, and leaving still makes a release event (7.8), which can cause a late preemption (7.13). If the ask is `Parked` in a condition, it becomes `Spent`: `collect_for` hands over a unit that is no longer good, as SimPy leaves such a request in the result. When the victim has ended or is running, `preempt_user` records the model error (7.14); the run ends with it, so the damaged state that SimPy leaves behind cannot be seen.
 
 Differential operations: request with a priority of 0 to 2, with and without `preempt`, on a preemptive and on a plain priority resource; a `Preempted` wake logs `by` and `since`, and the victim releases its unit then or goes on with it and releases it later.
 
@@ -161,15 +163,15 @@ Source: `resources/store.py`, `resources/base.py` 204-280. Rules: section 9. Cas
 
 | Function | What it has to do |
 | --- | --- |
-| `new_store(kind, capacity)` | `BadCapacity` for 0 (9.15); drop the `fault`. |
+| `new_store(kind, capacity)` | `BadCapacity` for 0 (9.15). |
 | `Sim.put(s, item, pid)` | `may_wait`; `new_ask(.Store)`; append to `puts` and scan `puts`: if there is room, the head's item goes in and the head is served, one for each scan (9.2, 9.4). |
-| `Sim.get_where(s, filter, pid)` | `may_wait`; `new_ask(.Get)`; append to `gets` and scan `gets`. A filter other than `Any` on a store that is not a filter store needs a model error or the meaning of `Any`; SimPy has no such call. |
+| `Sim.get_where(s, filter, pid)` | `may_wait`; `new_ask(.Get)`; append to `gets` and scan `gets`. A filter other than `Any` on a store that is not a filter store is the model error `NoFilters`; SimPy has no such call. |
 | a scan of `gets` | Plain and priority store: the head only, one item for each scan (9.1, 9.2, 9.12). Filter store: all gets from the oldest to the newest, each with the oldest item that fits; one without an item keeps its place and blocks nobody (9.7 to 9.9). `put_goods(slot, item)` before `serve(slot)`. |
 | `after_store_ask(ask)` | Scan `gets` after a put, `puts` after a get (9.2, 9.3). |
 
 The priority store keeps its items in `sorted`, a `PyHeap` with the key as priority and the handle as item. It moves its entries exactly as `heapq` does, so equal keys leave in SimPy's order, which is not that of arrival (9.13); do not use another heap. Rule 9.10, removal by equality, matters only if two items are equal in key and handle, and then nobody can tell them apart.
 
-Differential operations: put and get on all three kinds with a capacity of 2, keys of 0 to 3 so that ties happen, and all four filters. The log of a get has the key and the handle.
+Differential operations: put and get on all three kinds with a capacity of 2 and of 8 (with 2 alone, no fault in the order of equal keys showed), keys of 0 to 3 so that ties happen, and all four filters. The log of a get has the key and the handle.
 
 ## 6. Gaps
 

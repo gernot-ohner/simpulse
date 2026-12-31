@@ -102,9 +102,11 @@ Services remain the right tool for what is called rarely and where a model shoul
 | `PriorityResource` | `sim.add_priority_resource` and `sim.request_with(r, pid, priority, preempt)`. The queue is ordered by priority (the smallest first), the time of the request, requests with `preempt` before those without, and the order of the calls. A plain `request` has priority 0 and `preempt` |
 | `PreemptiveResource` | `sim.add_preemptive_resource`. The first request in the queue, if it has `preempt`, takes the unit of the user with the greatest key, if that is greater than its own. The user is woken with `Wake.Preempted { resource, by, since }` and still has to release its `Unit` or leave its request, which frees nothing but makes a release event, as in SimPy |
 | `Container` | A level between 0 and a capacity, which can be infinite. `sim.fill` and `sim.draw` are SimPy's `put` and `get`. Two first-in-first-out queues; one event serves as many as it can from the head of one, and the first that cannot be served blocks the rest |
-| `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
+| `Store` | At most `capacity` items, which leave in the order in which they came. An item is a key and a handle, `{ key: f64, handle: u64 }`. `sim.put` and `sim.get` are SimPy's; two first-in-first-out queues, and one event serves one operation at most. A get that is served as its process gives up or is interrupted loses its item, as in SimPy |
+| `FilterStore` | A `Store` with `sim.get_where`, which takes the oldest item with a given key, a key in a range or a given handle. A get that finds none keeps its place and blocks nobody, and one event serves every get it can. A filter for a store of another kind is the model error `NoFilters` |
+| `PriorityStore` | A `Store` that hands out the smallest key. Equal keys leave in the order of Python's `heapq`, which is not that of arrival; puts that wait for room enter in the order of the calls |
 
-`Resource` is built (M2), and so is `Container` (M3). The other constructs belong to M3. Their place in the library is prepared: `priority.blood` and `store.blood` declare the public functions, which record the model error `NotBuilt` for now, and section 5 of `docs/m3-design.md` says what each has to do.
+All of these are built, `Resource` in M2 and the others in M3, in `resource.blood`, `priority.blood`, `container.blood` and `store.blood`. Sections 4 and 5 of `docs/m3-design.md` describe the parts they share and what each does.
 
 **Units.** A unit of a resource is a linear value of type `Unit` that must be released exactly once. It is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`). Blood lets only the package and namespace that declare a linear type construct it or take it apart (documented), so a model can neither forge a unit nor drop one. It can keep the unit in a state or hand it to `Sim.release`, and nothing else.
 
@@ -143,10 +145,10 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `FiredTwice { signal }`: a signal was fired for the second time.
 - `UnknownSignal { signal }`: a signal was named that the model does not have.
 - `TicketInUse { pid }`: a process put a ticket into two conditions at once, or went back to a condition after using its members for another.
-- `NotBuilt`: a function of a type was called that is only a skeleton so far.
 - `BadContainer`: a container was created with a capacity that is not greater than 0, or a level that is not between 0 and the capacity.
 - `BadAmount { pid }`: a process wanted to fill or draw an amount that is not greater than 0.
-- `NoPriorities`: reserved for the types of M3 that are not built.
+- `NoPriorities { resource }`: `sim.request_with` named a resource made with `sim.add_resource`, which has no priorities.
+- `NoFilters { store }`: `sim.get_where` was given a filter other than `Any` for a store that is not a filter store.
 - `BadSpawn { pid }`: the step of a process put a child into its `born` list by hand.
 
 `Sim.failure` tells a model whether it has failed before it is finished. Two differences from SimPy are deliberate. `run_until(now)` is allowed and runs the urgent events of the current instant, where SimPy raises an error for any time not after the clock. And a second `run_until` stops at exactly its time, where SimPy computes `now + (at - now)` and can stop one unit in the last place later (for 0.3 and then 0.9 it stops at 0.9000000000000001); a run made in segments at times that are not exact in binary will therefore not match SimPy bit for bit in M3's differential tests, and those tests have to allow for it.
@@ -309,7 +311,7 @@ Scenarios are generated randomly and shrunk on failure. Comparison is exact on t
 
 The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
 
-A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes and 3 resources of capacity 1 or 2, each process a program of steps. Each side logs every wake of a process and every release in the order it happens, with process, step and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. The steps are holds (some of zero length), requests, nested requests, releases, requests with limited patience, with and without a condition, two requests at once, signals fired and waited for, waits for the end of a process, nested conditions, fills and draws of 1 to 4 on a container of 5 (on their own, with a time limit, or both at once), and interrupts, after which the target gives its wait up in one of the two ways or goes back to it. A last process fires at time 9 the signals that nobody has fired. It has no JSON scenarios and no shrinking; when models differ it shows the one with the shortest log. It was shown able to fail, first with the release rule of the first version of M2 (1,506 of 5,000 models differed) and since then with faults planted for each new step; section 4.8 lists them. It runs in CI.
+A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes, 6 resources of capacity 1 or 2 (3 plain, 2 that preempt, 1 with priorities only), a container of 5 and 6 stores (each of the three kinds with a capacity of 2 and of 8), each process a program of steps. Half of the models have 3 or 4 more processes that compete for one resource that preempts. Each side logs every wake of a process and every release in the order it happens, with process, step and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. The steps are holds (some of zero length), requests, nested requests, releases, requests with limited patience, with and without a condition, two requests at once, signals fired and waited for, waits for the end of a process, nested conditions, fills and draws of 1 to 4 on the container (on their own, with a time limit, or both at once), puts and gets with keys of 0 to 3 and all four filters (on their own, with a time limit, or two in one condition), and interrupts, after which the target gives its wait up in one of the two ways or goes back to it. Requests for the last three resources have a priority of 0 to 2, with or without `preempt`. A process that loses a unit gives it back at once or later, and does with its wait what it would do after an interrupt. A last process fires at time 9 the signals that nobody has fired, moves what is stuck in the stores, and empties the larger ones, so that the order of what is left in them is compared too. It has no JSON scenarios and no shrinking; when models differ it shows the one with the shortest log. It was shown able to fail, first with the release rule of the first version of M2 (1,506 of 5,000 models differed) and since then with faults planted for each new step; section 4.8 lists them. It runs in CI.
 
 The tests reach SimPy through files. The Python harness writes SimPy's traces beforehand, the traces are committed, and the tests read them; CI regenerates them and fails if they differ from what is committed. A native-engine test can also start a child process, so the tests could run Python themselves (verified), but then `blood test` would need a Python environment and would stop being reproducible from the repository alone. Both routes need `std.sys.Host`, which the VM engine refuses (verified), so the differential tests run on the native engine only. File paths in a test are relative to the directory `blood test` was started in, not to the package (verified), so these tests run from the repository root. This settles OPEN-10.
 
@@ -392,6 +394,28 @@ The differential test of section 4.4 is checked by faults planted in the library
 | Container: an interrupt cancels the operation of its target | the program stops at an assertion |
 | Container: the other queue is scanned after the process is woken | 566 |
 | Container: a fill larger than the capacity is a model error | 0; one unit test fails |
+| Store: a scan lets in every put there is room for | 2 |
+| Store: a scan of a plain or a priority store serves every get it can | 6 |
+| Store: a scan of a filter store stops after the first get it serves | 3 |
+| Store: a get that finds nothing in a filter store blocks those behind it | 620 |
+| Store: a get that finds nothing loses its place | 212 |
+| Store: a filter store hands out the newest item that fits | 872 |
+| Store: the items older than the chosen one go to the end of a filter store | 13 |
+| Store: items with equal keys leave a priority store in the order of arrival | 206 |
+| Store: of two equal children in the heap, the left one moves up | 233 |
+| Store: the event of a put does not scan the gets | 5,000 |
+| Store: the event of a get does not scan the puts | 324 |
+| Store: a put serves the waiting gets in the step that makes it | 366 |
+| Store: a cancelled put counts as the head of the line | 56 |
+| Store: a cancelled get counts as the head of the line | 302 |
+| Store: cancelling a put scans the puts | 1 |
+| Store: a store takes one item more than its capacity | 1,325 |
+| Store: the best of the waiting puts enters a priority store first | 38 |
+| Store: an item that nobody hears of goes back to its store | 4,998 |
+| Store: the other queue is scanned after the process is woken | 538 |
+| Store: an operation that has been served can be cancelled | 0; two unit tests fail |
+| Store: the upper end of a range of keys does not belong to it | 85 |
+| Store: a preemption cancels the operations that its victim waits for | the program stops at an assertion |
 | Priorities: the time of the request comes before the priority | 2,295 |
 | Priorities: the `preempt` flag is not in the key | 548 |
 | Priorities: equal keys are served last first | 354 |
@@ -436,10 +460,10 @@ Status on 30 December 2026:
 - M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
 - M2 is complete and merged into `main`. It meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. It also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
-- M3 is under way. Built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions and `Container`, each compared with SimPy by the random models of section 4.4. Prepared but not built: `PriorityResource`, `PreemptiveResource` and the three stores.
+- M3: every construct is built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions, `PriorityResource`, `PreemptiveResource`, `Container` and the three stores. The random models of section 4.4 use all of them and agree with SimPy.
 - M4 and M5 have not been started.
 
-The library has 264 tests, the example 4, the differential package 9 and `web/lab` 12.
+The library has 372 tests, the example 4, the differential package 22 and `web/lab` 12.
 
 ## 6. Open questions
 
