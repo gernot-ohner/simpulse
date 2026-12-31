@@ -258,6 +258,7 @@ The page keeps quiet about this repository while it is private. The "Install" se
 - [docs/simpy-semantics.md](docs/simpy-semantics.md): what SimPy 4.1.2 does, event by event, as numbered rules with source lines and cases.
 - [docs/simpy-suspected-bugs.md](docs/simpy-suspected-bugs.md): behaviour of SimPy that looks accidental, and what its issue tracker says about it. Nothing has been reported upstream from here.
 - [docs/reviews/](docs/reviews/): two independent reviews of M3, one of the kernel and one of the resource types. They describe the code before the fixes.
+- [docs/later.md](docs/later.md): ideas that were looked at and set aside, with what is known about each. The first is calling simpulse from Rust.
 - [docs/performance.md](docs/performance.md): where the kernel's time goes, what each optimisation gained, and the ideas that did not work.
 - [bench/](bench/): three benchmarks (a queue, customers who give up, a signal with many listeners) and the per-operation costs, with a test that their traces do not change.
 - [package.blood](package.blood): the library package `simpulse`.
