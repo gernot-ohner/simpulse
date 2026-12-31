@@ -40,6 +40,17 @@ Found while building M2, not part of M0.
 - `copies/copies_tests.blood`: both run under `@budget(max_buffer_copies: 0)`. The first passes. The second traps with `buffer_copy_budget_exceeded` and is marked `@skip`; the script removes the mark and expects the trap.
 - Measured with `blood profile --alloc` on scratch variants that are not in the repository: the same pattern on an enum with nothing linear in it copies nothing; a `str`, a `Map`, a `Box` and the `Vec` inside a linear struct are copied the same way; a nested pattern copies even the last binding; string copies are not counted by `max_buffer_copies`.
 
+### The library runs as WebAssembly in a browser (M5)
+
+Found while building M2, not part of M0, and not run by `spike/run.sh`: the build needs `wasm-ld` from LLVM 21 or later, which CI does not have.
+
+- `wasm/package.blood.txt` and `wasm/exports.blood.txt`: a package `web` that depends on the example and exports four functions running the queue model for n customers. They are kept as text, because a package that depends on `queue` stops `blood build queue.main` from working in the same workspace ("a non-root package's `main` cannot carry `needs` as a binary entry").
+- Built in a copy of the workspace with `BLOOD_WASM_LD=<path to wasm-ld 21> blood build web --target wasm32-unknown-unknown --emit cdylib -o bank.wasm`. The library and the example were not changed.
+- The file is 39,601 bytes (16,441 gzipped) and imports nothing. `node wasm/run.mjs bank.wasm` gives total wait 16981 and 4,001 events for 1,000 customers, and total wait 12889729 for 1,000,000, the same as the native program. Headless Chrome gave the same numbers.
+- 1,000,000 customers, the whole call with input generation and the Lindley check, took about 240 to 270 ms in node on a quiet machine. Memory was 131 MiB and did not grow over repeated calls.
+- With the linkers that were on the machine before (LLD 16 from rustup and from Zig) the build fails: `Unknown attribute kind (102)`.
+- Not tried: arrays and strings across the boundary, state kept between calls, recovery after a trap, Safari, Firefox, phones, Web Workers.
+
 ### Thread-backed processes are possible but small (section 3.3)
 
 `blood run tasks_spike.main -- threads N ROUNDS` runs N processes as `PoolTasks` tasks that block between holds. With a carrier limit of 254, 253 processes ran and 254 never finished. Throughput was between 150,000 and 200,000 holds a second.

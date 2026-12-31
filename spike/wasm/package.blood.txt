@@ -1,0 +1,6 @@
+Package {
+    name: "web"
+    version: "0.1.0"
+    deps: [Dep { name: "queue" }]
+    ffi: Ffi { symbols: ["bank_total_wait", "bank_weighted_wait", "bank_events", "bank_mismatches"] }
+}

@@ -1,0 +1,15 @@
+namespace web
+
+priv fn no_clock() -> u64 { 0 }
+
+@export("bank_total_wait")
+pub fn bank_total_wait(n: u64) -> f64 { queue.run(n, 7, no_clock).total_wait }
+
+@export("bank_weighted_wait")
+pub fn bank_weighted_wait(n: u64) -> f64 { queue.run(n, 7, no_clock).weighted_wait }
+
+@export("bank_events")
+pub fn bank_events(n: u64) -> u64 { queue.run(n, 7, no_clock).events }
+
+@export("bank_mismatches")
+pub fn bank_mismatches(n: u64) -> u64 { queue.run(n, 7, no_clock).mismatches }
