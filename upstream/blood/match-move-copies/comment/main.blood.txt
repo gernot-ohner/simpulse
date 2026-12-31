@@ -1,0 +1,31 @@
+namespace repro
+
+linear struct Token {}
+
+linear enum State {
+    Waiting { list: Vec<f64>, count: u64 },
+    Holding { token: Token },
+}
+
+fn step(move s: State) -> State {
+    match move s {
+        .Waiting { list, count } => State.Waiting { list, count: count + 1 },
+        .Holding { token } => State.Holding { token },
+    }
+}
+
+fn done(move s: State) {
+    match move s {
+        .Waiting { .. } => {},
+        .Holding { token } => { let Token {} = move token },
+    }
+}
+
+test "match move moves the list" {
+    let s = State.Waiting { list: Vec.filled(1000, 1.0), count: 0 }
+    let before = std.perf.buffer_copies()
+    for _ in 0..100u64 { s = step(move s) }
+    let made = std.perf.buffer_copies() - before
+    done(move s)
+    assert made == 0
+}
