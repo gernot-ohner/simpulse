@@ -42,6 +42,35 @@ def page(simpulse='`sim.hold(pid, d)`', notes='Wakes with `Wake.Held`'):
     return f'# T\n\n| SimPy | simpulse | Notes |\n| --- | --- | --- |\n| `a \\| b.nonsense()` | {simpulse} | {notes} |\n'
 
 
+STEP = '''        match move a {
+            .Served { unit } => {
+                sim.release(move unit)
+                sim.end(pid, 0.0)
+                Actor.Gone
+            }
+            .Waiting => {
+                if late {
+                    sim.end(pid, 0.0)
+                    return Actor.Gone
+                }
+                Actor.Waiting
+            }
+            .Gone => Actor.Gone
+        }
+'''
+
+
+class Endings(unittest.TestCase):
+    def test_every_process_ends(self):
+        self.assertEqual(docs.ending_problems('a.blood', STEP), [])
+
+    def test_a_forgotten_end(self):
+        for indent, line in ((16, 4), (20, 9)):
+            [problem] = docs.ending_problems('a.blood', STEP.replace('\n' + ' ' * indent + 'sim.end(pid, 0.0)', '', 1))
+            self.assertTrue(problem.startswith(f'a.blood:{line}: '), problem)
+        self.assertEqual(len(docs.ending_problems('a.blood', STEP.replace('if late {', 'if late { return Actor.Gone }\nif late {'))), 1)
+
+
 class Embeds(unittest.TestCase):
     files = {'docs/code/main.blood': CODE}
 
@@ -68,6 +97,10 @@ class Embeds(unittest.TestCase):
     def test_output(self):
         self.assertEqual(self.problems('<!-- output of: shop.main -->\n```\n42\n```\n'), [])
         self.assertEqual(len(self.problems('<!-- output of: shop.main -->\n```\n43\n```\n')), 1)
+
+    def test_part_of_an_output(self):
+        self.assertEqual(self.problems('<!-- part of output of: shop.main -->\n```\n42\n```\n', '41\n42\n43\n'), [])
+        self.assertEqual(len(self.problems('<!-- part of output of: shop.main -->\n```\n41\n43\n```\n', '41\n42\n43\n')), 1)
 
     def test_a_marker_without_a_block_is_a_problem(self):
         self.assertEqual(len(self.problems('<!-- code: docs/code/main.blood -->\n\ntext\n')), 1)

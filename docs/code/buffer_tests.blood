@@ -1,0 +1,100 @@
+namespace shop
+
+// The guide's first form of a buffer that blocks the machine before it: a store with a limit. The part
+// is turned on a lathe and put on a rack, and keeps the lathe until there is room. examples/flow_line
+// has the second form, places on the rack as a resource with priorities.
+
+linear enum Part {
+    // Needs a lathe for `turning`. `key` is what a priority store orders by.
+    Coming { lathes: simpulse.ResourceId, rack: simpulse.StoreId, turning: f64, key: f64 },
+    WaitsForLathe { rack: simpulse.StoreId, turning: f64, key: f64 },
+    OnLathe { rack: simpulse.StoreId, key: f64, lathe: simpulse.Unit },
+    // Turned. The lathe stands still until there is room on the rack.
+    Unloading { lathe: simpulse.Unit },
+    // The next machine takes parts off the rack, one after the other, and works 10 on each.
+    Grinder { rack: simpulse.StoreId },
+    Gone,
+}
+
+const UNLOADED: u64 = 0
+const TAKEN: u64 = 1
+
+impl simpulse.Process for Part {
+    fn step(move p: Part, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Part>) -> Part {
+        match move p {
+            .Coming { lathes, rack, turning, key } => {
+                sim.request(lathes, pid)
+                Part.WaitsForLathe { rack, turning, key }
+            }
+            .WaitsForLathe { rack, turning, key } => match sim.collect() {
+                .Some(lathe) => {
+                    sim.hold(pid, turning)
+                    Part.OnLathe { rack, key, lathe }
+                }
+                .None => Part.WaitsForLathe { rack, turning, key }
+            },
+            .OnLathe { rack, key, lathe } => {
+                // Waits while the rack is full. The lathe goes into the next state and is not released.
+                sim.put(rack, simpulse.Item { key, handle: pid }, pid)
+                Part.Unloading { lathe }
+            }
+            .Unloading { lathe } => {
+                // `Wake.Stored`: the part is on the rack.
+                sim.release(move lathe)
+                sim.observe(UNLOADED, pid.to_f64())
+                sim.end(pid, 0.0)
+                Part.Gone
+            }
+            .Grinder { rack } => {
+                if wake is .Got { item, .. } {
+                    sim.observe(TAKEN, item.handle.to_f64())
+                    sim.hold(pid, 10.0)
+                } else {
+                    // The start, or the end of a pass.
+                    sim.get(rack, pid)
+                }
+                Part.Grinder { rack }
+            }
+            .Gone => Part.Gone
+        }
+    }
+
+    fn close(move p: Part, pid: u64, mut sim: simpulse.Sim) {
+        match move p {
+            .OnLathe { rack: _, key: _, lathe } => sim.release(move lathe),
+            .Unloading { lathe } => sim.release(move lathe),
+            .Coming { .. } => {}
+            .WaitsForLathe { .. } => {}
+            .Grinder { .. } => {}
+            .Gone => {}
+        }
+    }
+
+    fn closes_quietly() -> bool { true }
+}
+
+// "0@1.0 ": which part, and when.
+fn moves(report: simpulse.Report, key: u64) -> str {
+    let out = ""
+    for o in report.observations { if o.key == key { out.push("${o.value.to_u64()}@${o.time} ") } }
+    out
+}
+
+test "a full store blocks the lathes, and the puts that wait enter in the order of the calls" {
+    // Two lathes and one place. Parts 0 to 3 need 1, 2, 3 and 3 on a lathe. Part 0 goes through to the
+    // grinder at 1, and part 1 has the place from 2 on. Part 2 is turned at 4 and part 3 at 5. They wait
+    // in their lathes until the grinder takes a part, at 11 and at 21.
+    for sorted in [false, true] {
+        let m = simpulse.Model.new<Part>()
+        let lathes = m.sim.add_resource(2)
+        let rack = if sorted { m.sim.add_priority_store(1) } else { m.sim.add_store(1) }
+        // Part 3 has the best key of all. That does not get it past part 2, in a priority store either.
+        for (turning, key) in [(1.0f64, 3.0f64), (2.0, 2.0), (3.0, 1.0), (3.0, 0.0)] { m.spawn(Part.Coming { lathes, rack, turning, key }) }
+        m.spawn(Part.Grinder { rack })
+        m.run()
+        assert m.sim.in_use(lathes) == 0
+        let report = simpulse.Model.finish(move m)?
+        assert moves(report, UNLOADED) == "0@1.0 1@2.0 2@11.0 3@21.0 "
+        assert moves(report, TAKEN) == "0@1.0 1@11.0 2@21.0 3@31.0 "
+    }
+}

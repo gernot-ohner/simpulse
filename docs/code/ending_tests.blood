@@ -1,0 +1,154 @@
+namespace shop
+
+// What `sim.end` is for: what is the same without it, and what is not.
+
+linear enum Visitor {
+    // Uses the unit for 2. Calls `sim.end` when it has finished, if `ends`.
+    Coming { desk: simpulse.ResourceId, ends: bool },
+    Queueing { ends: bool },
+    Busy { ends: bool, unit: simpulse.Unit },
+    // Waits for the end of `other`.
+    Companion { other: u64 },
+    Waiting,
+    // Interrupts `other` after 9.
+    Caller { other: u64 },
+    Calling { other: u64 },
+    Finished,
+}
+
+const SERVED: u64 = 0
+const TOLD: u64 = 1
+const WOKEN: u64 = 2
+const CLOSED: u64 = 3
+
+impl simpulse.Process for Visitor {
+    fn step(move v: Visitor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Visitor>) -> Visitor {
+        match move v {
+            .Coming { desk, ends } => {
+                sim.request(desk, pid)
+                Visitor.Queueing { ends }
+            }
+            .Queueing { ends } => match sim.collect() {
+                .Some(unit) => {
+                    sim.hold(pid, 2.0)
+                    Visitor.Busy { ends, unit }
+                }
+                .None => Visitor.Queueing { ends }
+            },
+            .Busy { ends, unit } => {
+                sim.release(move unit)
+                sim.observe(SERVED, sim.now())
+                if ends { sim.end(pid, 0.0) }
+                Visitor.Finished
+            }
+            .Companion { other } => {
+                sim.await_end(other, pid)
+                Visitor.Waiting
+            }
+            .Waiting => {
+                sim.observe(TOLD, sim.now())
+                sim.end(pid, 0.0)
+                Visitor.Finished
+            }
+            .Caller { other } => {
+                sim.hold(pid, 9.0)
+                Visitor.Calling { other }
+            }
+            .Calling { other } => {
+                sim.interrupt(other, 1.0)
+                sim.end(pid, 0.0)
+                Visitor.Finished
+            }
+            .Finished => {
+                sim.observe(WOKEN, sim.now())
+                Visitor.Finished
+            }
+        }
+    }
+
+    // Notes that it has been called, so that the last test sees when.
+    fn close(move v: Visitor, pid: u64, mut sim: simpulse.Sim) {
+        sim.observe(CLOSED, sim.now())
+        match move v {
+            .Busy { ends: _, unit } => sim.release(move unit),
+            .Coming { .. } => {}
+            .Queueing { .. } => {}
+            .Companion { .. } => {}
+            .Waiting => {}
+            .Caller { .. } => {}
+            .Calling { .. } => {}
+            .Finished => {}
+        }
+    }
+
+    fn closes_quietly() -> bool { true }
+}
+
+// The model with `count` visitors at one desk, not run yet. The visitors are processes 0, 1 and so on.
+fn new_visit(count: u64, ends: bool) -> simpulse.Model<Visitor> {
+    let m = simpulse.Model.new<Visitor>()
+    let desk = m.sim.add_resource(1)
+    for _ in 0..count { m.spawn(Visitor.Coming { desk, ends }) }
+    m
+}
+
+fn times(report: simpulse.Report, key: u64) -> Vec<f64> { [o.time for o in report.observations if o.key == key] }
+
+test "without `sim.end` the times, the wakes and `unfinished` are the same" {
+    let with = new_visit(50, true)
+    with.run()
+    let a = simpulse.Model.finish(move with)?
+    let without = new_visit(50, false)
+    without.run()
+    let b = simpulse.Model.finish(move without)?
+    assert times(a, SERVED) == times(b, SERVED)
+    assert a.now == b.now
+    assert a.events == b.events
+    assert a.unfinished == 0
+    assert b.unfinished == 0
+}
+
+test "without `sim.end` nobody learns that a process has finished" {
+    for ends in [true, false] {
+        let m = new_visit(1, ends)
+        m.spawn(Visitor.Companion { other: 0 })
+        m.run()
+        assert m.sim.has_ended(0) == ends
+        let report = simpulse.Model.finish(move m)?
+        let told: Vec<f64> = if ends { [2.0] } else { [] }
+        assert times(report, TOLD) == told
+        // No model error. The one that waits for ever is all there is to see.
+        assert report.unfinished == if ends { 0u64 } else { 1 }
+    }
+}
+
+test "without `sim.end` a process that has finished is still woken" {
+    let m = new_visit(1, false)
+    m.spawn(Visitor.Caller { other: 0 })
+    m.run()
+    assert times(simpulse.Model.finish(move m)?, WOKEN) == [9.0]
+    // With it, the interrupt is a mistake that is reported.
+    let w = new_visit(1, true)
+    w.spawn(Visitor.Caller { other: 0 })
+    w.run()
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move w)
+    assert done is .Err(.EndedProcess { pid: 0 })
+}
+
+// The memory of a state can be used again once it is closed. The library does not say when that is, only
+// that `closes_quietly` allows it before the end of the run.
+test "`closes_quietly` does nothing for a process that has not called `sim.end`" {
+    for ends in [true, false] {
+        let m = new_visit(0, ends)
+        let desk = m.sim.add_resource(1)
+        // Visitors come and go in groups.
+        for _ in 0..100 {
+            for _ in 0..50 { m.spawn(Visitor.Coming { desk, ends }) }
+            m.run()
+        }
+        let report = simpulse.Model.finish(move m)?
+        let early = [t for t in times(report, CLOSED) if t < report.now]
+        assert times(report, CLOSED).len() == 5000
+        assert (early.len() > 0) == ends
+    }
+}
