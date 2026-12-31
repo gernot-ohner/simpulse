@@ -1,0 +1,17 @@
+0.0 env schedule at=0.0 prio=1 eid=0 StorePut[-]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[main]
+0.0 env process prio=0 eid=1 Initialize[main]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[main]
+0.0 env process prio=1 eid=0 StorePut[-]
+1.0 env process prio=1 eid=2 Timeout[main]
+1.0 env schedule at=1.0 prio=1 eid=3 StoreGet[main]
+1.0 env process prio=1 eid=3 StoreGet[main]
+1.0 env schedule at=1.0 prio=1 eid=4 StorePut[last]
+1.0 main got first
+1.0 env schedule at=1.0 prio=1 eid=5 StoreGet[main]
+1.0 env process prio=1 eid=4 StorePut[last]
+1.0 env process prio=1 eid=5 StoreGet[main]
+1.0 main got last
+1.0 env schedule at=1.0 prio=1 eid=6 Process[main]
+1.0 env process prio=1 eid=6 Process[main]
+1.0 main run-returned None

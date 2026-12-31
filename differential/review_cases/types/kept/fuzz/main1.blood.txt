@@ -1,0 +1,358 @@
+namespace walk
+
+priv const W: u64 = 5
+priv const NONE: u64 = 999999
+
+@derive(Copy)
+priv struct Rec {
+    t: simpulse.Ticket,
+    // 1 hold 2 unit 3 put 4 get 5 fill 6 draw 7 group
+    kind: u64,
+    object: u64,
+    group: u64,
+    epoch: u64,
+    m1: u64,
+    m2: u64,
+    given: bool,
+    robbed: bool,
+    over: bool,
+    collected: bool,
+}
+
+pub linear struct Walker {
+    program: simpulse.SeriesId,
+    next: u64,
+    epoch: u64,
+    muted: bool,
+    recs: Vec<Rec>,
+    held: Vec<simpulse.Unit>,
+    log: simpulse.SeriesId,
+}
+
+priv fn last(mut v: Vec<simpulse.Unit>) -> Option<simpulse.Unit> { try v.pop_linear() }
+
+priv fn b(x: f64) -> u64 { std.f64.to_bits(x) }
+
+// The log is a list of numbers in the observations: key is a tag, value the raw number.
+priv fn say(mut sim: simpulse.Sim, pid: u64, tag: u64, x: f64) { sim.observe(pid * 1000 + tag, x) }
+
+priv fn live(recs: Vec<Rec>, i: u64, epoch: u64) -> bool {
+    let g = recs[i].group
+    g != NONE && !recs[g].over && recs[g].epoch == epoch
+}
+
+priv fn rec(t: simpulse.Ticket, kind: u64, object: u64, epoch: u64) -> Rec {
+    Rec { t, kind, object, group: NONE, epoch, m1: NONE, m2: NONE, given: false, robbed: false, over: false, collected: false }
+}
+
+priv fn find(recs: Vec<Rec>, t: simpulse.Ticket) -> u64 {
+    for i in 0..recs.len() { if recs[i].t == t { return i } }
+    NONE
+}
+
+// Collects everything that waits at a ticket.
+priv fn sweep(mut sim: simpulse.Sim, pid: u64, mut recs: Vec<Rec>, mut held: Vec<simpulse.Unit>) {
+    for i in 0..recs.len() { pick(mut sim, pid, mut recs, mut held, i) }
+}
+
+priv fn pick(mut sim: simpulse.Sim, pid: u64, mut recs: Vec<Rec>, mut held: Vec<simpulse.Unit>, i: u64) {
+    if recs[i].collected || recs[i].given { return }
+    if recs[i].kind == 2 {
+        if sim.collect_for(recs[i].t) is .Some(unit) {
+            held.push_linear(move unit)
+            recs[i].collected = true
+            say(mut sim, pid, 20, i.to_f64())
+        }
+    }
+    if recs[i].kind == 4 {
+        if sim.collect_item(recs[i].t) is .Some(item) {
+            recs[i].collected = true
+            say(mut sim, pid, 21, i.to_f64())
+            say(mut sim, pid, 22, item.key)
+            say(mut sim, pid, 23, item.handle.to_f64())
+        }
+    }
+}
+
+priv fn flag(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+
+priv fn u(x: f64) -> u64 { if x < 0.0 { std.u64.MAX } else { x.to_u64() } }
+
+impl simpulse.Process for Walker {
+    fn step(move w: Walker, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Walker>) -> Walker {
+        let Walker { program, next, epoch, muted, log, recs, held } = move w
+        if muted { return Walker { program, next, epoch, muted, log, recs, held } }
+        match wake {
+            .Start => { say(mut sim, pid, 0, 0.0) }
+            .Held { ticket } => { say(mut sim, pid, 1, find(recs, ticket).to_f64()) }
+            .Granted { ticket, .. } => {
+                let i = find(recs, ticket)
+                say(mut sim, pid, 2, i.to_f64())
+                if sim.collect() is .Some(unit) {
+                    held.push_linear(move unit)
+                    recs[i].collected = true
+                } else {
+                    say(mut sim, pid, 99, 0.0)
+                }
+            }
+            .Stored { ticket, .. } => { say(mut sim, pid, 3, find(recs, ticket).to_f64()) }
+            .Got { item, ticket, .. } => {
+                say(mut sim, pid, 4, find(recs, ticket).to_f64())
+                say(mut sim, pid, 22, item.key)
+                say(mut sim, pid, 23, item.handle.to_f64())
+            }
+            .Filled { ticket, .. } => { say(mut sim, pid, 5, find(recs, ticket).to_f64()) }
+            .Drawn { ticket, .. } => { say(mut sim, pid, 6, find(recs, ticket).to_f64()) }
+            .Met { ticket } => {
+                let g = find(recs, ticket)
+                say(mut sim, pid, 7, g.to_f64())
+                recs[g].over = true
+                for m in [recs[g].m1, recs[g].m2] {
+                    if !recs[m].given { say(mut sim, pid, 24, flag(sim.happened(recs[m].t))) }
+                }
+                sweep(mut sim, pid, mut recs, mut held)
+            }
+            .Interrupted { by, .. } => {
+                epoch += 1
+                say(mut sim, pid, 8, (by ?? 77).to_f64())
+                sweep(mut sim, pid, mut recs, mut held)
+            }
+            .Preempted { resource, by, since } => {
+                epoch += 1
+                say(mut sim, pid, 9, resource.index.to_f64())
+                say(mut sim, pid, 25, by.to_f64())
+                say(mut sim, pid, 26, since)
+                sweep(mut sim, pid, mut recs, mut held)
+            }
+            _ => { say(mut sim, pid, 98, 0.0) }
+        }
+        let len = sim.series_len(program)
+        while next + W <= len {
+            let op = sim.series_value(program, next).to_u64()
+            let x = sim.series_value(program, next + 1)
+            let y = sim.series_value(program, next + 2)
+            let z = sim.series_value(program, next + 3)
+            let v = sim.series_value(program, next + 4)
+            next += W
+            let n = recs.len()
+            if op == 0 { break }
+            if op == 1 {
+                recs.push(rec(sim.hold(pid, x), 1, 0, epoch))
+                continue
+            }
+            if op == 2 {
+                let r = simpulse.ResourceId { index: x.to_u64() }
+                let t = if v == 1.0 { sim.request(r, pid) } else { sim.request_with(r, pid, y.to_i64(), z == 1.0) }
+                recs.push(rec(t, 2, r.index, epoch))
+                if sim.failure().is_some() {
+                    say(mut sim, pid, 97, 0.0)
+                    muted = true
+                    break
+                }
+                say(mut sim, pid, 30, sim.in_use(r).to_f64())
+                say(mut sim, pid, 31, sim.queue_len(r).to_f64())
+                continue
+            }
+            if op == 3 {
+                let s = simpulse.StoreId { index: x.to_u64() }
+                let t = sim.put(s, simpulse.Item { key: y, handle: z.to_u64() }, pid)
+                recs.push(rec(t, 3, s.index, epoch))
+                say(mut sim, pid, 32, sim.stored(s).to_f64())
+                continue
+            }
+            if op == 4 {
+                let s = simpulse.StoreId { index: x.to_u64() }
+                let t = match y.to_u64() {
+                    0 => sim.get(s, pid),
+                    1 => sim.get_where(s, .KeyIs { key: z }, pid),
+                    2 => sim.get_where(s, .KeyBetween { low: z, high: v }, pid),
+                    _ => sim.get_where(s, .HandleIs { handle: z.to_u64() }, pid)
+                }
+                recs.push(rec(t, 4, s.index, epoch))
+                say(mut sim, pid, 32, sim.stored(s).to_f64())
+                continue
+            }
+            if op == 5 || op == 6 {
+                let c = simpulse.ContainerId { index: x.to_u64() }
+                let t = if op == 5 { sim.fill(c, y, pid) } else { sim.draw(c, y, pid) }
+                recs.push(rec(t, op, c.index, epoch))
+                say(mut sim, pid, 33, sim.level(c))
+                continue
+            }
+            if op == 12 {
+                let k = x.to_u64()
+                if k >= held.len() { continue }
+                let aside = Vec.new_linear<simpulse.Unit>()
+                for _ in 0..k { if last(mut held) is .Some(unit) { aside.push_linear(move unit) } }
+                if last(mut held) is .Some(unit) {
+                    let r = unit.resource()
+                    sim.release(move unit)
+                    say(mut sim, pid, 30, sim.in_use(r).to_f64())
+                }
+                for _ in 0..k { if last(mut aside) is .Some(unit) { held.push_linear(move unit) } }
+                for unit in move aside { sim.release(move unit) }
+                continue
+            }
+            if op == 13 {
+                let target = x.to_u64()
+                if target != pid && !sim.has_ended(target) { sim.interrupt(target, 0.0) }
+                continue
+            }
+            if op == 14 {
+                for i in 0..recs.len() {
+                    if recs[i].kind == 2 && !recs[i].given && !recs[i].collected {
+                        say(mut sim, pid, 11, flag(sim.leave(recs[i].t)))
+                        recs[i].given = true
+                    }
+                }
+                loop {
+                    let .Some(unit) = last(mut held) else { break }
+                    sim.release(move unit)
+                }
+                sim.end(pid, 0.0)
+                muted = true
+                break
+            }
+            // The rest name tickets, counted from the newest.
+            let k = x.to_u64()
+            if k >= n { continue }
+            let i = n - 1 - k
+            let r = recs[i]
+            if op == 7 || op == 8 {
+                if r.kind == 7 || (r.kind == 1 && r.group != NONE) { continue }
+                let done = if op == 7 { sim.cancel(r.t) } else { sim.leave(r.t) }
+                say(mut sim, pid, 3 + op, flag(done))
+                if done { recs[i].given = true }
+                continue
+            }
+            if op == 9 {
+                if r.kind == 7 && r.robbed { continue }
+                let was_over = sim.happened(r.t)
+                let back = sim.rejoin(r.t)
+                say(mut sim, pid, 12, flag(back))
+                if !back || was_over || live(recs, i, epoch) { continue }
+                if r.group != NONE && !recs[r.group].over { recs[r.group].robbed = true }
+                recs[i].group = NONE
+                recs[i].epoch = epoch
+                continue
+            }
+            if op == 15 {
+                pick(mut sim, pid, mut recs, mut held, i)
+                continue
+            }
+            if op == 10 || op == 11 {
+                let k2 = y.to_u64()
+                if k2 >= n || k2 == k { continue }
+                let j = n - 1 - k2
+                let ok = true
+                for m in [i, j] {
+                    if recs[m].kind == 7 || recs[m].given || live(recs, m, epoch) { ok = false }
+                }
+                if !ok { continue }
+                for m in [i, j] {
+                    if sim.happened(recs[m].t) { continue }
+                    let g = recs[m].group
+                    if g != NONE && !recs[g].over { recs[g].robbed = true }
+                    recs[m].group = n
+                }
+                let t = if op == 10 { sim.any_of(pid, [recs[i].t, recs[j].t]) } else { sim.all_of(pid, [recs[i].t, recs[j].t]) }
+                let g = rec(t, 7, 0, epoch)
+                g.m1 = i
+                g.m2 = j
+                recs.push(g)
+                continue
+            }
+        }
+        Walker { program, next, epoch, muted, log, recs, held }
+    }
+
+    fn close(move w: Walker, pid: u64, mut sim: simpulse.Sim) {
+        let Walker { program: _, next: _, epoch: _, muted: _, log: _, recs: _, held } = move w
+        for unit in move held { sim.release(move unit) }
+    }
+}
+
+// A model is one line: groups of numbers divided by `|`: resources (kind capacity)*, stores
+// (kind capacity)*, containers (capacity level)*, and one group for each process.
+priv fn play(line: str) -> str fails { std.Malformed, std.Overflow } {
+    let m = simpulse.Model.new<Walker>()
+    let groups: Vec<Vec<f64>> = []
+    let bad = false
+    for part in line.split("|") {
+        let numbers: Vec<f64> = []
+        for word in part.trim().split(" ") {
+            if word.is_empty() { continue }
+            let x = std.num.parse_f64(word) catch { std.Malformed { .. } => {
+                bad = true
+                0.0
+            } }
+            numbers.push(x)
+        }
+        groups.push(numbers)
+    }
+    for i in 0..groups[0].len() / 2 {
+        let units = u(groups[0][2 * i + 1])
+        let _ = match groups[0][2 * i].to_u64() {
+            0 => m.sim.add_resource(units),
+            1 => m.sim.add_priority_resource(units),
+            _ => m.sim.add_preemptive_resource(units)
+        }
+    }
+    for i in 0..groups[1].len() / 2 {
+        let units = u(groups[1][2 * i + 1])
+        let _ = match groups[1][2 * i].to_u64() {
+            0 => m.sim.add_store(units),
+            1 => m.sim.add_filter_store(units),
+            _ => m.sim.add_priority_store(units)
+        }
+    }
+    for i in 0..groups[2].len() / 2 { let _ = m.sim.add_container(groups[2][2 * i], groups[2][2 * i + 1]) }
+    let resources = groups[0].len() / 2
+    let stores = groups[1].len() / 2
+    let tanks = groups[2].len() / 2
+    for i in 3..groups.len() {
+        let program = m.sim.add_series(groups[i].clone())
+        let _ = m.spawn(Walker { program, next: 0, epoch: 0, muted: false, recs: [], held: Vec.new_linear(), log: program })
+    }
+    m.run()
+    let out = if bad { "BAD" } else { "" }
+    if m.sim.failure().is_none() {
+        for i in 0..resources {
+            let r = simpulse.ResourceId { index: i }
+            let a = m.sim.in_use(r)
+            let c = m.sim.queue_len(r)
+            out.push("r$a,$c ")
+        }
+        for i in 0..stores {
+            let a = m.sim.stored(simpulse.StoreId { index: i })
+            out.push("s$a ")
+        }
+        for i in 0..tanks {
+            let a = b(m.sim.level(simpulse.ContainerId { index: i }))
+            out.push("c$a ")
+        }
+    } else {
+        if m.sim.failure() is .Some(e) { if e is .SelfInterrupt { .. } { out.push("self ") } else { out.push("other ") } }
+    }
+    for o in m.sim.observations {
+        let pid = o.key / 1000
+        let tag = o.key % 1000
+        let t = b(o.time)
+        let x = b(o.value)
+        out.push("$pid:$tag:$x@$t ")
+    }
+    let done: Result<simpulse.Report, simpulse.ModelError> = try simpulse.Model.finish(move m)
+    let _ = done.is_ok()
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text(std.os.args()[0])?
+        for line in text.lines() {
+            if line.is_empty() { continue }
+            let log = play(line)?
+            std.sys.Stdio.write_out("$log\n")?
+        }
+    }
+}

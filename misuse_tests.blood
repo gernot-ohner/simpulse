@@ -1,101 +1,78 @@
 namespace simpulse
 
-// Mistakes a model can make with process ids, spawning and horizons. Each must end the run
-// with a model error, never with a trap or a silently wrong result.
+// Calls with a pid or a ticket that the model does not have: a model error, and never a trap.
 
-@derive(Copy)
-priv enum Clumsy {
-    // Puts a child into `born` by hand and then spawns another the proper way.
-    Pusher,
-    // Holds on behalf of a process that does not exist.
-    HoldsForNobody,
-    // Requests on behalf of a process that does not exist.
-    AsksForNobody { r: ResourceId },
-    Child,
-    Done,
+priv fn lone() -> Model<Player> { play_model([[.Hold { d: 1.0, to: 1 }, .Sleep]]) }
+
+test "to ask whether a process that does not exist has ended is a model error" {
+    let m = lone()
+    assert !m.sim.has_ended(1)
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 1 })
+    let w = lone()
+    assert w.sim.end_value(7) is .None
+    assert fault_of(move w) == .Some(ModelError.UnknownProcess { pid: 7 })
 }
 
-impl Process for Clumsy {
-    fn step(move c: Clumsy, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Clumsy>) -> Clumsy {
-        match c {
-            .Pusher => {
-                born.push(Clumsy.Child)
-                let _ = sim.spawn(mut born, Clumsy.Child)
-                Clumsy.Done
+// A request, the wait for a signal and a condition of another model.
+priv fn strange_tickets() -> Vec<Ticket> {
+    let m = lone()
+    let out: Vec<Ticket> = [m.sim.request(ResourceId { index: 0 }, 0), m.sim.wait(SignalId { index: 0 }, 0)]
+    // The second condition, because in the other model the one that is made with it is the first.
+    for i in 1..3 { out.push(m.sim.any_of(0, [m.sim.wait(SignalId { index: i }, 0)])) }
+    out.try_remove(2)
+    let _ = fault_of(move m)
+    out
+}
+
+test "a ticket that the model cannot have given out is a model error" {
+    for t in strange_tickets() {
+        for way in 0..6 {
+            let m = lone()
+            let done = match way {
+                0 => m.sim.cancel(t),
+                1 => m.sim.leave(t),
+                2 => m.sim.rejoin(t),
+                3 => m.sim.collect_item(t).is_some(),
+                4 => {
+                    m.sim.any_of(0, [t])
+                    false
+                }
+                _ => {
+                    m.sim.all_of(0, [t, t])
+                    false
+                }
             }
-            .HoldsForNobody => {
-                sim.hold(pid + 7, 1.0)
-                Clumsy.Done
-            }
-            .AsksForNobody { r } => {
-                sim.request(r, pid + 7)
-                Clumsy.Done
-            }
-            .Child => {
-                sim.observe(pid, sim.now())
-                Clumsy.Done
-            }
-            .Done => Clumsy.Done
+            assert !done
+            assert fault_of(move m) == .Some(ModelError.UnknownTicket { pid: 0 })
         }
+        // This is a question only, and cannot make an error.
+        let m = lone()
+        assert m.sim.happened(t)
+        let took = match move m.sim.collect_for(t) {
+            .Some(unit) => {
+                m.sim.release(move unit)
+                true
+            }
+            .None => false
+        }
+        assert !took
+        assert fault_of(move m) == .Some(ModelError.UnknownTicket { pid: 0 })
     }
-
-    fn close(move c: Clumsy, pid: u64, mut sim: Sim) {}
 }
 
-test "a process put into the born list by hand is a model error" {
-    let m = Model.new<Clumsy>()
-    m.spawn(Clumsy.Pusher)
-    m.run()
-    assert fault_of(move m) == .Some(ModelError.BadSpawn { pid: 0 })
-}
-
-test "a process spawned outside a step into a list of the caller's own is a model error" {
-    let m = Model.new<Clumsy>()
-    let mine: Vec<Clumsy> = []
-    let _ = m.sim.spawn(mut mine, Clumsy.Child)
-    m.run()
-    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 0 })
-}
-
-test "a hold for a process that does not exist is a model error" {
-    let m = Model.new<Clumsy>()
-    m.spawn(Clumsy.HoldsForNobody)
-    m.run()
-    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 7 })
-}
-
-test "a request for a process that does not exist is a model error" {
-    let m = Model.new<Clumsy>()
-    let r = m.sim.add_resource(1)
-    m.spawn(Clumsy.AsksForNobody { r })
-    m.run()
-    assert m.sim.queue_len(r) == 0
-    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 7 })
-}
-
-test "a horizon that is not a number is a model error and leaves the clock alone" {
-    let m = Model.new<Clumsy>()
-    m.spawn(Clumsy.Child)
-    assert m.run_until(0.0 / 0.0) == 0
-    assert m.sim.now() == 0.0
-    assert fault_of(move m) == .Some(ModelError.RunIntoPast)
-}
-
-// SimPy refuses `run(until=now)`. Here it is allowed and runs what is urgent at this instant:
-// the starts of processes spawned now.
-test "a horizon at the current time runs the urgent events of this instant" {
-    let m = Model.new<Clumsy>()
-    m.spawn(Clumsy.Child)
-    assert m.run_until(0.0) == 1
-    assert m.sim.now() == 0.0
-    assert notes(Model.finish(move m)?) == "0@0.0 "
-}
-
-test "a model can ask whether it has failed before it is finished" {
-    let m = Model.new<Clumsy>()
-    assert m.sim.failure() == .None
-    m.spawn(Clumsy.HoldsForNobody)
-    m.run()
-    assert m.sim.failure() == .Some(ModelError.UnknownProcess { pid: 7 })
+// The hold of another model is told from one of this model by its number, as is any ticket whose
+// place is taken here.
+test "a ticket whose place something else has is over" {
+    let m = lone()
+    m.run_until(0.5)
+    let old = m.sim.request(ResourceId { index: 0 }, 0)
+    assert m.sim.leave(old)
+    m.sim.request(ResourceId { index: 0 }, 0)
+    let stale = Ticket { kind: ON_ASK, owner: 0, serial: 999, slot: 0 }
+    assert m.sim.happened(stale)
+    assert !m.sim.cancel(stale)
+    assert !m.sim.rejoin(stale)
+    assert m.sim.error is .None
+    m.sim.cancel(old)
     let _ = fault_of(move m)
 }

@@ -1,0 +1,40 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[g1]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[g2]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[g3]
+0.0 env schedule at=0.0 prio=0 eid=3 Initialize[producer]
+0.0 env process prio=0 eid=0 Initialize[g1]
+0.0 g1 tests a1
+0.0 g1 tests a2
+0.0 env process prio=0 eid=1 Initialize[g2]
+0.0 g1 tests a1
+0.0 g1 tests a2
+0.0 g2 tests a1
+0.0 g2 tests a2
+0.0 env process prio=0 eid=2 Initialize[g3]
+0.0 g1 tests a1
+0.0 g1 tests a2
+0.0 g2 tests a1
+0.0 g2 tests a2
+0.0 g3 tests a1
+0.0 env schedule at=0.0 prio=1 eid=4 FilterStoreGet[g3]
+0.0 env process prio=0 eid=3 Initialize[producer]
+0.0 env schedule at=1.0 prio=1 eid=5 Timeout[producer]
+0.0 env process prio=1 eid=4 FilterStoreGet[g3]
+0.0 g3 got a1
+0.0 env schedule at=0.0 prio=1 eid=6 Process[g3]
+0.0 env process prio=1 eid=6 Process[g3]
+1.0 env process prio=1 eid=5 Timeout[producer]
+1.0 env schedule at=1.0 prio=1 eid=7 StorePut[producer]
+1.0 env schedule at=1.0 prio=1 eid=8 Process[producer]
+1.0 env process prio=1 eid=7 StorePut[producer]
+1.0 g1 tests a2
+1.0 g1 tests b1
+1.0 g2 tests a2
+1.0 g2 tests b1
+1.0 env schedule at=1.0 prio=1 eid=9 FilterStoreGet[g2]
+1.0 env process prio=1 eid=8 Process[producer]
+1.0 env process prio=1 eid=9 FilterStoreGet[g2]
+1.0 g2 got b1
+1.0 env schedule at=1.0 prio=1 eid=10 Process[g2]
+1.0 env process prio=1 eid=10 Process[g2]
+1.0 main run-returned None

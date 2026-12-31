@@ -37,7 +37,7 @@ impl Process for Visitor {
         match move v {
             .Arriving { stop, then } => join(stop, then, pid, mut sim),
             .Queued { arrived, service, then } => {
-                if wake is .Granted { resource } {
+                if wake is .Granted { resource, .. } {
                     sim.observe(at(resource.index, pid), sim.now() - arrived)
                 }
                 match sim.collect() {

@@ -1,0 +1,197 @@
+namespace simpulse
+
+/// Names something a process waits for: a hold, a request, an operation on a container or a
+/// store, a signal, the end of a process or
+/// a condition. A process may keep tickets in its state, compare them with the ticket in a
+/// wake, combine them (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`).
+@derive(Copy, Eq, Show)
+pub struct Ticket {
+    // What it is for: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a process), ON_GROUP.
+    priv kind: u64,
+    // The process that waits.
+    priv owner: u64,
+    // The sequence number of a hold's event, or a number from `Sim.serials`.
+    priv serial: u64,
+    // Where the calendar or the list of its kind keeps it.
+    priv slot: u64,
+}
+
+priv const ON_HOLD: u64 = 0
+priv const ON_ASK: u64 = 1
+priv const ON_SIGNAL: u64 = 2
+priv const ON_GROUP: u64 = 3
+
+// The ticket of a wait that a model error prevented. It is over from the start.
+priv fn void_ticket(owner: u64) -> Ticket {
+    Ticket { kind: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
+}
+
+/// Withdraws a wait: it will not wake the process. Returns `false` if it is too late for
+/// that, and then nothing changes. The ticket of another process is a model error.
+///
+/// A hold can be withdrawn until it is over, and leaves the event list. SimPy has no such
+/// call: there an abandoned timeout still happens and moves the clock.
+///
+/// A request can be withdrawn until it is granted; this is `request.cancel()` in SimPy. Once
+/// it is granted, even if the process has not heard of it yet, the unit is the process's
+/// own: the wake will come, and the process has to collect the unit and give it back. In
+/// SimPy such a unit is lost unless the program releases the request as well.
+///
+/// The wait for a signal or for the end of a process is taken out of the line, and a
+/// condition is dissolved without cancelling its members; the conditions in it live on. SimPy
+/// has neither call. What a condition has collected by then, the process has to collect or to
+/// leave in this step.
+///
+/// A process that has tried to cancel a request too late hears of the grant even if it was
+/// interrupted in a condition with it, and an item that nobody hears of is dropped after that.
+pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
+    if !owns(mut sim, t) { return false }
+    if t.kind == ON_ASK { return cancel_ask(mut sim, t) }
+    if t.kind == ON_SIGNAL { return cancel_listeners(mut sim, t) }
+    if t.kind == ON_GROUP {
+        if is_over(sim, t) { return false }
+        cancel_group(mut sim, t.slot)
+        return true
+    }
+    if !sim.cal.cancel(EventId { seq: t.serial, slot: t.slot, stop: false }) { return false }
+    leave_conditions(mut sim, sim.hold_links[t.slot])
+    true
+}
+
+/// Gives up a request whatever its state, as leaving the `with` block of a SimPy request
+/// does: `sim.cancel`, and if it is too late for that, the unit goes back, provided that the
+/// process has not collected it. In either case there is a release event, which serves the
+/// queue once, even if nothing was given back. The process is not woken for the request any
+/// more. Returns `false` if the unit has been collected or the request was given up before.
+/// For anything else this is `sim.cancel`.
+pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
+    if t.kind != ON_ASK { return sim.cancel(t) }
+    if !owns(mut sim, t) { return false }
+    leave_ask(mut sim, t)
+}
+
+/// Waits again for something the process was taken away from by an interrupt. Returns `false`
+/// if it is over; the process will not be woken for it and can go on in this step, as a
+/// SimPy process does that yields an event which has been processed. It then collects the units
+/// and items (`sim.collect_for`, `sim.collect_item`) in this step. A wait that the process
+/// was not taken away from simply goes on. The ticket of another process is a model error,
+/// and so is waiting after the end.
+///
+/// Going back to a signal means going to the end of the line. A process can go back to one
+/// member of a condition alone, and to the condition after that.
+pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
+    if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
+    let link = link_to(sim, t.owner)
+    if is_over(sim, t) {
+        if t.kind == ON_SIGNAL { return is_coming(sim, t) }
+        tell_over(mut sim, t)
+        return false
+    }
+    if t.kind == ON_SIGNAL {
+        if !hears_signal(sim, t) { listen_again(mut sim, t, link) }
+        return true
+    }
+    if ear_of(sim, link_of(sim, t)) == link || leads_to(sim, link_of(sim, t), .Awaited) { return true }
+    tidy(mut sim, t)
+    let all = joined(mut sim, link_of(sim, t), link)
+    set_link(mut sim, t, all)
+    if t.kind == ON_GROUP { recall_kept(mut sim, t.owner) }
+    true
+}
+
+// The process learns that the wait is over. If it was away until now, it has to collect what
+// the wait has brought in this step.
+priv fn tell_over(mut sim: Sim, t: Ticket) {
+    if is_parked(sim, t) && link_of(sim, t) == UNHEARD {
+        set_link(mut sim, t, NO_LINK)
+    } else if t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial {
+        stop_listening(mut sim, t.slot)
+    } else {
+        return
+    }
+    recall_kept(mut sim, t.owner)
+}
+
+// Whether the ticket names a place that the model has. That of a hold is looked up in the calendar,
+// which knows its own.
+priv fn has_place(sim: Sim, t: Ticket) -> bool {
+    match t.kind {
+        ON_ASK => t.slot < sim.asks.len(),
+        ON_SIGNAL => t.slot < sim.listeners.len(),
+        ON_GROUP => t.slot < sim.groups.len(),
+        _ => true
+    }
+}
+
+// Whether the wait has happened or has been given up.
+priv fn is_over(sim: Sim, t: Ticket) -> bool {
+    if !has_place(sim, t) { return true }
+    match t.kind {
+        ON_ASK => {
+            let ask = sim.asks[t.slot]
+            ask.serial != t.serial || (ask.state != AskState.Queued && ask.state != AskState.Granted && ask.state != AskState.Struck)
+        }
+        ON_SIGNAL => {
+            let l = sim.listeners[t.slot]
+            // While a signal is told, the listeners that are still in line do not count.
+            l.serial != t.serial || l.state != ListenState.Waiting || signal_at(sim, l.line).state == SignalState.Over
+        }
+        ON_GROUP => {
+            let g = sim.groups[t.slot]
+            g.serial != t.serial || (g.state != GroupState.Open && g.state != GroupState.Fired)
+        }
+        _ => !is_scheduled(sim.cal, t.slot, t.serial)
+    }
+}
+
+// Whether the ticket is for a signal that is over and the process is still going to be told: the
+// signal was over when the process began to wait, or it is being told now.
+priv fn is_coming(sim: Sim, t: Ticket) -> bool {
+    let l = sim.listeners[t.slot]
+    l.serial == t.serial && (l.state == ListenState.Due || (l.state == ListenState.Waiting && l.link == link_to(sim, t.owner)))
+}
+
+// Whether the ticket is for a request that has been granted and whose unit is still there.
+priv fn is_parked(sim: Sim, t: Ticket) -> bool {
+    if t.kind != ON_ASK { return false }
+    let ask = sim.asks[t.slot]
+    ask.serial == t.serial && ask.state == AskState.Parked
+}
+
+// Whether the ticket is for a request whose event has been executed and whose unit has been
+// taken away.
+priv fn is_spent(sim: Sim, t: Ticket) -> bool {
+    if t.kind != ON_ASK { return false }
+    let ask = sim.asks[t.slot]
+    ask.serial == t.serial && ask.state == AskState.Spent
+}
+
+// See link.blood. Not for signals. The wait must still have a record.
+priv fn link_of(sim: Sim, t: Ticket) -> u64 {
+    match t.kind {
+        ON_ASK => sim.asks[t.slot].link,
+        ON_GROUP => sim.groups[t.slot].link,
+        _ => sim.hold_links[t.slot]
+    }
+}
+
+priv fn set_link(mut sim: Sim, t: Ticket, link: u64) {
+    match t.kind {
+        ON_ASK => { sim.asks[t.slot].link = link }
+        ON_GROUP => { sim.groups[t.slot].link = link }
+        _ => { sim.hold_links[t.slot] = link }
+    }
+}
+
+// Whether the running process may use the ticket. Outside a step anyone may. The ticket of another
+// model is refused only if this one has no place for it; otherwise its number is not the one
+// at that place, and it is over, unless both models have been built alike.
+priv fn owns(mut sim: Sim, t: Ticket) -> bool {
+    if !has_place(sim, t) {
+        fault(mut sim, .UnknownTicket { pid: t.owner })
+        return false
+    }
+    if sim.running == NOBODY || sim.running == t.owner { return true }
+    fault(mut sim, .NotYourTicket { pid: sim.running, owner: t.owner })
+    false
+}

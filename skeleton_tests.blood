@@ -1,0 +1,188 @@
+namespace simpulse
+
+// What the later types stand on: the parts of the kernel that deliver a preemption and the
+// result of an operation on a container or a store. A process here plays the part of such a
+// type and serves its own ask.
+
+priv const STRUCK_AT: u64 = 1
+priv const SERVED_AT: u64 = 2
+priv const TOOK_KEY: u64 = 3
+priv const MET_THEN: u64 = 4
+
+@derive(Copy, Eq)
+priv enum Plot {
+    // Makes the ask and has it served at once.
+    Served,
+    // Is interrupted before the event.
+    Interrupted,
+    // Is interrupted, and goes back to the ask.
+    Returning,
+    // Has the ask in a condition with a hold of 3, and collects the item twice.
+    Inside,
+    // The same, and does not collect it.
+    Careless,
+    // Is never served, and is interrupted or not.
+    Unserved,
+    Forsaken,
+    // Is not served, and cancels.
+    Withdrawn,
+    // Is served, and cancels too late.
+    TooLate,
+}
+
+@derive(Copy)
+priv enum Actor {
+    Asking { plot: Plot, kind: AskKind },
+    Waiting { plot: Plot, on: Ticket, ask: Ticket },
+    // Holds for 5 and is preempted by process 1 at 2.
+    Victim,
+    Preempter,
+    Interrupter,
+    Gone,
+}
+
+impl Process for Actor {
+    fn step(move a: Actor, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Actor>) -> Actor {
+        match a {
+            .Asking { plot, kind } => {
+                let ask = new_ask(mut sim, kind, 0, pid)
+                if kind == AskKind.Get { put_goods(mut sim, ask.slot, Item { key: 2.5, handle: 7 }) }
+                if plot == Plot.Withdrawn {
+                    assert sim.cancel(ask)
+                    assert !sim.cancel(ask)
+                    return Actor.Gone
+                }
+                if plot != Plot.Unserved && plot != Plot.Forsaken { serve(mut sim, ask.slot) }
+                if plot == Plot.TooLate {
+                    assert !sim.cancel(ask)
+                    assert !sim.leave(ask)
+                }
+                let inside = plot == Plot.Inside || plot == Plot.Careless
+                let on = if inside { sim.all_of(pid, [ask, sim.hold(pid, 3.0)]) } else { ask }
+                Actor.Waiting { plot, on, ask }
+            }
+            .Waiting { plot, on, ask } => {
+                match wake {
+                    .Got { item, ticket, .. } => {
+                        assert ticket == on
+                        sim.observe(TOOK_KEY, item.key)
+                    }
+                    .Met { .. } => {
+                        sim.observe(MET_THEN, sim.now())
+                        if plot == Plot.Careless { return Actor.Gone }
+                        for _ in 0..2 {
+                            if sim.collect_item(ask) is .Some(item) { sim.observe(TOOK_KEY, item.key) }
+                        }
+                    }
+                    .Interrupted { .. } => {
+                        sim.observe(STRUCK_AT, sim.now())
+                        if plot == Plot.Returning { assert sim.rejoin(on) }
+                    }
+                    _ => { sim.observe(SERVED_AT, sim.now()) }
+                }
+                Actor.Waiting { plot, on, ask }
+            }
+            .Victim => {
+                if wake is .Start { sim.hold(pid, 5.0) }
+                if wake is .Held { .. } { sim.observe(SERVED_AT, sim.now()) }
+                if wake is .Preempted { resource, by, since } {
+                    assert resource.index == 3 && by == 1 && since == 0.5
+                    sim.observe(STRUCK_AT, sim.now())
+                }
+                Actor.Victim
+            }
+            .Preempter => {
+                if wake is .Start { sim.hold(pid, 2.0) } else { preempt_user(mut sim, 0, 3, pid, 0.5) }
+                Actor.Preempter
+            }
+            .Interrupter => {
+                sim.interrupt(0, 1.0)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: Sim) {}
+}
+
+priv fn staged(plot: Plot, kind: AskKind) -> Report fails { ModelError } {
+    let m = Model.new<Actor>()
+    m.sim.trace.start()
+    // The event of an operation looks at the queues of its container or its store.
+    m.sim.add_store(1)
+    let _ = m.sim.add_container(5.0, 0.0)
+    m.spawn(Actor.Asking { plot, kind })
+    if plot == Plot.Interrupted || plot == Plot.Returning || plot == Plot.Forsaken { m.spawn(Actor.Interrupter) }
+    m.run()
+    let queued = plot == Plot.Withdrawn || plot == Plot.Unserved || plot == Plot.Forsaken
+    assert m.sim.asks.len() == m.sim.free_asks.len() + (if queued { 1 } else { 0 })
+    Model.finish(move m)?
+}
+
+test "an operation on a container or a store wakes its process with its own wake" {
+    let kinds: Vec<(AskKind, u64)> = [(AskKind.Fill, 9), (AskKind.Draw, 10), (AskKind.Store, 11), (AskKind.Get, 12)]
+    for (kind, line) in kinds {
+        let r = staged(.Served, kind)?
+        let detail = if kind == AskKind.Get { 7 ^ std.f64.to_bits(2.5) } else { 0 }
+        assert r.trace.lines()[1] == "0000000000000000 N 1 $line 0 0 $detail"
+        assert moments(r) == if kind == AskKind.Get { "3@0.0 " } else { "2@0.0 " }
+    }
+}
+
+// Rules 8.8 and 9.6: the operation is not undone, and nobody hears of it.
+test "a process that was interrupted does not hear of its operation unless it goes back" {
+    let r = staged(.Interrupted, .Draw)?
+    assert moments(r) == "1@0.0 "
+    assert r.unfinished == 0
+    assert moments(staged(.Returning, .Draw)?) == "1@0.0 2@0.0 "
+}
+
+test "an item stays with its ticket until the condition is met" {
+    assert moments(staged(.Inside, .Get)?) == "4@3.0 3@3.0 "
+}
+
+// Rule 9.6: SimPy loses it too, and it is no unit that could be missed.
+test "an item that is not collected is dropped without an error" {
+    assert moments(staged(.Careless, .Get)?) == "4@3.0 "
+}
+
+// Rules 8.7 and 8.8.
+test "an operation can be cancelled until it is served, and makes no event" {
+    let r = staged(.Withdrawn, .Fill)?
+    assert r.unfinished == 0
+    assert moments(r) == ""
+    assert moments(staged(.TooLate, .Fill)?) == "2@0.0 "
+}
+
+test "a process waits for its operation until an interrupt takes it away" {
+    assert staged(.Unserved, .Get)?.unfinished == 1
+    assert staged(.Forsaken, .Get)?.unfinished == 0
+}
+
+// Rule 7.14.
+test "a process that has ended or is running cannot be preempted" {
+    let m = Model.new<Actor>()
+    m.spawn(Actor.Gone)
+    m.sim.running = 0
+    preempt_user(mut m.sim, 0, 0, 1, 0.0)
+    m.sim.running = NOBODY
+    assert fault_of(move m) == .Some(ModelError.SelfInterrupt { pid: 0 })
+    let w = Model.new<Actor>()
+    w.spawn(Actor.Gone)
+    w.sim.end(0, 0.0)
+    preempt_user(mut w.sim, 0, 0, 1, 0.0)
+    assert fault_of(move w) == .Some(ModelError.EndedProcess { pid: 0 })
+}
+
+// Rules 7.6 and 7.7.
+test "a preemption takes the process away from its hold and says who did it" {
+    let m = Model.new<Actor>()
+    m.sim.trace.start()
+    m.spawn(Actor.Victim)
+    m.spawn(Actor.Preempter)
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "1@2.0 "
+    assert r.trace.lines()[3] == "4000000000000000 U 4 8 0 3 1"
+}

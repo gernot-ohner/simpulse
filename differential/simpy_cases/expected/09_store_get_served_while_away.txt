@@ -1,0 +1,41 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[q]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[boss]
+0.0 env process prio=0 eid=2 Initialize[q]
+0.0 env schedule at=1.0 prio=1 eid=4 Timeout[q]
+1.0 env process prio=1 eid=3 Timeout[boss]
+1.0 env schedule at=1.0 prio=0 eid=5 Interruption[p]
+1.0 env schedule at=2.0 prio=1 eid=6 Timeout[boss]
+1.0 env process prio=0 eid=5 Interruption[p]
+1.0 p interrupted
+1.0 env schedule at=4.0 prio=1 eid=7 Timeout[p]
+1.0 env process prio=1 eid=4 Timeout[q]
+1.0 env schedule at=1.0 prio=1 eid=8 Condition[-]
+1.0 env process prio=1 eid=8 Condition[-]
+1.0 q resumed in-result=False
+1.0 env schedule at=4.0 prio=1 eid=9 Timeout[q]
+2.0 env process prio=1 eid=6 Timeout[boss]
+2.0 env schedule at=2.0 prio=1 eid=10 StorePut[boss]
+2.0 env schedule at=2.0 prio=1 eid=11 StorePut[boss]
+2.0 env schedule at=2.0 prio=1 eid=12 Process[boss]
+2.0 env process prio=1 eid=10 StorePut[boss]
+2.0 env schedule at=2.0 prio=1 eid=13 StoreGet[p]
+2.0 env process prio=1 eid=11 StorePut[boss]
+2.0 env schedule at=2.0 prio=1 eid=14 StoreGet[q]
+2.0 env process prio=1 eid=12 Process[boss]
+2.0 env process prio=1 eid=13 StoreGet[p]
+2.0 env process prio=1 eid=14 StoreGet[q]
+4.0 env process prio=1 eid=7 Timeout[p]
+4.0 p back processed=True
+4.0 p resumed item=spam
+4.0 env schedule at=4.0 prio=1 eid=15 Process[p]
+4.0 env process prio=1 eid=9 Timeout[q]
+4.0 q back processed=True
+4.0 q resumed item=spam
+4.0 env schedule at=4.0 prio=1 eid=16 Process[q]
+4.0 env process prio=1 eid=15 Process[p]
+4.0 env process prio=1 eid=16 Process[q]
+4.0 main run-returned None

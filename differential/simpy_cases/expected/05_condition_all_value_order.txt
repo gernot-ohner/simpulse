@@ -1,0 +1,12 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[p]
+0.0 env process prio=0 eid=0 Initialize[p]
+0.0 env schedule at=3.0 prio=1 eid=1 Timeout[slow]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[fast]
+1.0 env process prio=1 eid=2 Timeout[fast]
+3.0 env process prio=1 eid=1 Timeout[slow]
+3.0 env schedule at=3.0 prio=1 eid=3 AllOf[all]
+3.0 env process prio=1 eid=3 AllOf[all]
+3.0 p resumed {slow=S, fast=F}
+3.0 env schedule at=3.0 prio=1 eid=4 Process[p]
+3.0 env process prio=1 eid=4 Process[p]
+3.0 main run-returned None

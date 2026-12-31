@@ -1,0 +1,13 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[holder]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[waiter]
+0.0 env schedule at=2.0 prio=0 eid=2 Event[stop]
+0.0 env process prio=0 eid=0 Initialize[holder]
+0.0 env schedule at=0.0 prio=1 eid=3 Request[holder]
+0.0 env process prio=0 eid=1 Initialize[waiter]
+0.0 env process prio=1 eid=3 Request[holder]
+0.0 env schedule at=5.0 prio=1 eid=4 Timeout[holder]
+2.0 env process prio=0 eid=2 Event[stop]
+2.0 env schedule at=2.0 prio=-1 eid=5 Event[stop]
+2.0 main run-returned None
+2.0 main before count=1 queue=1
+2.0 main after count=1 queue=0

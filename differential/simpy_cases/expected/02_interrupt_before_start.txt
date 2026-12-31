@@ -1,0 +1,11 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=0.0 prio=0 eid=1 Interruption[victim]
+0.0 env process prio=0 eid=0 Initialize[victim]
+0.0 victim starts
+0.0 env schedule at=10.0 prio=1 eid=2 Timeout[victim]
+0.0 env process prio=0 eid=1 Interruption[victim]
+0.0 victim interrupted
+0.0 env schedule at=0.0 prio=1 eid=3 Process[victim]
+0.0 env process prio=1 eid=3 Process[victim]
+10.0 env process prio=1 eid=2 Timeout[victim]
+10.0 main run-returned None

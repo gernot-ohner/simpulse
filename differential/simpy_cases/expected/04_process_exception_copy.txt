@@ -1,0 +1,11 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[parent]
+0.0 env process prio=0 eid=0 Initialize[parent]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[child]
+0.0 env process prio=0 eid=1 Initialize[child]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[child]
+1.0 env process prio=1 eid=2 Timeout[child]
+1.0 env schedule at=1.0 prio=1 eid=3 Process[child]
+1.0 env process prio=1 eid=3 Process[child]
+1.0 env schedule at=1.0 prio=1 eid=4 Process[parent]
+1.0 env process prio=1 eid=4 Process[parent]
+1.0 main run-raised TypeError

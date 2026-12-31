@@ -1,0 +1,720 @@
+namespace simpulse
+
+// PriorityResource: the rules of section 6 of docs/simpy-semantics.md, whose numbers are in
+// brackets. The times are those of the logs in differential/simpy_cases/expected. Rule 6.6 has
+// no test: a process cannot wait for its own release here. The processes of this file also
+// play in preempt_tests.blood.
+
+// Observation keys, added to the pid; `ran` prints the first three.
+priv const GOT_UNIT: u64 = 1000
+priv const LET_GO: u64 = 2000
+// The value is 100 times the process that took the unit, plus the time since which it was held.
+priv const LOST_UNIT: u64 = 3000
+// 10 times the length of the queue plus the units in use, right after a request or a cancel.
+priv const GLIMPSE: u64 = 4000
+
+// What a process does when its unit is taken away.
+@derive(Copy, Eq)
+priv enum Upshot {
+    // Leaves its `with` block: gives the unit back, or the request up.
+    Leave,
+    // Goes back to its work or its request and gives the unit back when the work is done.
+    GoOn,
+    // As Leave, and asks again.
+    Retry,
+    // Gives the request up 4 later.
+    LeaveLater,
+    // Gives the request up with `cancel`, and then tries `leave` as well.
+    Cancel,
+}
+
+@derive(Copy)
+priv struct Bid { r: ResourceId, priority: i64, preempt: bool, work: f64, upshot: Upshot }
+
+priv fn bid(r: ResourceId, priority: i64, preempt: bool, work: f64) -> Bid { Bid { r, priority, preempt, work, upshot: .Leave } }
+
+priv linear enum Rival {
+    // Asks at time `at`.
+    Coming { at: f64, bid: Bid },
+    // Asks at time `at` after two holds, so that its second one is younger than the first one
+    // of the others.
+    Straying { first: f64, second: f64, bid: Bid },
+    // Asks at once.
+    Bidding { bid: Bid },
+    Waiting { ask: Ticket, bid: Bid },
+    Working { unit: Unit, work: Ticket, bid: Bid },
+    // Gives the request up when it is woken.
+    Brooding { ask: Ticket },
+    // Asks and gives the request up at time `at`, with `leave` or with `cancel`.
+    Doubter { at: f64, by_leave: bool, bid: Bid },
+    Doubtful { ask: Ticket, by_leave: bool, bid: Bid },
+    // Takes two units with priority 5 and keeps them until `until`. Then it gives both back in one
+    // step, with a hold of 0 in between, and notes at the end of that what it sees; or, if
+    // `greedy`, it gives one back and asks for another unit 1 later.
+    Twin { r: ResourceId, until: f64, greedy: bool },
+    TwinWaiting { r: ResourceId, first: Ticket, second: Ticket, until: f64, greedy: bool },
+    TwinWorking { r: ResourceId, first: Unit, second: Unit, greedy: bool },
+    TwinLooking { r: ResourceId },
+    TwinAsking { r: ResourceId, unit: Unit },
+    // Takes a unit and ends without giving it back.
+    Hoarder { bid: Bid },
+    Hoarding { ask: Ticket },
+    Hoarded { unit: Unit },
+    // Asks for a unit of `bid.r` and one of `other` and waits for both. Gives them back when it
+    // has them; with Cancel it takes only the second one then.
+    Pairing { bid: Bid, other: ResourceId },
+    Paired { bid: Bid, first: Ticket, second: Ticket, on: Ticket },
+    // Asks for a unit of `other` while it has one of `bid.r`, and keeps on waiting for it when
+    // that one is taken away.
+    Reaching { bid: Bid, other: ResourceId },
+    Stretching { ask: Ticket, other: ResourceId, unit: Unit },
+    Reached { ask: Ticket },
+    // Asks for a unit of `other` and one of `r` with priority 5, and when it has both, for a
+    // second one of `other`. When it loses the one of `r` it cancels that request.
+    Roaming { r: ResourceId, other: ResourceId },
+    Roamed { other: ResourceId, first: Unit },
+    Stranded { other: ResourceId, first: Unit, unit: Unit, second: Ticket },
+    // Takes a unit with priority 5, keeps it for 3, and gives it back twice, 1 apart. Only this
+    // namespace can do that, because it can make a `Unit`.
+    Leaver { r: ResourceId },
+    Leaving { unit: Unit, again: bool },
+    // Takes a unit with priority 5 and asks for another one with priority 0 at time 1.
+    Owner { r: ResourceId },
+    Owning { r: ResourceId, unit: Unit },
+    Idle,
+}
+
+priv fn look(mut sim: Sim, pid: u64, r: ResourceId) {
+    sim.observe(GLIMPSE + pid, (10 * sim.queue_len(r) + sim.in_use(r)).to_f64())
+}
+
+priv fn place(mut sim: Sim, pid: u64, bid: Bid) -> Rival {
+    let ask = sim.request_with(bid.r, pid, bid.priority, bid.preempt)
+    look(mut sim, pid, bid.r)
+    Rival.Waiting { ask, bid }
+}
+
+impl Process for Rival {
+    fn step(move p: Rival, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Rival>) -> Rival {
+        if wake is .Preempted { by, since, .. } { sim.observe(LOST_UNIT + pid, (100 * by).to_f64() + since) }
+        match move p {
+            .Coming { at, bid } => {
+                sim.hold(pid, at)
+                Rival.Bidding { bid }
+            }
+            .Straying { first, second, bid } => {
+                sim.hold(pid, first)
+                Rival.Coming { at: second, bid }
+            }
+            .Bidding { bid } => place(mut sim, pid, bid),
+            .Waiting { ask, bid } => {
+                if sim.collect() is .Some(unit) {
+                    sim.observe(GOT_UNIT + pid, sim.now())
+                    return Rival.Working { unit, work: sim.hold(pid, bid.work), bid }
+                }
+                match bid.upshot {
+                    .GoOn => {
+                        assert sim.rejoin(ask)
+                        return Rival.Waiting { ask, bid }
+                    }
+                    .LeaveLater => {
+                        sim.hold(pid, 4.0)
+                        return Rival.Brooding { ask }
+                    }
+                    .Cancel => {
+                        assert sim.cancel(ask)
+                        assert !sim.leave(ask)
+                    }
+                    .Retry => {
+                        assert sim.leave(ask)
+                        return place(mut sim, pid, bid)
+                    }
+                    .Leave => {
+                        assert sim.leave(ask)
+                        assert !sim.leave(ask)
+                    }
+                }
+                Rival.Idle
+            }
+            .Working { work, bid, unit } => {
+                if wake is .Preempted { .. } {
+                    if bid.upshot == Upshot.GoOn {
+                        assert sim.rejoin(work)
+                        return Rival.Working { unit, work, bid }
+                    }
+                    sim.release(move unit)
+                    if bid.upshot == Upshot.Retry { return place(mut sim, pid, bid) }
+                    return Rival.Idle
+                }
+                sim.release(move unit)
+                sim.observe(LET_GO + pid, sim.now())
+                Rival.Idle
+            }
+            .Brooding { ask } => {
+                assert sim.leave(ask)
+                assert !sim.leave(ask)
+                Rival.Idle
+            }
+            .Doubter { at, by_leave, bid } => {
+                let ask = sim.request_with(bid.r, pid, bid.priority, bid.preempt)
+                sim.hold(pid, at)
+                Rival.Doubtful { ask, by_leave, bid }
+            }
+            .Doubtful { ask, by_leave, bid } => {
+                assert if by_leave { sim.leave(ask) } else { sim.cancel(ask) }
+                look(mut sim, pid, bid.r)
+                Rival.Idle
+            }
+            .Twin { r, until, greedy } => {
+                let first = sim.request_with(r, pid, 5, true)
+                let second = sim.request_with(r, pid, 5, true)
+                sim.all_of(pid, [first, second])
+                Rival.TwinWaiting { r, first, second, until, greedy }
+            }
+            .TwinWaiting { r, first, second, until, greedy } => {
+                sim.hold(pid, until)
+                let .Some(a) = sim.collect_for(first) else { return Rival.Idle }
+                let .Some(b) = sim.collect_for(second) else {
+                    sim.release(move a)
+                    return Rival.Idle
+                }
+                Rival.TwinWorking { r, greedy, first: a, second: b }
+            }
+            .TwinWorking { r, greedy, first, second } => {
+                sim.release(move first)
+                if greedy {
+                    sim.hold(pid, 1.0)
+                    return Rival.TwinAsking { r, unit: second }
+                }
+                sim.hold(pid, 0.0)
+                sim.release(move second)
+                Rival.TwinLooking { r }
+            }
+            .TwinLooking { r } => {
+                look(mut sim, pid, r)
+                Rival.Idle
+            }
+            .TwinAsking { r, unit } => {
+                sim.request_with(r, pid, 9, true)
+                Rival.Hoarded { unit }
+            }
+            .Hoarder { bid } => Rival.Hoarding { ask: sim.request_with(bid.r, pid, bid.priority, bid.preempt) },
+            .Hoarding { ask } => {
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                sim.end(pid, 0.0)
+                Rival.Hoarded { unit }
+            }
+            .Hoarded { unit } => Rival.Hoarded { unit }
+            .Pairing { bid, other } => {
+                let first = sim.request_with(bid.r, pid, bid.priority, bid.preempt)
+                let second = sim.request(other, pid)
+                Rival.Paired { bid, first, second, on: sim.all_of(pid, [first, second]) }
+            }
+            .Paired { bid, first, second, on } => {
+                if wake is .Preempted { .. } {
+                    if bid.upshot != Upshot.Leave {
+                        assert sim.rejoin(on)
+                        return Rival.Paired { bid, first, second, on }
+                    }
+                    assert sim.leave(first)
+                    assert sim.leave(second)
+                    assert !sim.leave(first)
+                    return Rival.Idle
+                }
+                assert sim.happened(first) && sim.happened(second)
+                if bid.upshot != Upshot.Cancel {
+                    if sim.collect_for(first) is .Some(unit) {
+                        sim.observe(GOT_UNIT + pid, sim.now())
+                        sim.release(move unit)
+                    }
+                    assert !sim.leave(first)
+                }
+                if sim.collect_for(second) is .Some(unit) {
+                    sim.observe(GOT_UNIT + pid, sim.now())
+                    sim.release(move unit)
+                }
+                Rival.Idle
+            }
+            .Reaching { bid, other } => {
+                if wake is .Start {
+                    sim.request_with(bid.r, pid, bid.priority, bid.preempt)
+                    return Rival.Reaching { bid, other }
+                }
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                Rival.Stretching { ask: sim.request(other, pid), other, unit }
+            }
+            .Stretching { ask, other, unit } => {
+                sim.release(move unit)
+                look(mut sim, pid, other)
+                Rival.Reached { ask }
+            }
+            .Reached { ask } => {
+                assert wake is .Granted { ticket, .. } && ticket == ask
+                if sim.collect() is .Some(unit) {
+                    sim.observe(GOT_UNIT + pid, sim.now())
+                    sim.release(move unit)
+                }
+                Rival.Idle
+            }
+            .Roaming { r, other } => {
+                if wake is .Start {
+                    sim.request(other, pid)
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Roaming { r, other }
+                }
+                let .Some(first) = sim.collect() else { return Rival.Idle }
+                Rival.Roamed { other, first }
+            }
+            .Roamed { other, first } => {
+                let .Some(unit) = sim.collect() else {
+                    sim.release(move first)
+                    return Rival.Idle
+                }
+                Rival.Stranded { other, second: sim.request(other, pid), first, unit }
+            }
+            .Stranded { other, second, first, unit } => {
+                sim.release(move unit)
+                look(mut sim, pid, other)
+                assert sim.cancel(second)
+                look(mut sim, pid, other)
+                sim.release(move first)
+                Rival.Idle
+            }
+            .Leaver { r } => {
+                if wake is .Start {
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Leaver { r }
+                }
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                sim.hold(pid, 3.0)
+                Rival.Leaving { unit, again: true }
+            }
+            .Leaving { again, unit } => {
+                let Unit { resource, serial } = move unit
+                sim.release(Unit { resource, serial })
+                if !again { return Rival.Idle }
+                sim.hold(pid, 1.0)
+                Rival.Leaving { unit: Unit { resource, serial }, again: false }
+            }
+            .Owner { r } => {
+                if wake is .Start {
+                    sim.request_with(r, pid, 5, true)
+                    return Rival.Owner { r }
+                }
+                let .Some(unit) = sim.collect() else { return Rival.Idle }
+                sim.hold(pid, 1.0)
+                Rival.Owning { r, unit }
+            }
+            .Owning { r, unit } => {
+                sim.request_with(r, pid, 0, true)
+                Rival.Hoarded { unit }
+            }
+            .Idle => Rival.Idle
+        }
+    }
+
+    fn close(move p: Rival, pid: u64, mut sim: Sim) {
+        match move p {
+            .Working { work: _, bid: _, unit } => sim.release(move unit),
+            .TwinWorking { r: _, greedy: _, first, second } => {
+                sim.release(move first)
+                sim.release(move second)
+            }
+            .TwinAsking { r: _, unit } => sim.release(move unit),
+            .Hoarded { unit } => sim.release(move unit),
+            .Stretching { ask: _, other: _, unit } => sim.release(move unit),
+            .Roamed { other: _, first } => sim.release(move first),
+            .Stranded { other: _, second: _, first, unit } => {
+                sim.release(move first)
+                sim.release(move unit)
+            }
+            .Leaving { again: _, unit } => sim.release(move unit),
+            .Owning { r: _, unit } => sim.release(move unit),
+            .Coming { .. } => {}
+            .Straying { .. } => {}
+            .Bidding { .. } => {}
+            .Waiting { .. } => {}
+            .Brooding { .. } => {}
+            .Doubter { .. } => {}
+            .Doubtful { .. } => {}
+            .Twin { .. } => {}
+            .TwinWaiting { .. } => {}
+            .TwinLooking { .. } => {}
+            .Hoarder { .. } => {}
+            .Hoarding { .. } => {}
+            .Pairing { .. } => {}
+            .Paired { .. } => {}
+            .Reaching { .. } => {}
+            .Reached { .. } => {}
+            .Roaming { .. } => {}
+            .Leaver { .. } => {}
+            .Owner { .. } => {}
+            .Idle => {}
+        }
+    }
+}
+
+// Who got a unit (`3@5.0`), gave it back after its work (`-3@5.0`) or lost it (`!3@5.0`).
+priv fn ran(r: Report) -> str {
+    let out = ""
+    for o in r.observations {
+        let pid = o.key % 1000
+        let at = o.time
+        match o.key / 1000 {
+            1 => out.push("$pid@$at "),
+            2 => out.push("-$pid@$at "),
+            3 => out.push("!$pid@$at "),
+            _ => {}
+        }
+    }
+    out
+}
+
+// Runs the model to its end. All units have to be back then, and no slot may be lost.
+priv fn played(move m: Model<Rival>) -> Report fails { ModelError } {
+    m.run()
+    for r in m.sim.resources {
+        assert m.sim.error.is_some() || (r.in_use == 0 && r.waiting == 0)
+    }
+    assert m.sim.error.is_some() || m.sim.asks.len() == m.sim.free_asks.len()
+    Model.finish(move m)?
+}
+
+// A model with one resource, and customers who ask at the times `at` for 5 each.
+priv fn callers(at: Vec<f64>, priorities: Vec<i64>, preempt: Vec<bool>, preemptive: bool) -> Model<Rival> {
+    let m = Model.new<Rival>()
+    let r = if preemptive { m.sim.add_preemptive_resource(1) } else { m.sim.add_priority_resource(1) }
+    for i in 0..at.len() { m.spawn(Rival.Coming { at: at[i], bid: bid(r, priorities[i], preempt[i], 5.0) }) }
+    m
+}
+
+// Rules 6.1 and 6.3. Process 1 is better than process 0 and asks at the same time, but later.
+test "a priority queue serves by priority and then by the time of the request" {
+    let m = callers([0.0, 0.0, 1.0, 2.0, 3.0, 3.0], [9, 1, 2, 0, 1, 2], [true, true, true, true, true, true], false)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 3@5.0 -3@10.0 1@10.0 -1@15.0 4@15.0 -4@20.0 2@20.0 -2@25.0 5@25.0 -5@30.0 "
+}
+
+// Rule 6.2.
+test "a priority queue puts preempt before the order of the calls and after the time" {
+    let m = callers([0.0, 1.0, 1.0, 2.0], [5, 5, 5, 5], [true, false, true, true], false)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 2@5.0 -2@10.0 1@10.0 -1@15.0 3@15.0 -3@20.0 "
+}
+
+// Rule 6.1, equal keys, and a negative priority.
+test "a priority queue keeps the order of the calls among equal keys" {
+    let m = callers([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], [0, 4, 4, 4, -4, 4, 4], [true, true, true, true, true, true, true], false)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 4@5.0 -4@10.0 1@10.0 -1@15.0 2@15.0 -2@20.0 3@20.0 -3@25.0 5@25.0 -5@30.0 6@30.0 -6@35.0 "
+}
+
+// Rule 6.1: 200 requests with keys that repeat often, against the rule for inserting, taken
+// literally: behind all whose key is not greater.
+test "a priority queue agrees with a sorted list" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Bidding { bid: bid(r, 0, true, 100.0) })
+    let line: Vec<(i64, u64, bool, u64)> = []
+    let state: u64 = 1
+    for i in 0..200 {
+        state = (state * 48271) % 2147483647
+        let priority = (state / 7 % 4).to_i64()
+        let preempt = state / 64 % 2 == 0
+        let at = 1 + i / 20
+        m.spawn(Rival.Coming { at: at.to_f64(), bid: bid(r, priority, preempt, 1.0) })
+        let place: u64 = 0
+        while place < line.len() {
+            let (p, t, flag, _) = line[place]
+            if p > priority || (p == priority && (t > at || (t == at && !flag && preempt))) { break }
+            place += 1
+        }
+        line.insert(place, (priority, at, preempt, i + 1)) catch { NotFound { .. } => { assert false } }
+    }
+    let served: Vec<u64> = []
+    for o in played(move m)?.observations {
+        if o.key / 1000 == 1 && o.time > 0.0 { served.push(o.key - GOT_UNIT) }
+    }
+    let wanted: Vec<u64> = []
+    for (_, _, _, pid) in line { wanted.push(pid) }
+    assert served == wanted
+}
+
+// Rule 6.4. The unit comes back at 5, and before the event of that release process 2 asks.
+test "a better request between a priority release and its event overtakes the queue" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Coming { at: 0.0, bid: bid(r, 0, true, 5.0) })
+    m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 5, true, 5.0) })
+    m.spawn(Rival.Straying { first: 4.0, second: 1.0, bid: bid(r, 1, true, 5.0) })
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 -0@5.0 2@5.0 -2@10.0 1@10.0 -1@15.0 "
+    // Process 2 has the unit when its call returns, and process 1 still waits.
+    assert same(noted(rep, GLIMPSE + 2), [11.0])
+}
+
+// Rule 6.4: here process 1 is granted the unit in the call of process 2.
+test "a worse request between a priority release and its event serves the head" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Coming { at: 0.0, bid: bid(r, 0, true, 5.0) })
+    m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 1, true, 5.0) })
+    m.spawn(Rival.Straying { first: 4.0, second: 1.0, bid: bid(r, 5, true, 5.0) })
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 -0@5.0 1@5.0 -1@10.0 2@10.0 -2@15.0 "
+    assert same(noted(rep, GLIMPSE + 2), [11.0])
+}
+
+// Rule 6.5. The hold of 0 between the two releases ends when the first of them has served.
+test "each priority release serves one request" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(2)
+    m.spawn(Rival.Twin { r, until: 5.0, greedy: false })
+    m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 0, true, 5.0) })
+    m.spawn(Rival.Coming { at: 1.0, bid: bid(r, 0, true, 5.0) })
+    let rep = played(move m)?
+    assert ran(rep) == "1@5.0 2@5.0 -1@10.0 -2@10.0 "
+    assert same(noted(rep, GLIMPSE), [11.0])
+}
+
+// Rule 6.7. The request that is cancelled at 2 was the head of the queue.
+test "cancelling a priority request only takes it out of the queue" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Bidding { bid: bid(r, 0, true, 5.0) })
+    m.spawn(Rival.Doubter { at: 2.0, by_leave: false, bid: bid(r, 1, true, 0.0) })
+    m.spawn(Rival.Bidding { bid: bid(r, 3, true, 5.0) })
+    m.spawn(Rival.Bidding { bid: bid(r, 2, true, 5.0) })
+    let rep = played(move m)?
+    assert ran(rep) == "0@0.0 -0@5.0 3@5.0 -3@10.0 2@10.0 -2@15.0 "
+    assert same(noted(rep, GLIMPSE + 1), [21.0])
+}
+
+// Rules 6.1 and 6.7. Requests with keys that repeat often come and are cancelled in a random
+// order, and now and then the best is served; `line` is the queue as a sorted list, with the rule
+// for inserting taken literally. No event is executed, so nothing else drops a cancelled request.
+// About `lasting` in ten are not cancelled. Returns how many were served and the greatest length
+// of the queue.
+priv fn cancel_at_random(seed: u64, lasting: u64) -> (u64, u64) fails { ModelError } {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.spawn(Rival.Idle)
+    let holder = m.sim.request_with(r, 0, 0, true)
+    let line: Vec<(i64, f64, bool, Ticket)> = []
+    let state = seed
+    let served: u64 = 0
+    let longest: u64 = 0
+    for _ in 0..600 {
+        state = (state * 48271) % 2147483647
+        let roll = state / 16 % 100
+        if roll < 50 {
+            let priority = (state / 7 % 3).to_i64()
+            let preempt = state / 64 % 2 == 0
+            let now = m.sim.now()
+            let t = m.sim.request_with(r, 0, priority, preempt)
+            let place: u64 = 0
+            while place < line.len() {
+                let (p, time, flag, _) = line[place]
+                if p > priority || (p == priority && (time > now || (time == now && !flag && preempt))) { break }
+                place += 1
+            }
+            line.insert(place, (priority, now, preempt, t)) catch { NotFound { .. } => { assert false } }
+            // At most as many cancelled requests as others, and the one that has just come.
+            assert m.sim.ranked[0].line.len() <= 2 * line.len()
+        } else if roll < 50 + 5 * (10 - lasting) {
+            if line.is_empty() { continue }
+            let at = state / 1600 % line.len()
+            let (_, _, _, t) = line[at]
+            assert m.sim.cancel(t)
+            let _ = line.try_remove(at)
+        } else if roll >= 98 {
+            m.sim.cal.now += 1.0
+        } else if roll >= 95 && !line.is_empty() {
+            assert m.sim.leave(holder)
+            grant_next(mut m.sim, r.index)
+            let (_, _, _, best) = line[0]
+            assert m.sim.asks[best.slot].state == AskState.Granted
+            holder = best
+            let _ = line.try_remove(0)
+            served += 1
+        }
+        assert m.sim.queue_len(r) == line.len()
+        longest = std.num.max(longest, line.len())
+    }
+    for (_, _, _, t) in line {
+        assert m.sim.leave(holder)
+        grant_next(mut m.sim, r.index)
+        assert m.sim.asks[t.slot].state == AskState.Granted
+        holder = t
+    }
+    assert m.sim.leave(holder)
+    let _ = Model.finish(move m)?
+    (served, longest)
+}
+
+test "cancelling priority requests does not change the order of the others" {
+    let served: u64 = 0
+    let longest: u64 = 0
+    for seed in 1..41 {
+        for lasting in [1u64, 5] {
+            let (n, length) = cancel_at_random(seed, lasting)?
+            served += n
+            longest = std.num.max(longest, length)
+        }
+    }
+    assert served > 1000 && longest > 100
+}
+
+// Rules 1.2 and 1.6. Process 1 gives its request up at 3, just before process 0 gives back the
+// first of its two units. `leave` makes a release event of its own, so that two requests have
+// been served when process 0 looks, and `cancel` makes none.
+test "leaving a priority request serves the queue once and cancelling does not" {
+    for by_leave in [true, false] {
+        let m = Model.new<Rival>()
+        let r = m.sim.add_priority_resource(2)
+        m.spawn(Rival.Twin { r, until: 3.0, greedy: false })
+        m.spawn(Rival.Doubter { at: 3.0, by_leave, bid: bid(r, 0, true, 0.0) })
+        for _ in 0..3 { m.spawn(Rival.Bidding { bid: bid(r, 0, true, 5.0) }) }
+        let rep = played(move m)?
+        assert ran(rep) == "2@3.0 3@3.0 -2@8.0 -3@8.0 4@8.0 -4@13.0 "
+        assert same(noted(rep, GLIMPSE), [if by_leave { 12.0 } else { 21.0 }])
+    }
+}
+
+// Rule 6.2, and the docstring of `Sim.request`.
+test "a plain request on a priority resource has priority 0 and may preempt" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_preemptive_resource(1)
+    m.spawn(Rival.Idle)
+    m.spawn(Rival.Idle)
+    m.spawn(Rival.Idle)
+    m.sim.request_with(r, 0, 0, false)
+    m.sim.request(r, 1)
+    assert m.sim.queue_len(r) == 0
+    assert m.sim.ranked[0].users[0].pid == 1
+    m.sim.request_with(r, 2, 0, true)
+    assert m.sim.queue_len(r) == 1
+    assert fault_of(move m) == .None
+}
+
+test "a priority resource never preempts" {
+    let m = callers([0.0, 1.0], [9, 0], [true, true], false)
+    assert ran(played(move m)?) == "0@0.0 -0@5.0 1@5.0 -1@10.0 "
+}
+
+test "a request with a priority needs a resource with priorities" {
+    let m = Model.new<Rival>()
+    m.sim.add_priority_resource(1)
+    let r = m.sim.add_resource(1)
+    m.spawn(Rival.Bidding { bid: bid(r, 0, true, 1.0) })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    assert fault_of(move m) == .Some(ModelError.NoPriorities { resource: 1 })
+}
+
+test "a request with a priority names the running process" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    m.sim.request_with(r, 7, 0, true)
+    assert m.sim.in_use(r) == 0
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 7 })
+}
+
+test "a priority resource without units is a model error" {
+    for preemptive in [true, false] {
+        let m = callers([], [], [], preemptive)
+        let r = if preemptive { m.sim.add_preemptive_resource(0) } else { m.sim.add_priority_resource(0) }
+        m.spawn(Rival.Idle)
+        // Nobody can be preempted, so this waits.
+        m.sim.request_with(r, 0, 0, true)
+        assert m.sim.queue_len(r) == 1
+        assert fault_of(move m) == .Some(ModelError.BadCapacity)
+    }
+}
+
+// 300 waiters at a resource with priorities, of whom one in three gives up, under a budget of
+// no buffer copies.
+@budget(max_buffer_copies: 0)
+priv fn ranked_crowd_within_copy_budget(preemptive: bool) -> u64 {
+    let m = Model.new<Rival>()
+    let r = if preemptive { m.sim.add_preemptive_resource(1) } else { m.sim.add_priority_resource(1) }
+    for _ in 0..100 {
+        m.spawn(Rival.Bidding { bid: bid(r, 9, true, 1.0) })
+        m.spawn(Rival.Doubter { at: 0.5, by_leave: true, bid: bid(r, 10, false, 0.0) })
+        m.spawn(Rival.Coming { at: 0.25, bid: bid(r, 3, true, 1.0) })
+    }
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+@tag("native-only")
+test "the kernel copies no buffer while it runs a priority queue" {
+    // 300 starts, 100 holds before a request, 200 grants, 200 ends of work, 100 changes of mind
+    assert ranked_crowd_within_copy_budget(false) == 900
+    // One is preempted, and its work ends unheard.
+    assert ranked_crowd_within_copy_budget(true) == 900
+}
+
+// Rule 6.1. The first to ask has the greatest pid.
+test "equal keys are served in the order of the calls and not of the pids" {
+    let m = Model.new<Rival>()
+    let r = m.sim.add_priority_resource(1)
+    for _ in 0..4 { m.spawn(Rival.Idle) }
+    m.sim.request_with(r, 0, 0, true)
+    let asks: Vec<Ticket> = []
+    for pid in [3u64, 1, 2] { asks.push(m.sim.request_with(r, pid, 4, true)) }
+    let served: Vec<u64> = []
+    for rank in m.sim.ranked[0].line.clone().into_sorted_vec() { served.push(rank.pid) }
+    // The heap has the best on top, so the sorted list begins with the worst.
+    assert served == [2, 1, 3]
+    let _ = Model.finish(move m)?
+}
+
+// The resource invariants of spec 4.1 on resources with priorities, with and without
+// preemption. A random crowd is stopped at a random time, and then run to the end. For the
+// resource that does not preempt, nobody is served while a better request waits. With
+// preemption that does not hold: a unit can go to a worse request than one that was preempted
+// and asks again later, and a preemption can be late (7.13).
+@tag("slow")
+test "a resource with priorities never overbooks, and serves nobody while a better request waits" {
+    verify.property(seed: 5406, trials: 2000) { mut t =>
+        let preemptive = t.pick(2) == 1
+        let capacity = 1 + t.pick(3)
+        let m = Model.new<Rival>()
+        let r = if preemptive { m.sim.add_preemptive_resource(capacity) } else { m.sim.add_priority_resource(capacity) }
+        let upshots: [Upshot; 5] = [.Leave, .GoOn, .Retry, .LeaveLater, .Cancel]
+        let crowd: Vec<(f64, i64, bool)> = []
+        for _ in 0..1 + t.pick(20) {
+            let at = eighths(t.pick(60))
+            let priority = t.pick(4).to_i64()
+            let preempt = t.pick(3) > 0
+            crowd.push((at, priority, preempt))
+            m.spawn(Rival.Coming { at, bid: Bid { r, priority, preempt, work: eighths(t.pick(30)), upshot: upshots[t.pick(5)] } })
+        }
+        // Between two instants, when every event of the first one is over.
+        m.run_until(eighths(t.pick(100)) + 0.0625)
+        let ok = m.sim.in_use(r) <= capacity
+        if m.sim.queue_len(r) > 0 && m.sim.in_use(r) < capacity { ok = false }
+        if preemptive && m.sim.ranked[0].users.len() != m.sim.in_use(r) { ok = false }
+        m.run()
+        if m.sim.in_use(r) != 0 || m.sim.queue_len(r) != 0 { ok = false }
+        let done: Result<Report, ModelError> = try Model.finish(move m)
+        let .Ok(rep) = move done else { return false }
+        if rep.units_reclaimed != 0 || rep.unfinished != 0 { return false }
+        if preemptive { return ok }
+        let granted: Vec<f64> = []
+        for pid in 0..crowd.len() {
+            let times = noted(rep, GOT_UNIT + pid)
+            if times.len() != 1 { return false }
+            granted.push(times[0])
+        }
+        for i in 0..crowd.len() {
+            for j in 0..crowd.len() {
+                let (asked, priority, _) = crowd[j]
+                let (since, rank, _) = crowd[i]
+                let waited = asked < granted[i] && granted[i] < granted[j]
+                if waited && (priority < rank || (priority == rank && asked < since)) { ok = false }
+            }
+        }
+        ok
+    }
+}

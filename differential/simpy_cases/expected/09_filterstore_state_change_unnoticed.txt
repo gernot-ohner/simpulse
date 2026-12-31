@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[consumer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[consumer]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=1.0 prio=1 eid=2 Timeout[boss]
+1.0 env process prio=1 eid=2 Timeout[boss]
+1.0 boss opens
+1.0 env schedule at=3.0 prio=1 eid=3 Timeout[boss]
+3.0 env process prio=1 eid=3 Timeout[boss]
+3.0 env schedule at=3.0 prio=1 eid=4 StorePut[boss]
+3.0 boss puts
+3.0 env schedule at=3.0 prio=1 eid=5 Process[boss]
+3.0 env process prio=1 eid=4 StorePut[boss]
+3.0 env schedule at=3.0 prio=1 eid=6 FilterStoreGet[consumer]
+3.0 env process prio=1 eid=5 Process[boss]
+3.0 env process prio=1 eid=6 FilterStoreGet[consumer]
+3.0 consumer got x
+3.0 env schedule at=3.0 prio=1 eid=7 Process[consumer]
+3.0 env process prio=1 eid=7 Process[consumer]
+3.0 main run-returned None

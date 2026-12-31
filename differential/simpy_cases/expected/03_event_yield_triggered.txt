@@ -1,0 +1,20 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[b]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=1 eid=2 Event[ev]
+0.0 a ev triggered=True processed=False
+0.0 env process prio=0 eid=1 Initialize[b]
+0.0 b runs-in-between
+0.0 env schedule at=0.0 prio=1 eid=3 Timeout[b]
+0.0 env process prio=1 eid=2 Event[ev]
+0.0 a got v
+0.0 env schedule at=3.0 prio=1 eid=4 Timeout[a]
+0.0 a timeout triggered=True processed=False
+0.0 env process prio=1 eid=3 Timeout[b]
+0.0 env schedule at=0.0 prio=1 eid=5 Process[b]
+0.0 env process prio=1 eid=5 Process[b]
+3.0 env process prio=1 eid=4 Timeout[a]
+3.0 a got late
+3.0 env schedule at=3.0 prio=1 eid=6 Process[a]
+3.0 env process prio=1 eid=6 Process[a]
+3.0 main run-returned None

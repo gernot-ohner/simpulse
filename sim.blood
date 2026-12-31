@@ -5,10 +5,37 @@ namespace simpulse
 pub enum Wake {
     /// It was spawned.
     Start,
-    /// A hold it asked for is over.
-    Held,
-    /// A unit it requested is ready: `sim.collect()` hands it over.
-    Granted { resource: ResourceId },
+    /// A hold it asked for is over. The ticket is the one that `sim.hold` returned.
+    Held { ticket: Ticket },
+    /// A unit it requested is ready: `sim.collect()` hands it over. The ticket is the one
+    /// that `sim.request` returned.
+    Granted { resource: ResourceId, ticket: Ticket },
+    /// It was interrupted with `sim.interrupt`. `by` is the process that did it, or `.None`
+    /// if the interrupt came from outside a step. The process no longer waits for its holds;
+    /// its requests stay in their queues.
+    Interrupted { cause: f64, by: Option<u64> },
+    /// A signal it waits for was fired with `value`. The ticket is the one that `sim.wait`
+    /// returned.
+    Signalled { signal: SignalId, value: f64, ticket: Ticket },
+    /// Process `process`, for whose end it waits, has ended with `value`. The ticket is the
+    /// one that `sim.await_end` returned.
+    Ended { process: u64, value: f64, ticket: Ticket },
+    /// A condition it waits for is met. The ticket is the one that `sim.any_of` or
+    /// `sim.all_of` returned.
+    Met { ticket: Ticket },
+    /// Process `by` has taken away its unit of `resource`, which it was granted at time
+    /// `since`. Otherwise like `Interrupted`. If the process has collected the unit, it still
+    /// has the `Unit` in its state and gives it to `sim.release`, which frees nothing then. If
+    /// it has not, it gives the request up with `sim.leave`.
+    Preempted { resource: ResourceId, by: u64, since: f64 },
+    /// The amount it wanted to put in is in the container (`sim.fill`).
+    Filled { container: ContainerId, ticket: Ticket },
+    /// It has the amount it wanted from the container (`sim.draw`).
+    Drawn { container: ContainerId, ticket: Ticket },
+    /// Its item is in the store (`sim.put`).
+    Stored { store: StoreId, ticket: Ticket },
+    /// It has got an item from the store (`sim.get`, `sim.get_where`).
+    Got { store: StoreId, item: Item, ticket: Ticket },
 }
 
 /// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
@@ -18,16 +45,48 @@ pub enum ModelError {
     /// Process `pid` asked to hold for a negative or non-finite time.
     BadDelay { pid: u64 },
     /// Process `pid` was granted a unit of `resource` and did not collect it. The unit went
-    /// back to the resource.
+    /// back to the resource. If an interrupt took the process away from the condition that had
+    /// the unit, this comes when the process ends without it, or the model does and the
+    /// process waits for nothing that could bring it back.
     UncollectedGrant { pid: u64, resource: u64 },
-    /// `Sim.add_resource` was asked for a resource with no units.
+    /// A resource with no units or a store without room was asked for.
     BadCapacity,
     /// `Model.run_until` was given a time earlier than the clock, or one that is not a number.
     RunIntoPast,
     /// `Sim.series_value` was asked for a position past the end of a series.
     OutOfSeries { series: u64, index: u64 },
-    /// A hold, a request or a wake named process `pid`, and the model has no such process.
+    /// A hold, a request, a wake or a question about its end named process `pid`, and the model has no such process.
     UnknownProcess { pid: u64 },
+    /// The step of process `pid` asked for a wait in the name of process `other`.
+    ActsForOther { pid: u64, other: u64 },
+    /// The step of process `pid` used a ticket of process `owner`.
+    NotYourTicket { pid: u64, owner: u64 },
+    /// A ticket of process `pid` was used that is for nothing in this model: it is from another one.
+    UnknownTicket { pid: u64 },
+    /// Something was asked of process `pid`, which has ended: to wait, to end again, or to
+    /// be interrupted.
+    EndedProcess { pid: u64 },
+    /// Process `pid` tried to interrupt itself.
+    SelfInterrupt { pid: u64 },
+    /// Signal `signal` was fired for the second time.
+    FiredTwice { signal: u64 },
+    /// `signal` is the index of a signal that the model does not have.
+    UnknownSignal { signal: u64 },
+    /// `resource` is the index of a resource that the model does not have.
+    UnknownResource { resource: u64 },
+    /// `container` is the index of a container that the model does not have.
+    UnknownContainer { container: u64 },
+    /// `store` is the index of a store that the model does not have.
+    UnknownStore { store: u64 },
+    /// `Sim.get_where` was given a filter for store `store`, which is not a filter store.
+    NoFilters { store: u64 },
+    /// `Sim.request_with` named a resource without priorities.
+    NoPriorities { resource: u64 },
+    /// `Sim.add_container` was given a capacity that is not positive, or a level that is
+    /// negative or above the capacity.
+    BadContainer,
+    /// Process `pid` wanted to put or get an amount that is not positive or not finite.
+    BadAmount { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
     BadSpawn { pid: u64 },
@@ -45,13 +104,31 @@ pub struct Observation {
     pub value: f64,
 }
 
-// What an event of the process layer means, stored in the event's tag.
-// A unit of a resource came back: tag KIND_FREED + 4 * index. Not a wake of a process.
+// What an event of the process layer means. Its tag is the kind plus KINDS times an index:
+// of the resource for KIND_FREED, of the ask for KIND_GRANTED, of the signal for
+// KIND_SIGNALLED, of the condition for KIND_MET.
+priv const KINDS: u64 = 16
+// A unit of a resource came back. Not a wake of a process.
 priv const KIND_FREED: u64 = 0
 priv const KIND_START: u64 = 1
 priv const KIND_HELD: u64 = 2
-// A grant's tag also carries the resource: KIND_GRANTED + 4 * index.
 priv const KIND_GRANTED: u64 = 3
+priv const KIND_INTERRUPTED: u64 = 4
+priv const KIND_SIGNALLED: u64 = 5
+priv const KIND_ENDED: u64 = 6
+priv const KIND_MET: u64 = 7
+// Kinds of trace lines only. The event of a preemption is a KIND_INTERRUPTED, and that of an
+// operation on a container or a store is a KIND_GRANTED.
+priv const KIND_PREEMPTED: u64 = 8
+priv const KIND_FILLED: u64 = 9
+priv const KIND_DRAWN: u64 = 10
+priv const KIND_STORED: u64 = 11
+priv const KIND_GOT: u64 = 12
+
+// `Sim.running` when no step is being executed.
+priv const NOBODY: u64 = std.u64.MAX
+// Stands for no slot, for example in `Sim.delivered` when the current wake brings no unit.
+priv const NOTHING: u64 = std.u64.MAX
 
 /// The simulation state a process works with: the clock, the event list, the resources and
 /// the trace. A process receives it as a `mut` parameter each time it is woken.
@@ -62,46 +139,93 @@ pub linear struct Sim {
     pub observations: Vec<Observation>,
     priv cal: Calendar<f64>,
     priv spawned: u64,
-    // waiting[pid] is the number of wakes process `pid` has coming: holds, grants, and
-    // requests still in a queue.
-    priv waiting: Vec<u64>,
+    // By pid.
+    priv lives: Vec<Life>,
+    // By the calendar slot of a hold: who hears of it; see link.blood. The entry of any other
+    // slot means nothing.
+    priv hold_links: Vec<u64>,
+    priv blows: std.VecDeque<Blow>,
+    // The process whose step is being executed, or NOBODY.
+    priv running: u64,
     priv error: Option<ModelError>,
     priv executed: u64,
     priv resources: Vec<Resource>,
     priv series: Vec<Vec<f64>>,
-    // The unit of the grant being delivered, until the process collects it.
-    priv in_transit: Option<Unit>,
+    // The queues of the resources with priorities; see `Resource.ranked`.
+    priv ranked: Vec<Ranked>,
+    priv containers: Vec<Container>,
+    priv stores: Vec<Store>,
+    // By the slot of an ask: the item that a get has been given.
+    priv goods: Vec<Item>,
+    // The asks that have not been collected or cancelled. free_asks are unused slots.
+    priv asks: Vec<Ask>,
+    priv free_asks: Vec<u64>,
+    // The serial number of the next ask, listener or condition.
+    priv serials: u64,
+    // The slot of the ask that the current wake granted, until the process collects it, or
+    // NOTHING.
+    priv delivered: u64,
+    priv signals: Vec<Signal>,
+    // The ends of the processes that have ended or are waited for; see `Life.end`.
+    priv ends: Vec<Signal>,
+    // The running process has ended, and the event for that is made after its step.
+    priv ending: bool,
+    priv listeners: Vec<Listener>,
+    priv free_listeners: Vec<u64>,
+    // The listeners to be woken before the next event.
+    priv ready: std.VecDeque<u64>,
+    priv groups: Vec<Group>,
+    priv free_groups: Vec<u64>,
+    // For waits in more than one condition; see link.blood.
+    priv forks: Vec<Fork>,
+    priv free_forks: Vec<u64>,
     // Set by `Model.finish`: units released from then on wake nobody and are counted.
     priv closing: bool,
     priv reclaimed: u64,
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, waiting: [], error: .None, executed: 0, resources: [], series: [], in_transit: .None, closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.
 pub fn Sim.now(sim: Sim) -> f64 { sim.cal.now }
 
-/// Wakes process `pid` with `Wake.Held` after `delay`. A negative or non-finite delay is a
-/// model error: nothing is scheduled and the run ends with `ModelError.BadDelay`.
+/// Wakes process `pid`, which must be the running process, with `Wake.Held` after `delay`. A
+/// negative or non-finite delay is a model error: nothing is scheduled and the run ends with
+/// `ModelError.BadDelay`.
 ///
-/// A hold cannot be withdrawn, and `Wake.Held` does not say which hold ended. A process that
-/// has two wakes coming, such as a request and a hold as a time limit on it, receives both
-/// and has to tell them apart by its own state. Until M3 brings cancellation and conditions,
-/// keep to one outstanding hold or request per process.
-pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) {
-    if pid >= sim.spawned {
-        fault(mut sim, .UnknownProcess { pid })
-        return
-    }
-    sim.cal.schedule(delay, .Normal, pid, KIND_HELD) catch {
+/// The ticket is in the wake too, so a process that waits for several things can tell which
+/// of them happened. `sim.cancel` gives the hold up.
+pub fn Sim.hold(mut sim: Sim, pid: u64, delay: f64) -> Ticket {
+    if !may_wait(mut sim, pid) { return void_ticket(pid) }
+    let id = sim.cal.schedule(delay, .Normal, pid, KIND_HELD) catch {
         BadDelay { .. } => {
             fault(mut sim, .BadDelay { pid })
-            return
+            return void_ticket(pid)
         }
     }
-    sim.waiting[pid] += 1
+    for _ in sim.hold_links.len()..id.slot + 1 { sim.hold_links.push(0) }
+    sim.hold_links[id.slot] = link_to(sim, pid)
+    Ticket { kind: ON_HOLD, owner: pid, serial: id.seq, slot: id.slot }
+}
+
+// Whether process `pid` can be made to wait now: it exists, has not ended, and no other
+// process is running.
+priv fn may_wait(mut sim: Sim, pid: u64) -> bool {
+    if pid >= sim.spawned {
+        fault(mut sim, .UnknownProcess { pid })
+        return false
+    }
+    if sim.running != pid && sim.running != NOBODY {
+        fault(mut sim, .ActsForOther { pid: sim.running, other: pid })
+        return false
+    }
+    if sim.lives[pid].ended {
+        fault(mut sim, .EndedProcess { pid })
+        return false
+    }
+    true
 }
 
 /// Creates a process from inside a running one. The new process goes into `born`, the list
@@ -121,69 +245,19 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.waiting.push(1)
+    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, kept: NOTHING, lost: NOTHING })
     sim.cal.schedule_now(.Urgent, pid, KIND_START)
     pid
+}
+
+priv fn next_serial(mut sim: Sim) -> u64 {
+    sim.serials += 1
+    sim.serials
 }
 
 // Records a model error. The first one is kept.
 priv fn fault(mut sim: Sim, e: ModelError) {
     if sim.error is .None { sim.error = .Some(e) }
-}
-
-/// Adds a resource with `capacity` identical units. A resource without units is a model
-/// error.
-pub fn Sim.add_resource(mut sim: Sim, capacity: u64) -> ResourceId {
-    if capacity == 0 { fault(mut sim, .BadCapacity) }
-    sim.resources.push(Resource { capacity, in_use: 0, queue: std.VecDeque.new() })
-    ResourceId { index: sim.resources.len() - 1 }
-}
-
-/// Asks for one unit of `r` for process `pid`. The process is woken with `Wake.Granted`
-/// when its turn comes, and collects the unit then. The grant is a normal event at the
-/// time a unit becomes free, so it never arrives within the step that asked for it.
-pub fn Sim.request(mut sim: Sim, r: ResourceId, pid: u64) {
-    if pid >= sim.spawned {
-        fault(mut sim, .UnknownProcess { pid })
-        return
-    }
-    sim.resources[r.index].queue.push_back(pid)
-    sim.waiting[pid] += 1
-    grant_next(mut sim, r.index)
-}
-
-/// Hands over the unit that the current wake granted. `.None` if this wake granted none or
-/// the unit has been collected already.
-pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
-    std.Option.take(mut sim.in_transit)
-}
-
-/// Gives a unit back. The next process waiting for its resource is granted it.
-pub fn Sim.release(mut sim: Sim, move u: Unit) {
-    let Unit { resource } = move u
-    sim.resources[resource].in_use -= 1
-    if sim.closing {
-        sim.reclaimed += 1
-        return
-    }
-    // As in SimPy, a release is an event of its own: the next in line is granted when it
-    // is processed, after whatever the releasing process schedules in this step.
-    let _ = sim.cal.schedule_now(.Normal, 0, KIND_FREED + 4 * resource)
-}
-
-/// The number of units of `r` that are out.
-pub fn Sim.in_use(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].in_use }
-
-/// The number of processes waiting for a unit of `r`.
-pub fn Sim.queue_len(sim: Sim, r: ResourceId) -> u64 { sim.resources[r.index].queue.len() }
-
-// Grants a free unit of resource `index` to the first in line, if there is both. One
-// request or one release grants at most one unit, as in SimPy.
-priv fn grant_next(mut sim: Sim, index: u64) {
-    if sim.resources[index].in_use >= sim.resources[index].capacity { return }
-    let .Some(pid) = sim.resources[index].queue.pop_front() else { return }
-    sim.resources[index].in_use += 1
-    let _ = sim.cal.schedule_now(.Normal, pid, KIND_GRANTED + 4 * index)
 }
 
 /// Gives the simulation state a series of numbers to hold: arrival times, service times, a

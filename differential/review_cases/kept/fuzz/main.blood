@@ -1,0 +1,12 @@
+namespace fuzz
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let first = std.num.parse_u64(args[0])?
+    let count = std.num.parse_u64(args[1])?
+    let flags = if args.len() > 2 { std.num.parse_u64(args[2])? } else { 0 }
+    for seed in first..first + count {
+        let log = run(seed, flags)
+        std.sys.Stdio.write_out("$seed$log\n")?
+    }
+}

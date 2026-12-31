@@ -1,0 +1,145 @@
+namespace mem
+
+pub linear enum B {
+    // Holds for d, twice, and notes each wake.
+    H { d: f64, left: u64 },
+    // Ignores what it is woken for: request with patience, the limit not cancelled.
+    Careless { served: bool },
+    Serving { unit: simpulse.Unit },
+    CloseHolds,
+    Gone,
+}
+impl simpulse.Process for B {
+    fn step(move a: B, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<B>) -> B {
+        match move a {
+            .H { d, left } => {
+                sim.observe(pid, sim.now())
+                if left == 0 { return B.Gone }
+                sim.hold(pid, d)
+                B.H { d, left: left - 1 }
+            }
+            .Careless { served } => {
+                if wake is .Start {
+                    sim.request(simpulse.ResourceId { index: 0 }, pid)
+                    sim.hold(pid, 2.0)
+                    return B.Careless { served }
+                }
+                match sim.collect() {
+                    .Some(unit) => {
+                        sim.hold(pid, 5.0)
+                        B.Serving { unit }
+                    }
+                    .None => B.Gone
+                }
+            }
+            .Serving { unit } => {
+                sim.observe(77, sim.now())
+                sim.release(move unit)
+                B.Gone
+            }
+            .CloseHolds => B.CloseHolds
+            .Gone => {
+                sim.observe(99, sim.now())
+                B.Gone
+            }
+        }
+    }
+    fn close(move a: B, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .H { .. } => {}
+            .Careless { .. } => {}
+            .Serving { unit } => sim.release(move unit)
+            .CloseHolds => {
+                sim.hold(pid, 3.0)
+                sim.observe(55, 1.0)
+            }
+            .Gone => {}
+        }
+    }
+}
+priv fn done(name: str, move m: simpulse.Model<B>) {
+    let _ = m.run()
+    let s = ""
+    match try simpulse.Model.finish(move m) {
+        .Ok(r) => {
+            for o in r.observations { s.push(" ${o.key}:${o.value}@${o.time}") }
+            s.push(" now=${r.now} unfinished=${r.unfinished} reclaimed=${r.units_reclaimed}")
+        }
+        .Err(e) => { s.push(std.text.show(e)) }
+    }
+    let _ = dbg("$name $s")
+}
+test "mis a ticket of another sim" {
+    let m1 = simpulse.Model.new<B>()
+    let m2 = simpulse.Model.new<B>()
+    m1.spawn(B.Gone)
+    m2.spawn(B.Gone)
+    let _ = m1.run()
+    let _ = m2.run()
+    let t1 = m1.sim.hold(0, 4.0)
+    let t2 = m2.sim.hold(0, 9.0)
+    let r = m2.sim.cancel(t1)
+    let _ = dbg("cancel in the other sim: $r")
+    done("other sim m2", move m2)
+    done("other sim m1", move m1)
+}
+test "mis end before start" {
+    let m = simpulse.Model.new<B>()
+    let p = m.spawn(B.H { d: 1.0, left: 1 })
+    m.sim.end(p, 0.0)
+    done("end before start", move m)
+}
+test "mis end before start, no wait" {
+    let m = simpulse.Model.new<B>()
+    let p = m.spawn(B.H { d: 1.0, left: 0 })
+    m.sim.end(p, 0.0)
+    done("end before start and no wait", move m)
+}
+test "mis nan" {
+    let zero = std.num.parse_f64("0")?
+    for d in [zero / zero, -1.0, 1.0 / zero, 0.0 - zero] {
+        let m = simpulse.Model.new<B>()
+        let p = m.spawn(B.H { d, left: 1 })
+        done("delay $d", move m)
+    }
+}
+test "mis careless" {
+    let m = simpulse.Model.new<B>()
+    let _ = m.sim.add_resource(1)
+    m.spawn(B.Careless { served: false })
+    done("limit not cancelled: service of 5 ends at", move m)
+}
+test "mis close holds" {
+    let m = simpulse.Model.new<B>()
+    m.spawn(B.CloseHolds)
+    done("hold in close", move m)
+}
+test "mis unknown resource" {
+    let m = simpulse.Model.new<B>()
+    m.spawn(B.Careless { served: false })
+    done("unknown resource", move m)
+}
+test "mis precision" {
+    let m = simpulse.Model.new<B>()
+    m.spawn(B.H { d: 10000000000000000.0, left: 1 })
+    m.spawn(B.H { d: 1.0, left: 3 })
+    done("precision", move m)
+}
+test "mis out-of-range has_ended" {
+    let m = simpulse.Model.new<B>()
+    let r = m.sim.has_ended(5)
+    let _ = dbg("has_ended $r")
+    done("x", move m)
+}
+test "mis foreign ask ticket" {
+    let m1 = simpulse.Model.new<B>()
+    let m2 = simpulse.Model.new<B>()
+    m1.spawn(B.Gone)
+    m2.spawn(B.Gone)
+    let r = m1.sim.add_resource(1)
+    let t = m1.sim.request(r, 0)
+    let h = m2.sim.happened(t)
+    let _ = dbg("foreign ask $h")
+    done("a", move m1)
+    done("b", move m2)
+}

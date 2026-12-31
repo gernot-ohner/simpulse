@@ -1,0 +1,269 @@
+/// The reduced cases of docs/reviews/m3-kernel.md. The SimPy side of each is the script whose
+/// name begins with the same number. Every test states what SimPy does.
+namespace differential.review_cases
+
+// Which case a process belongs to, and what it does.
+priv linear enum Actor {
+    // 01 and 02: waits for (request, signal 1) | signal 0 and goes back to the inner condition.
+    Nested { r: simpulse.ResourceId, all: bool },
+    OnOuter { ask: simpulse.Ticket, inner: simpulse.Ticket },
+    OnInner { ask: simpulse.Ticket },
+    Firing { unit: Option<simpulse.Unit>, r: simpulse.ResourceId, busy: bool },
+    // 03: is interrupted in (hold 3 & hold 3) | hold 9 and goes back to the inner condition.
+    Outer,
+    InOuter { inner: simpulse.Ticket },
+    // 04: is interrupted in (request a & request b), pauses for 1 and goes back.
+    Pair { left: simpulse.ResourceId, right: simpulse.ResourceId },
+    InPair { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    Pausing { first: simpulse.Ticket, second: simpulse.Ticket, on: simpulse.Ticket },
+    // 05: waits for (get & signal 1) | signal 0 and goes back to the inner condition.
+    // 06: is interrupted in get & hold 3, pauses for 1 and goes back.
+    Taker { store: simpulse.StoreId, nested: bool },
+    Taking { get: simpulse.Ticket, on: simpulse.Ticket, back: bool },
+    // Has a unit until `till`.
+    Blocker { r: simpulse.ResourceId, till: f64 },
+    Busy { unit: simpulse.Unit },
+    Striker { at: f64, target: u64 },
+    // Puts an item with handle 7 into the store.
+    Putter { store: simpulse.StoreId },
+    Holding { units: Vec<simpulse.Unit> },
+    Done,
+}
+
+// Observation keys.
+priv const OUTER: u64 = 1
+priv const INNER: u64 = 2
+priv const GRANTED: u64 = 3
+priv const PAIR: u64 = 4
+// The handle of the item, or 0 without one.
+priv const ITEM: u64 = 5
+
+priv fn keep(first: simpulse.Ticket, second: simpulse.Ticket, mut sim: simpulse.Sim) -> Actor {
+    let units = Vec.new_linear<simpulse.Unit>()
+    if sim.collect_for(first) is .Some(u) { units.push_linear(move u) }
+    if sim.collect_for(second) is .Some(u) { units.push_linear(move u) }
+    Actor.Holding { units }
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Nested { r, all } => {
+                let limit = sim.wait(simpulse.SignalId { index: 0 }, pid)
+                let ask = sim.request(r, pid)
+                let signal = sim.wait(simpulse.SignalId { index: 1 }, pid)
+                let inner = if all { sim.all_of(pid, [ask, signal]) } else { sim.any_of(pid, [ask, signal]) }
+                sim.any_of(pid, [inner, limit])
+                Actor.OnOuter { ask, inner }
+            }
+            .OnOuter { ask, inner } => {
+                sim.observe(OUTER, if sim.happened(inner) { 1.0 } else { 0.0 })
+                assert sim.rejoin(inner)
+                Actor.OnInner { ask }
+            }
+            .OnInner { ask } => {
+                let key = if wake is .Met { .. } { INNER } else { GRANTED }
+                sim.observe(key, if sim.happened(ask) { 1.0 } else { 0.0 })
+                keep(ask, ask, mut sim)
+            }
+            .Firing { unit, r, busy } => {
+                if wake is .Start {
+                    if busy { sim.request(r, pid) } else { sim.hold(pid, 1.0) }
+                    return Actor.Firing { unit, r, busy }
+                }
+                if wake is .Granted { .. } {
+                    sim.hold(pid, 1.0)
+                    let got = sim.collect()
+                    assert unit.is_none()
+                    match move unit {
+                        .Some(u) => sim.release(move u),
+                        .None => {}
+                    }
+                    return Actor.Firing { unit: move got, r, busy }
+                }
+                sim.fire(simpulse.SignalId { index: 0 }, 0.0)
+                match move unit {
+                    .Some(u) => sim.release(move u),
+                    .None => {}
+                }
+                sim.fire(simpulse.SignalId { index: 1 }, 0.0)
+                Actor.Done
+            }
+            .Outer => {
+                let inner = sim.all_of(pid, [sim.hold(pid, 3.0), sim.hold(pid, 3.0)])
+                sim.any_of(pid, [inner, sim.hold(pid, 9.0)])
+                Actor.InOuter { inner }
+            }
+            .InOuter { inner } => {
+                if wake is .Interrupted { .. } {
+                    sim.rejoin(inner)
+                    return Actor.InOuter { inner }
+                }
+                sim.observe(INNER, 1.0)
+                Actor.Done
+            }
+            .Pair { left, right } => {
+                let first = sim.request(left, pid)
+                let second = sim.request(right, pid)
+                Actor.InPair { first, second, on: sim.all_of(pid, [first, second]) }
+            }
+            .InPair { first, second, on } => {
+                if wake is .Interrupted { .. } {
+                    sim.hold(pid, 1.0)
+                    return Actor.Pausing { first, second, on }
+                }
+                sim.observe(PAIR, 1.0)
+                keep(first, second, mut sim)
+            }
+            .Pausing { first, second, on } => {
+                sim.rejoin(on)
+                Actor.InPair { first, second, on }
+            }
+            .Taker { store, nested } => {
+                let get = sim.get(store, pid)
+                if !nested { return Actor.Taking { get, on: sim.all_of(pid, [get, sim.hold(pid, 3.0)]), back: false } }
+                let inner = sim.all_of(pid, [get, sim.wait(simpulse.SignalId { index: 1 }, pid)])
+                sim.any_of(pid, [inner, sim.wait(simpulse.SignalId { index: 0 }, pid)])
+                Actor.Taking { get, on: inner, back: true }
+            }
+            .Taking { get, on, back } => {
+                if wake is .Interrupted { .. } {
+                    sim.hold(pid, 1.0)
+                    return Actor.Taking { get, on, back: true }
+                }
+                if back {
+                    assert sim.rejoin(on)
+                    return Actor.Taking { get, on, back: false }
+                }
+                sim.observe(ITEM, if sim.collect_item(get) is .Some(item) { item.handle.to_f64() } else { 0.0 })
+                Actor.Done
+            }
+            .Blocker { r, till } => match sim.collect() {
+                .Some(unit) => {
+                    sim.hold(pid, till)
+                    Actor.Busy { unit }
+                }
+                .None => {
+                    sim.request(r, pid)
+                    Actor.Blocker { r, till }
+                }
+            },
+            .Busy { unit } => {
+                sim.release(move unit)
+                Actor.Done
+            }
+            .Striker { at, target } => {
+                if wake is .Start {
+                    sim.hold(pid, at)
+                    return Actor.Striker { at, target }
+                }
+                sim.interrupt(target, 0.0)
+                Actor.Done
+            }
+            .Putter { store } => {
+                if wake is .Start { sim.put(store, simpulse.Item { key: 0.0, handle: 7 }, pid) }
+                Actor.Putter { store }
+            }
+            .Holding { units } => Actor.Holding { units }
+            .Done => Actor.Done
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Busy { unit } => sim.release(move unit),
+            .Firing { unit, r: _, busy: _ } => match move unit {
+                .Some(u) => sim.release(move u),
+                .None => {}
+            },
+            .Holding { units } => { for u in move units { sim.release(move u) } }
+            .Nested { .. } => {}
+            .OnOuter { .. } => {}
+            .OnInner { .. } => {}
+            .Outer => {}
+            .InOuter { .. } => {}
+            .Pair { .. } => {}
+            .InPair { .. } => {}
+            .Pausing { .. } => {}
+            .Taker { .. } => {}
+            .Taking { .. } => {}
+            .Blocker { .. } => {}
+            .Striker { .. } => {}
+            .Putter { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// The log as `key:value@time`, or the model error.
+priv fn log_of(move m: simpulse.Model<Actor>) -> str {
+    let _ = m.run()
+    let log = ""
+    match try simpulse.Model.finish(move m) {
+        .Ok(report) => { for o in report.observations { log.push(" ${o.key}:${o.value}@${o.time}") } }
+        .Err(e) => { log.push(std.text.show(e)) }
+    }
+    log
+}
+
+priv fn nested(all: bool) -> str {
+    let m = simpulse.Model.new<Actor>()
+    m.sim.add_signal()
+    m.sim.add_signal()
+    let r = m.sim.add_resource(1)
+    // In the second case the unit is taken until the moment at which both signals are fired.
+    if all {
+        m.spawn(Actor.Nested { r, all })
+        m.spawn(Actor.Firing { unit: .None, r, busy: false })
+    } else {
+        m.spawn(Actor.Firing { unit: .None, r, busy: true })
+        m.spawn(Actor.Nested { r, all })
+    }
+    log_of(move m)
+}
+
+test "01 a unit stays with an inner condition that fired before the outer one was processed" {
+    assert nested(true) == " 1:0.0@1.0 2:1.0@1.0"
+}
+
+test "02 a grant in an inner condition that has fired does not wake the process by itself" {
+    assert nested(false) == " 1:0.0@1.0 2:1.0@1.0"
+}
+
+test "03 an interrupted process can go back to a part of its condition" {
+    let m = simpulse.Model.new<Actor>()
+    let pid = m.spawn(Actor.Outer)
+    m.spawn(Actor.Striker { at: 1.0, target: pid })
+    assert log_of(move m) == " 2:1.0@3.0"
+}
+
+test "04 an interrupted process can pause before it goes back to a condition that has a unit" {
+    let m = simpulse.Model.new<Actor>()
+    let a = m.sim.add_resource(1)
+    let b = m.sim.add_resource(1)
+    m.spawn(Actor.Blocker { r: b, till: 5.0 })
+    let pid = m.spawn(Actor.Pair { left: a, right: b })
+    m.spawn(Actor.Striker { at: 1.0, target: pid })
+    assert log_of(move m) == " 4:1.0@5.0"
+}
+
+test "05 an item stays with an inner condition that fired before the outer one was processed" {
+    let m = simpulse.Model.new<Actor>()
+    m.sim.add_signal()
+    m.sim.add_signal()
+    let r = m.sim.add_resource(1)
+    let store = m.sim.add_store(1)
+    m.spawn(Actor.Putter { store })
+    m.spawn(Actor.Taker { store, nested: true })
+    m.spawn(Actor.Firing { unit: .None, r, busy: false })
+    assert log_of(move m) == " 5:7.0@1.0"
+}
+
+test "06 an interrupted process can pause before it goes back to a condition that has an item" {
+    let m = simpulse.Model.new<Actor>()
+    let store = m.sim.add_store(1)
+    m.spawn(Actor.Putter { store })
+    let pid = m.spawn(Actor.Taker { store, nested: false })
+    m.spawn(Actor.Striker { at: 1.0, target: pid })
+    assert log_of(move m) == " 5:7.0@3.0"
+}

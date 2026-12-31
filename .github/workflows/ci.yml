@@ -92,3 +92,5 @@ jobs:
         run: spike/run.sh
       - name: Compare random models with SimPy
         run: differential/run.sh
+      - name: Check the recorded behaviour of SimPy
+        run: differential/simpy_cases/check.sh

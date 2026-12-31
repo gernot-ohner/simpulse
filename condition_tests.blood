@@ -1,0 +1,452 @@
+namespace simpulse
+
+// Any-of and all-of: section 5 of docs/simpy-semantics.md. A test that repeats a case of
+// differential/simpy_cases names it.
+
+// How the members of a condition are put together. a, b, c are holds of the given lengths.
+@derive(Copy, Eq)
+priv enum Shape {
+    Any,
+    All,
+    // (a & b) | c
+    AllOrThird,
+    // The same, and when it is met the process goes back to the inner condition.
+    AllOrThirdThenInner,
+    // (a | b) | c
+    AnyOrThird,
+    // a | a, and a & a
+    AnyTwice,
+    AllTwice,
+    AnyOfNone,
+    AllOfNone,
+    // a & b, with b | c already. The process waits for both.
+    Shared,
+}
+
+// Observation keys. SEEN has a digit for each member that has happened: 100 a, 10 b, 1 c.
+priv const MET: u64 = 1
+priv const SEEN: u64 = 2
+priv const HIT: u64 = 3
+priv const PASSED_NOW: u64 = 4
+priv const INNER: u64 = 5
+priv const GOT: u64 = 6
+priv const MISSED: u64 = 7
+
+priv struct Trio { a: Ticket, b: Ticket, c: Ticket }
+
+priv linear enum Chooser {
+    // Makes the three holds at once, and the condition after an interrupt if `late`.
+    Coming { a: f64, b: f64, c: f64, late: bool, shape: Shape },
+    Gathering { trio: Trio, shape: Shape },
+    Waiting { trio: Trio, inner: Ticket, on: Ticket, shape: Shape },
+    // Waits for a unit of `r`, at most for `patience`. Gives the request up with `leave`, or
+    // forgets about it if `careless`.
+    Asker { r: ResourceId, patience: f64, careless: bool },
+    Asking { ask: Ticket, limit: Ticket, careless: bool },
+    // Waits for units of both resources.
+    Both { r: ResourceId, s: ResourceId, careless: bool },
+    WantingBoth { first: Ticket, second: Ticket, careless: bool },
+    Using { unit: Unit },
+    UsingBoth { unit: Unit, other: Unit },
+    // Notes the moment at `at`, after `zeros` holds of length 0.
+    Bystander { at: f64, zeros: u64 },
+    Striker { at: f64, target: u64 },
+    Done,
+}
+
+priv fn seen(trio: Trio, sim: Sim) -> f64 {
+    let n = 0.0
+    if sim.happened(trio.a) { n = n + 100.0 }
+    if sim.happened(trio.b) { n = n + 10.0 }
+    if sim.happened(trio.c) { n = n + 1.0 }
+    n
+}
+
+priv fn combine(move trio: Trio, shape: Shape, pid: u64, mut sim: Sim) -> Chooser {
+    let inner = trio.a
+    let on = match shape {
+        .Any => sim.any_of(pid, [trio.a, trio.b, trio.c]),
+        .All => sim.all_of(pid, [trio.a, trio.b, trio.c]),
+        .AnyTwice => sim.any_of(pid, [trio.a, trio.a]),
+        .AllTwice => sim.all_of(pid, [trio.a, trio.a]),
+        .AnyOfNone => sim.any_of(pid, []),
+        .AllOfNone => sim.all_of(pid, []),
+        .AnyOrThird => {
+            inner = sim.any_of(pid, [trio.a, trio.b])
+            sim.any_of(pid, [inner, trio.c])
+        }
+        .Shared => {
+            sim.any_of(pid, [trio.b, trio.c])
+            sim.all_of(pid, [trio.a, trio.b])
+        }
+        _ => {
+            inner = sim.all_of(pid, [trio.a, trio.b])
+            sim.any_of(pid, [inner, trio.c])
+        }
+    }
+    Chooser.Waiting { trio, inner, on, shape }
+}
+
+impl Process for Chooser {
+    fn step(move chooser: Chooser, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Chooser>) -> Chooser {
+        match move chooser {
+            .Coming { a, b, c, late, shape } => {
+                let trio = Trio { a: sim.hold(pid, a), b: sim.hold(pid, b), c: sim.hold(pid, c) }
+                if late {
+                    // The three belong to a condition until then, so that none wakes it.
+                    sim.all_of(pid, [trio.a, trio.b, trio.c])
+                    return Chooser.Gathering { trio, shape }
+                }
+                combine(move trio, shape, pid, mut sim)
+            }
+            .Gathering { trio, shape } => combine(move trio, shape, pid, mut sim),
+            .Waiting { trio, inner, on, shape } => {
+                if wake is .Interrupted { cause, .. } {
+                    sim.observe(HIT, cause)
+                    assert sim.rejoin(on)
+                }
+                if wake is .Met { ticket } {
+                    sim.observe(if ticket == on { MET } else { INNER }, sim.now())
+                    sim.observe(SEEN, seen(trio, sim))
+                    if shape == Shape.AllOrThirdThenInner && ticket == on {
+                        assert !sim.happened(inner)
+                        assert sim.rejoin(inner)
+                    }
+                }
+                Chooser.Waiting { trio, inner, on, shape }
+            }
+            .Asker { r, patience, careless } => {
+                let ask = sim.request(r, pid)
+                let limit = sim.hold(pid, patience)
+                sim.any_of(pid, [ask, limit])
+                Chooser.Asking { ask, limit, careless }
+            }
+            .Asking { ask, limit, careless } => {
+                if careless {
+                    sim.observe(MISSED, if sim.happened(ask) { 1.0 } else { 0.0 })
+                    return Chooser.Asking { ask, limit, careless }
+                }
+                match sim.collect_for(ask) {
+                    .Some(unit) => {
+                        sim.observe(GOT, pid.to_f64())
+                        sim.cancel(limit)
+                        sim.hold(pid, 5.0)
+                        Chooser.Using { unit }
+                    }
+                    .None => {
+                        sim.observe(MISSED, pid.to_f64())
+                        assert sim.leave(ask)
+                        Chooser.Done
+                    }
+                }
+            }
+            .Both { r, s, careless } => {
+                let first = sim.request(r, pid)
+                let second = sim.request(s, pid)
+                sim.all_of(pid, [first, second])
+                Chooser.WantingBoth { first, second, careless }
+            }
+            .WantingBoth { first, second, careless } => {
+                if wake is .Interrupted { cause, .. } {
+                    sim.observe(HIT, cause)
+                    if !careless {
+                        assert sim.leave(first)
+                        assert sim.leave(second)
+                    }
+                    return Chooser.Done
+                }
+                match sim.collect_for(first) {
+                    .Some(unit) => match sim.collect_for(second) {
+                        .Some(other) => {
+                            sim.observe(GOT, pid.to_f64())
+                            sim.hold(pid, 5.0)
+                            Chooser.UsingBoth { unit, other }
+                        }
+                        .None => Chooser.Using { unit }
+                    },
+                    .None => Chooser.Done
+                }
+            }
+            .Using { unit } => {
+                sim.release(move unit)
+                Chooser.Done
+            }
+            .UsingBoth { unit, other } => {
+                sim.release(move unit)
+                sim.release(move other)
+                Chooser.Done
+            }
+            .Bystander { at, zeros } => {
+                if wake is .Start {
+                    sim.hold(pid, at)
+                    return Chooser.Bystander { at, zeros }
+                }
+                if zeros == 0 {
+                    sim.observe(PASSED_NOW, sim.now())
+                    return Chooser.Done
+                }
+                sim.hold(pid, 0.0)
+                Chooser.Bystander { at, zeros: zeros - 1 }
+            }
+            .Striker { at, target } => {
+                if wake is .Start {
+                    sim.hold(pid, at)
+                    return Chooser.Striker { at, target }
+                }
+                sim.interrupt(target, 1.0)
+                Chooser.Done
+            }
+            .Done => Chooser.Done
+        }
+    }
+
+    fn close(move chooser: Chooser, pid: u64, mut sim: Sim) {
+        match move chooser {
+            .Using { unit } => sim.release(move unit),
+            .UsingBoth { unit, other } => {
+                sim.release(move unit)
+                sim.release(move other)
+            }
+            .Coming { .. } => {}
+            .Gathering { .. } => {}
+            .Waiting { .. } => {}
+            .Asker { .. } => {}
+            .Asking { .. } => {}
+            .Both { .. } => {}
+            .WantingBoth { .. } => {}
+            .Bystander { .. } => {}
+            .Striker { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+// One process with holds of a, b and c in a condition.
+priv fn choice(a: f64, b: f64, c: f64, shape: Shape) -> Model<Chooser> {
+    let m = Model.new<Chooser>()
+    m.spawn(Chooser.Coming { a, b, c, late: false, shape })
+    m
+}
+
+// "key@time " for the moments, and then the values of SEEN.
+priv fn verdict(move m: Model<Chooser>) -> str fails { ModelError } {
+    m.run()
+    let r = Model.finish(move m)?
+    let out = moments(r)
+    for v in noted(r, SEEN) { out.push("$v ") }
+    out
+}
+
+test "any-of is met by the first member, and the others wake nobody" {
+    assert verdict(choice(3.0, 1.0, 5.0, .Any))? == "1@1.0 2@1.0 10.0 "
+}
+
+test "all-of is met by the last member" {
+    assert verdict(choice(3.0, 1.0, 5.0, .All))? == "1@5.0 2@5.0 111.0 "
+}
+
+// Rule 5.8.
+test "the members that lose still happen" {
+    let m = choice(3.0, 1.0, 5.0, .Any)
+    m.run()
+    let r = Model.finish(move m)?
+    assert r.now == 5.0
+    assert r.events == 2
+    assert r.unfinished == 0
+}
+
+// Case 05_condition_any_same_instant_both.
+test "a member that happens between the decision and the wake has happened too" {
+    assert verdict(choice(1.0, 1.0, 5.0, .Any))? == "1@1.0 2@1.0 110.0 "
+}
+
+// Rule 5.1. The holds are in the order of the pids: the member, then the bystander.
+test "a condition wakes the process one event after the member that decides it" {
+    for zeros in 0..2 {
+        let m = choice(1.0, 9.0, 9.0, .Any)
+        m.spawn(Chooser.Bystander { at: 1.0, zeros })
+        assert verdict(move m)? == if zeros == 0 { "4@1.0 1@1.0 2@1.0 100.0 " } else { "1@1.0 2@1.0 4@1.0 100.0 " }
+    }
+}
+
+// Rule 5.9: two levels, two events. With one level the process would come before a
+// bystander with one zero hold.
+test "each level of a nested condition costs an event" {
+    for zeros in 1..3 {
+        let m = choice(1.0, 9.0, 9.0, .AnyOrThird)
+        m.spawn(Chooser.Bystander { at: 1.0, zeros })
+        assert verdict(move m)? == if zeros == 1 { "4@1.0 1@1.0 2@1.0 100.0 " } else { "1@1.0 2@1.0 4@1.0 100.0 " }
+    }
+}
+
+// Case 05_condition_nested_value.
+test "a member of an inner condition that was not met has happened all the same" {
+    assert verdict(choice(1.0, 9.0, 2.0, .AllOrThird))? == "1@2.0 2@2.0 101.0 "
+}
+
+// Case 05_condition_shared_inner_dies: accidental in SimPy, and matched.
+test "an inner condition that is not met before the outer one never will be" {
+    let m = choice(1.0, 3.0, 2.0, .AllOrThirdThenInner)
+    m.run()
+    let r = Model.finish(move m)?
+    assert moments(r) == "1@2.0 2@2.0 "
+    assert r.now == 3.0
+}
+
+// Case 05_condition_duplicate_operand.
+test "a member given twice counts twice" {
+    for shape in [Shape.AnyTwice, Shape.AllTwice] {
+        // b and c are in no condition and wake the process at 9.
+        let m = choice(1.0, 9.0, 9.0, shape)
+        m.run_until(2.0)
+        assert same(noted(Model.finish(move m)?, MET), [1.0])
+    }
+}
+
+// Rule 5.7.
+test "a condition without members is met at once, by an event" {
+    for shape in [Shape.AnyOfNone, Shape.AllOfNone] {
+        let m = choice(8.0, 8.0, 8.0, shape)
+        m.run_until(1.0)
+        assert moments(Model.finish(move m)?) == "1@0.0 2@0.0 "
+    }
+}
+
+// `b` decides both, and the older one hears of it first.
+test "one hold can be in two conditions that the process waits for" {
+    assert verdict(choice(1.0, 2.0, 3.0, .Shared))? == "5@2.0 2@2.0 1@2.0 2@2.0 110.0 110.0 "
+}
+
+// Rules 5.6 and 5.14. The interrupt at 4 takes the process away from its first condition. By
+// then a and b have happened, so any-of is met at 4 and all-of at 5.
+test "members that have happened before the condition is made count at once" {
+    for shape in [Shape.Any, Shape.All] {
+        let m = Model.new<Chooser>()
+        m.spawn(Chooser.Coming { a: 1.0, b: 2.0, c: 5.0, late: true, shape })
+        m.spawn(Chooser.Striker { at: 4.0, target: 0 })
+        m.run()
+        let r = Model.finish(move m)?
+        assert same(noted(r, MET), if shape == Shape.Any { [4.0] } else { [5.0] })
+        assert same(noted(r, SEEN), if shape == Shape.Any { [110.0] } else { [111.0] })
+    }
+}
+
+test "an interrupted process can go back to its condition" {
+    let m = choice(3.0, 4.0, 5.0, .All)
+    m.spawn(Chooser.Striker { at: 3.5, target: 0 })
+    assert verdict(move m)? == "3@3.5 1@5.0 2@5.0 111.0 "
+}
+
+// Process 0 has the unit from 0 to 5.
+priv fn rivals(patience: f64, careless: bool) -> Model<Chooser> {
+    let m = Model.new<Chooser>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Chooser.Asker { r, patience: 9.0, careless: false })
+    m.spawn(Chooser.Asker { r, patience, careless })
+    m
+}
+
+test "a request with a time limit is granted or given up" {
+    let m = rivals(7.0, false)
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert moments(Model.finish(move m)?) == "6@0.0 6@5.0 "
+    let w = rivals(3.0, false)
+    w.run()
+    assert w.sim.in_use(ResourceId { index: 0 }) == 0
+    assert w.sim.queue_len(ResourceId { index: 0 }) == 0
+    assert moments(Model.finish(move w)?) == "6@0.0 7@3.0 "
+}
+
+// Case 01_leave_renege_tie_with, rule 1.9. At 5 the unit is released, then patience ends,
+// then the unit is granted, and only then does process 1 hear that its condition is met.
+test "a unit granted while patience runs out goes back" {
+    let m = Model.new<Chooser>()
+    let r = m.sim.add_resource(1)
+    m.spawn(Chooser.Asker { r, patience: 9.0, careless: false })
+    m.run_until(1.0)
+    m.spawn(Chooser.Asker { r, patience: 4.0, careless: false })
+    m.spawn(Chooser.Asker { r, patience: 9.0, careless: false })
+    m.run()
+    assert m.sim.in_use(r) == 0
+    let rep = Model.finish(move m)?
+    assert moments(rep) == "6@0.0 7@5.0 6@5.0 "
+    assert same(noted(rep, GOT), [0.0, 2.0])
+}
+
+test "a unit granted in a condition and not collected is a model error" {
+    let m = rivals(7.0, true)
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+}
+
+test "a request that lost and was forgotten is a model error when it is granted" {
+    let m = rivals(3.0, true)
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert m.sim.now() == 5.0
+    assert fault_of(move m) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 0 })
+}
+
+// Resource 1 is taken from 0 to 5. Process 1 wants both.
+priv fn wants_both(careless: bool) -> Model<Chooser> {
+    let m = Model.new<Chooser>()
+    let r = m.sim.add_resource(1)
+    let s = m.sim.add_resource(1)
+    m.spawn(Chooser.Asker { r: s, patience: 9.0, careless: false })
+    m.spawn(Chooser.Both { r, s, careless })
+    m
+}
+
+test "all-of waits for units of two resources and keeps the first meanwhile" {
+    let m = wants_both(false)
+    m.run_until(2.0)
+    assert m.sim.in_use(ResourceId { index: 0 }) == 1
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert m.sim.in_use(ResourceId { index: 1 }) == 0
+    assert moments(Model.finish(move m)?) == "6@0.0 6@5.0 "
+}
+
+test "an interrupt leaves it to the process to give back what a condition had collected" {
+    let m = wants_both(false)
+    m.spawn(Chooser.Striker { at: 2.0, target: 1 })
+    m.run()
+    assert m.sim.in_use(ResourceId { index: 0 }) == 0
+    assert m.sim.in_use(ResourceId { index: 1 }) == 0
+    assert moments(Model.finish(move m)?) == "6@0.0 3@2.0 "
+    let w = wants_both(true)
+    w.spawn(Chooser.Striker { at: 2.0, target: 1 })
+    w.run()
+    // Nothing is wrong until the model ends: the process could still go back to the condition.
+    assert w.sim.in_use(ResourceId { index: 0 }) == 1
+    assert w.sim.failure().is_none()
+    // Both units have come by then. The later one is found first.
+    assert fault_of(move w) == .Some(ModelError.UncollectedGrant { pid: 1, resource: 1 })
+}
+
+test "the trace has a line for a condition" {
+    let m = choice(1.0, 2.0, 3.0, .Any)
+    m.sim.trace.start()
+    m.run()
+    // Kind 7. The members are not in the trace.
+    assert Model.finish(move m)?.trace.lines()[1] == "3ff0000000000000 N 4 7 0 - 0"
+}
+
+// Reneging through conditions, 200 times: the condition records are used again.
+@budget(max_buffer_copies: 0)
+priv fn reneging_within_copy_budget(mut m: Model<Chooser>) -> u64 { m.run() }
+
+@tag("native-only")
+test "conditions copy no buffer and their records are used again" {
+    let m = Model.new<Chooser>()
+    let r = m.sim.add_resource(1)
+    for i in 0..200 {
+        m.spawn(Chooser.Asker { r, patience: 3.0 + i.to_f64(), careless: false })
+        reneging_within_copy_budget(mut m)
+    }
+    assert m.sim.groups.len() == 1
+    assert m.sim.in_use(r) == 0
+    assert noted(Model.finish(move m)?, GOT).len() == 200
+}

@@ -1,0 +1,21 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[b]
+0.0 env process prio=0 eid=0 Initialize[a]
+0.0 env schedule at=0.0 prio=1 eid=2 Request[a]
+0.0 env process prio=0 eid=1 Initialize[b]
+0.0 env schedule at=3.0 prio=1 eid=3 Timeout[patience]
+0.0 env process prio=1 eid=2 Request[a]
+0.0 env schedule at=10.0 prio=1 eid=4 Timeout[a]
+3.0 env process prio=1 eid=3 Timeout[patience]
+3.0 env schedule at=3.0 prio=1 eid=5 Condition[b]
+3.0 env process prio=1 eid=5 Condition[b]
+3.0 b resumed {patience=None} granted=False queue=1
+3.0 b cancelled queue=0
+3.0 env schedule at=3.0 prio=1 eid=6 Process[b]
+3.0 env process prio=1 eid=6 Process[b]
+10.0 env process prio=1 eid=4 Timeout[a]
+10.0 env schedule at=10.0 prio=1 eid=7 Release[a]
+10.0 env schedule at=10.0 prio=1 eid=8 Process[a]
+10.0 env process prio=1 eid=7 Release[a]
+10.0 env process prio=1 eid=8 Process[a]
+10.0 main run-returned None
