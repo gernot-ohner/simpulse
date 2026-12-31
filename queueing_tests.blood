@@ -39,8 +39,10 @@ priv const STAT_BUSY: u64 = 2
 priv const STAT_STAY: u64 = 3
 
 priv linear enum StatActor {
-    // Creates `left` customers. It alone draws the gaps before them and their services.
-    Source { left: u64, arrivals: RngStream, services: RngStream, gap: Dist, service: Dist, servers: ResourceId },
+    // Creates `left` customers. It alone draws the gaps before them and their services. With
+    // a key in `note` it notes each gap under the key and each service under the key plus 1,
+    // as they come out of the stream.
+    Source { left: u64, arrivals: RngStream, services: RngStream, gap: Dist, service: Dist, servers: ResourceId, note: Option<u64> },
     Arriving { service: f64, servers: ResourceId },
     Queued { arrived: f64, service: f64, servers: ResourceId },
     Serving { servers: ResourceId, unit: Unit },
@@ -55,14 +57,18 @@ priv fn stat_note_levels(mut sim: Sim, servers: ResourceId) {
 impl Process for StatActor {
     fn step(move a: StatActor, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<StatActor>) -> StatActor {
         match move a {
-            .Source { left, arrivals, services, gap, service, servers } => {
+            .Source { left, arrivals, services, gap, service, servers, note } => {
                 if wake != Wake.Start {
-                    sim.spawn(mut born, StatActor.Arriving { service: stat_on_grid(services.draw(service)), servers })
+                    let time = services.draw(service)
+                    if note is .Some(key) { sim.observe(key + 1, time) }
+                    sim.spawn(mut born, StatActor.Arriving { service: stat_on_grid(time), servers })
                     left -= 1
                 }
                 if left == 0 { return StatActor.Done }
-                sim.hold(pid, stat_on_grid(arrivals.draw(gap)))
-                StatActor.Source { left, arrivals, services, gap, service, servers }
+                let time = arrivals.draw(gap)
+                if note is .Some(key) { sim.observe(key, time) }
+                sim.hold(pid, stat_on_grid(time))
+                StatActor.Source { left, arrivals, services, gap, service, servers, note }
             }
             .Arriving { service, servers } => {
                 sim.request(servers, pid)
@@ -105,7 +111,7 @@ priv fn stat_run_on(q: StatQueue, move arrivals: RngStream, move services: RngSt
     let (gap, service) = stat_dists(q)?
     let m = Model.new<StatActor>()
     let servers = m.sim.add_resource(q.servers)
-    m.spawn(StatActor.Source { left: q.customers, arrivals, services, gap, service, servers })
+    m.spawn(StatActor.Source { left: q.customers, arrivals, services, gap, service, servers, note: .None })
     m.run()
     Model.finish(move m)?
 }
