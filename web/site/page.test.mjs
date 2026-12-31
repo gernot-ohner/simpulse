@@ -32,8 +32,10 @@ const SITE = fileURLToPath(new URL('.', import.meta.url));
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SHOTS = process.env.LAB_SHOTS;
 
-// The page has two states: today's, and the one for a public repository, which
-// web/go-public.mjs makes. Both are tested, the second on a copy of the site.
+// The page had two states: the one before the first release, which did not name the repository,
+// and the one for a public repository, which web/go-public.mjs makes. The site is in the second
+// since the release of 0.1.0, so `isPublic` is true and only that state is tested, on the site and
+// on a copy of it.
 const node = async (script, ...args) => (await promisify(execFile)(process.execPath, [join(SITE, '..', script), ...args])).stdout.trim();
 const PUBLIC_SITE = await mkdtemp(join(tmpdir(), 'lab-public-'));
 await cp(SITE, PUBLIC_SITE, { recursive: true });
@@ -502,7 +504,7 @@ test('the version to install is the same on the page, in the README and in the p
   assert.deepEqual([...new Set(readme.match(command))], [shown]);
   assert.match(await read('web/when-public/status.html'), new RegExp(`Version ${version.replaceAll('.', '\\.')} `));
   assert.ok(install.includes(`needs Blood ${toolchain}.`));
-  // How to release moved from the README to docs/maintaining.md. It has the install command for a commit only.
+  // How to release is in docs/maintaining.md, "Releasing". It has the tag command and no install command.
   const maintaining = await read('docs/maintaining.md');
   assert.ok(maintaining.includes(`git tag v${version} && git push origin v${version}`));
   assert.deepEqual([...new Set(maintaining.match(command) ?? [])], []);
