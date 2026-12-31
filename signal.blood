@@ -178,10 +178,9 @@ priv fn cancel_listener(mut sim: Sim, slot: u64) {
     if link % 2 == 1 { drop_member(mut sim, link / 2) }
 }
 
-// The wake for a listener whose signal has happened.
-priv fn news_for(sim: Sim, l: Listener, slot: u64) -> Wake {
+// The wake for a listener whose signal has happened with `value`.
+priv fn news_for(l: Listener, slot: u64, value: f64) -> Wake {
     let ticket = Ticket { kind: ON_SIGNAL, owner: l.owner, serial: l.serial, slot }
-    let value = signal_at(sim, l.line).value
     if l.line % 2 == 0 {
         Wake.Signalled { signal: SignalId { index: l.line / 2 }, value, ticket }
     } else {
