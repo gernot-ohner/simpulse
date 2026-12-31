@@ -12,4 +12,5 @@ export BLOOD_WASM_LD=${BLOOD_WASM_LD:-wasm-ld}
 
 "$BLOOD" build lab --target wasm32-unknown-unknown --emit cdylib -o web/site/lab.wasm
 echo "web/site/lab.wasm: $(wc -c < web/site/lab.wasm | tr -d ' ') bytes, $(gzip -9 -c web/site/lab.wasm | wc -c | tr -d ' ') gzipped"
+web/sources.sh > web/site/lab.wasm.sources
 "$NODE" web/site/engine.test.mjs

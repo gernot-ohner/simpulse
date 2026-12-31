@@ -143,7 +143,7 @@
   <h2 id="about-heading">What you are looking at</h2>
   <div class="about-text">
     <p>One line, first come, first served, in front of identical servers. Gaps between arrivals and service times are random and exponentially distributed, which makes this an M/M/c queue. Its long-run averages have an exact formula, Erlang C, and each customer's wait has an exact recursion, Kiefer-Wolfowitz. So a simulation of it can be checked, not only believed.</p>
-    <p>The engine in this page is the simpulse library compiled to WebAssembly, a file of about 40 KB. simpulse is written in Blood.</p>
+    <p>The engine in this page is the simpulse library compiled to WebAssembly, a file of about 44 KB. simpulse is written in Blood.</p>
     <p>It was compared against SimPy 4.1.2. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, native build), one million customers took about 185 ms, against about 5.5 s in SimPy.</p>
     <p>The project is at an early stage. It has the event kernel, processes and a first-come-first-served resource. It does not yet have interrupts, priorities or stores.</p>
   </div>

@@ -267,7 +267,7 @@ function showVerdict({ customers, wakes, ms, oracleMismatches }) {
     ? `All ${formatCount(customers)} waiting times equal the exact Kiefer-Wolfowitz recursion`
     : `Check failed: ${formatCount(oracleMismatches)} of ${formatCount(customers)} waiting times differ from the exact Kiefer-Wolfowitz recursion`;
   verdict.replaceChildren(verdictIcon(passed), text);
-  setText('speed', `${formatCount(customers)} customers, ${formatCount(wakes)} wakes, simulated in ${formatMilliseconds(ms)} ms`);
+  setText('speed', `${formatCount(customers)} customers, ${formatCount(wakes)} wakes, simulated and checked in ${formatMilliseconds(ms)} ms`);
 }
 
 function verdictIcon(passed) {

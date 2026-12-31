@@ -3,6 +3,7 @@
 // The unit tests need only node. The browser tests drive a headless Chrome over
 // its debugging protocol; without Chrome they are skipped, and the run says so.
 //   CHROME=path     use this Chrome
+//   CHROME_FLAGS    extra flags for it, separated by spaces (CI passes --no-sandbox)
 //   LAB_SHOTS=dir   also save screenshots into this directory
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -221,6 +222,7 @@ async function startChrome() {
   const profile = await mkdtemp(join(tmpdir(), 'lab-chrome-'));
   const chrome = spawn(CHROME, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    ...(process.env.CHROME_FLAGS ?? '').split(' ').filter(Boolean),
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--hide-scrollbars', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   const exited = new Promise((resolve) => chrome.once('exit', resolve));
@@ -351,7 +353,7 @@ browserTest('the page loads, runs and shows every result without errors or outsi
       assert.match(await page.text(id), /^[<>]?[\d.,]+%?$/, id);
     }
     assert.equal(await page.text('verdict'), 'All 10,000 waiting times equal the exact Kiefer-Wolfowitz recursion');
-    assert.match(await page.text('speed'), /^10,000 customers, [\d,]+ wakes, simulated in [\d.,]+ ms$/);
+    assert.match(await page.text('speed'), /^10,000 customers, [\d,]+ wakes, simulated and checked in [\d.,]+ ms$/);
     assert.equal(await page.text('mean-wait-theory'), `Theory: ${formatQuantity(erlangC({ servers: 3, arrivalRate: 2.5, serviceRate: 1 }).meanWait)}`);
     assert.ok((await page.evaluate(`document.querySelectorAll('#histogram .bar').length`)) > 10);
     assert.equal(await page.evaluate(`document.querySelectorAll('#in-system .line').length`), 2);
