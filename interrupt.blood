@@ -109,8 +109,9 @@ priv fn wake_of(blow: Blow) -> Wake {
 /// It can also be called from outside, between two runs. The event is made at once then, and a
 /// process that has not started yet never does.
 ///
-/// A process that never calls this counts as alive: it can be interrupted, and whoever waits for
-/// its end waits for ever.
+/// A process that has finished and does not call this counts as alive: it can be interrupted, whoever
+/// waits for its end waits for ever, and its memory is not used again before the run is over, even if
+/// `Process.closes_quietly` is `true`. Nothing else is different: times, order and counts stay the same.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
     // As `detach` and `need_end` do, but the record is looked up only once.
