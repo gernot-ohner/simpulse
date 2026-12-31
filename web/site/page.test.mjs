@@ -657,6 +657,21 @@ const SHOWN = `(() => {
 const ADDRESS_RESTS = 450; // longer than the quiet period of the address
 const OVERFLOW = `document.documentElement.scrollWidth - document.documentElement.clientWidth`;
 
+// The page names fonts a visitor may not have: its headings are set in a narrow face that
+// only some systems carry, and its text in the system's own. This puts every text in one
+// of the widest common faces before the page loads, so that a layout which only fits in the
+// fonts of the machine the tests run on does not pass. (Verdana on macOS and Windows; where
+// it is missing, DejaVu Sans is as wide.)
+const WIDE_FONT = `{
+  const add = () => {
+    const style = document.createElement('style');
+    style.textContent = '*, *::before, *::after { font-family: Verdana, "DejaVu Sans", sans-serif !important; }';
+    document.documentElement.append(style);
+  };
+  if (document.documentElement) add();
+  else new MutationObserver((_, observer) => { if (document.documentElement) { observer.disconnect(); add(); } }).observe(document, { childList: true });
+}`;
+
 let chrome;
 let server;
 let site;
@@ -1023,15 +1038,15 @@ browserTest('waits in the staffing table share one unit, so that they can be com
   }));
 
 browserTest('the average wait stands out on the board, and the column has one right edge', async () => {
-  for (const [width, height] of [[375, 812], [800, 1000], [1280, 800]]) {
-    await withPage('/', { width, height }, async (page) => {
+  for (const [width, height, wide] of [[375, 812], [800, 1000], [1280, 800], [375, 812, true], [800, 1000, true]]) {
+    await withPage('/', { width, height, before: wide ? WIDE_FONT : '' }, async (page) => {
       await page.settled();
       await page.evaluate(`document.querySelector('[data-step="1"]').click()`);
       await page.settled();
       const sizes = await page.evaluate(`['mean-wait', 'waited', 'utilisation'].map((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize))`);
       assert.ok(sizes[0] > Math.max(sizes[1], sizes[2]), `${width}: ${sizes}`);
       const edges = await page.evaluate(`['.proof', '#staffing', '#in-system', '#numbers-table'].map((q) => document.querySelector(q).getBoundingClientRect().right)`);
-      assert.ok(Math.max(...edges) - Math.min(...edges) < 1, `${width}: right edges ${edges}`);
+      assert.ok(Math.max(...edges) - Math.min(...edges) < 1, `${width}${wide ? ' in a wide font' : ''}: right edges ${edges}`);
       const slider = await page.evaluate(`document.getElementById('moment').offsetWidth`);
       assert.ok(slider >= 300, `${width}: the moment slider is ${slider} px long`);
     });
@@ -1396,11 +1411,11 @@ browserTest('without JavaScript the page says what it needs', () =>
   }));
 
 browserTest('nothing overflows, on a phone or a desktop, in either colour scheme', async () => {
-  for (const [width, height] of [[320, 640], [375, 812], [1280, 800], [800, 1000]]) {
-    for (const dark of [false, true]) {
-      await withPage('/', { width, height, dark }, async (page) => {
+  for (const [width, height, wide] of [[320, 640], [375, 812], [1280, 800], [800, 1000], [320, 640, true], [375, 812, true], [800, 1000, true]]) {
+    for (const dark of wide ? [false] : [false, true]) {
+      await withPage('/', { width, height, dark, before: wide ? WIDE_FONT : '' }, async (page) => {
         await page.settled();
-        const name = `${width}x${height}-${dark ? 'dark' : 'light'}`;
+        const name = `${width}x${height}-${dark ? 'dark' : 'light'}${wide ? '-wide-font' : ''}`;
         if (SHOTS) await sleep(300); // let the results fade in
         assert.ok((await page.evaluate(OVERFLOW)) <= 0, `${name} scrolls sideways`);
         await page.shot(name);
