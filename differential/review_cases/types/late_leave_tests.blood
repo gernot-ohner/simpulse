@@ -1,0 +1,91 @@
+namespace differential
+
+// late_leave.py is the same model in SimPy. The kernel has long used the record of the first lost
+// request for others when the process gives that request up.
+
+priv enum Late {
+    // Loses a request in each of twelve rounds, and gives the first one up at 30.
+    Loser { asks: Vec<simpulse.Ticket> },
+    // Takes the unit from it in each round.
+    Winner { left: u64 },
+    // Asks at `at` with this priority, works for 20 if it is `low`, and leaves.
+    User { low: bool, at: f64 },
+    // Gives up after 2, and never preempts.
+    Polite { ask: Option<simpulse.Ticket> },
+}
+
+priv linear struct Guest { part: Late, unit: Option<simpulse.Unit> }
+
+impl simpulse.Process for Guest {
+    fn step(move g: Guest, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Guest>) -> Guest {
+        let r = sim.resource_at(0)
+        let Guest { part, unit } = move g
+        if wake is .Granted { .. } { let_go(mut sim, std.mem.replace(mut unit, sim.collect())) }
+        let next = match move part {
+            .Loser { asks } => {
+                if sim.now() == 30.0 {
+                    sim.observe(4, if sim.leave(asks[0]) { 1.0 } else { 0.0 })
+                } else if wake is .Preempted { .. } {
+                    sim.hold(pid, if asks.len() == 12 { 30.0 - sim.now() } else { 1.0 })
+                } else {
+                    asks.push(sim.request_with(r, pid, 9, true))
+                }
+                Late.Loser { asks }
+            }
+            .Winner { left } => {
+                if wake is .Granted { .. } {
+                    let_go(mut sim, std.mem.replace(mut unit, .None))
+                    sim.hold(pid, 1.0)
+                } else if left > 0 {
+                    sim.request_with(r, pid, 0, true)
+                    left -= 1
+                }
+                Late.Winner { left }
+            }
+            .User { low, at } => {
+                match wake {
+                .Start => { sim.hold(pid, at) }
+                .Held { .. } => { if unit is .None { sim.request_with(r, pid, if low { 5 } else { 1 }, true) } }
+                .Granted { .. } => {
+                    sim.observe(if low { 1 } else { 3 }, 0.0)
+                    if low { sim.hold(pid, 20.0) } else { let_go(mut sim, std.mem.replace(mut unit, .None)) }
+                }
+                .Preempted { .. } => {
+                    sim.observe(2, 0.0)
+                    let_go(mut sim, std.mem.replace(mut unit, .None))
+                }
+                _ => {}
+                }
+                Late.User { low, at }
+            }
+            .Polite { ask } => {
+                if wake is .Start { sim.hold(pid, 21.0) } else if ask is .Some(t) { sim.cancel(t) } else {
+                    ask = .Some(sim.request_with(r, pid, 0, false))
+                    sim.hold(pid, 2.0)
+                }
+                Late.Polite { ask }
+            }
+        }
+        Guest { part: next, unit }
+    }
+
+    fn close(move g: Guest, pid: u64, mut sim: simpulse.Sim) {
+        let Guest { part: _, unit } = move g
+        let_go(mut sim, move unit)
+    }
+}
+
+test "a request that was lost long ago can still be given up, and serves the queue" {
+    let m = simpulse.Model.new<Guest>()
+    m.sim.add_preemptive_resource(1)
+    m.spawn(Guest { part: Late.Loser { asks: [] }, unit: .None })
+    m.spawn(Guest { part: Late.Winner { left: 12 }, unit: .None })
+    m.spawn(Guest { part: Late.User { low: true, at: 20.0 }, unit: .None })
+    m.spawn(Guest { part: Late.Polite { ask: .None }, unit: .None })
+    m.spawn(Guest { part: Late.User { low: false, at: 22.0 }, unit: .None })
+    m.run()
+    let log = ""
+    for o in simpulse.Model.finish(move m)?.observations { log.push("${o.key}@${o.time} ") }
+    // `low` works from 20 to 30 and is preempted by `pushy`; the request is given up in between.
+    assert log == "1@20.0 4@30.0 2@30.0 3@30.0 "
+}

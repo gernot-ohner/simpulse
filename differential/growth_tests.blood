@@ -2,86 +2,140 @@ namespace differential
 
 // The memory of long runs. Each model does the same thing in every time unit with only a few
 // things alive at once, and the test counts the bytes that the kernel asks for in 20,000 rounds
-// after a warm-up. OPEN-18 of docs/spec.md lists what these loops cost before records were used
-// again.
+// after a warm-up. The number beside each loop is what it was before its records were used again.
 
 @derive(Copy)
 priv enum Loop {
-    // `wait(s) | timeout`, where nobody fires the signal.
+    // `wait(s) | timeout`, where nobody fires the signal. 6,881,344 bytes.
     LostWait,
-    // Waits for a signal that nobody fires, and is interrupted.
+    // Waits for a signal that nobody fires, and is interrupted. 3,932,192.
     BrokenWait,
-    // The same with the end of a process.
+    // The same with the end of a process. 3,932,192.
     BrokenAwait,
-    // A long hold that is cancelled at once.
+    // A long hold that is cancelled at once. 2,457,632.
     CancelledHold,
-    // A condition whose member is cancelled, and not the condition.
+    // A condition whose member is cancelled, and not the condition. 2,949,152.
     Hollow,
-    // A signal for each round, with the same value or with a value of its own.
+    // A signal for each round, with the same value or with a value of its own. 1,966,112.
     Signals { distinct: bool },
-    // A child for each round, which ends.
+    // A child for each round, which ends. 7,372,896.
     Children,
+    // Operation number `what` is cancelled in a line that does not move. 3,932,224 to 5,406,784, and
+    // nothing for a resource with priorities.
+    Blocked { what: u64, last: Option<simpulse.Ticket> },
 }
 
-@derive(Copy)
-priv enum Member {
+priv linear enum Member {
     Looping { loop_of: Loop, s: simpulse.SignalId, peer: u64 },
     // Interrupts process `victim` in every round.
     Pest { victim: u64 },
     Child,
     Idle,
+    // Takes both units and is the first in all other lines that `Loop.Blocked` joins.
+    Hog { a: Option<simpulse.Unit>, b: Option<simpulse.Unit> },
+}
+
+priv const NOBODYS: simpulse.Item = simpulse.Item { key: 0.0, handle: 0 }
+
+// Does one round, and returns what the next one is to do.
+priv fn round(loop_of: Loop, s: simpulse.SignalId, peer: u64, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Member>) -> Loop {
+    match loop_of {
+        .LostWait => { sim.any_of(pid, [sim.wait(s, pid), sim.hold(pid, 1.0)]) }
+        .BrokenWait => { sim.wait(s, pid) }
+        .BrokenAwait => { sim.await_end(peer, pid) }
+        .CancelledHold => {
+            sim.cancel(sim.hold(pid, 1000000000.0))
+            sim.hold(pid, 1.0)
+        }
+        .Hollow => {
+            let h = sim.hold(pid, 2.0)
+            sim.any_of(pid, [h])
+            sim.cancel(h)
+            sim.hold(pid, 1.0)
+        }
+        .Signals { distinct } => {
+            let next = sim.add_signal()
+            sim.fire(next, if distinct { sim.now() } else { 1.0 })
+            sim.hold(pid, 1.0)
+        }
+        .Children => {
+            sim.spawn(mut born, Member.Child)
+            sim.hold(pid, 1.0)
+        }
+        .Blocked { what, last } => {
+            if last is .Some(t) { sim.cancel(t) }
+            let t = match what {
+                0 => sim.request(sim.resource_at(0), pid),
+                1 => sim.fill(sim.container_at(0), 1.0, pid),
+                2 => sim.draw(sim.container_at(1), 1.0, pid),
+                3 => sim.put(sim.store_at(0), NOBODYS, pid),
+                4 => sim.get(sim.store_at(1), pid),
+                _ => sim.request_with(sim.resource_at(1), pid, 5, false)
+            }
+            sim.hold(pid, 1.0)
+            return Loop.Blocked { what, last: .Some(t) }
+        }
+    }
+    loop_of
 }
 
 impl simpulse.Process for Member {
     fn step(move p: Member, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Member>) -> Member {
-        match p {
-            .Looping { loop_of, s, peer } => {
-                match loop_of {
-                    .LostWait => { sim.any_of(pid, [sim.wait(s, pid), sim.hold(pid, 1.0)]) }
-                    .BrokenWait => { sim.wait(s, pid) }
-                    .BrokenAwait => { sim.await_end(peer, pid) }
-                    .CancelledHold => {
-                        sim.cancel(sim.hold(pid, 1000000000.0))
-                        sim.hold(pid, 1.0)
-                    }
-                    .Hollow => {
-                        let h = sim.hold(pid, 2.0)
-                        sim.any_of(pid, [h])
-                        sim.cancel(h)
-                        sim.hold(pid, 1.0)
-                    }
-                    .Signals { distinct } => {
-                        let next = sim.add_signal()
-                        sim.fire(next, if distinct { sim.now() } else { 1.0 })
-                        sim.hold(pid, 1.0)
-                    }
-                    .Children => {
-                        sim.spawn(mut born, Member.Child)
-                        sim.hold(pid, 1.0)
-                    }
-                }
-                p
-            }
+        match move p {
+            .Looping { loop_of, s, peer } => Member.Looping { loop_of: round(loop_of, s, peer, pid, mut sim, mut born), s, peer },
             .Pest { victim } => {
                 if wake is .Held { .. } { sim.interrupt(victim, 0.0) }
                 sim.hold(pid, 1.0)
-                p
+                Member.Pest { victim }
             }
             .Child => {
                 sim.end(pid, 0.0)
-                p
+                Member.Child
             }
-            .Idle => p
+            .Idle => Member.Idle
+            .Hog { a, b } => {
+                if wake is .Start {
+                    sim.request(sim.resource_at(0), pid)
+                    sim.request(sim.resource_at(1), pid)
+                    sim.fill(sim.container_at(0), 2.0, pid)
+                    sim.draw(sim.container_at(1), 2.0, pid)
+                    for _ in 0..2 { sim.put(sim.store_at(0), NOBODYS, pid) }
+                    sim.get(sim.store_at(1), pid)
+                }
+                if wake is .Granted { .. } {
+                    if a is .None { let_go(mut sim, std.mem.replace(mut a, sim.collect())) } else { let_go(mut sim, std.mem.replace(mut b, sim.collect())) }
+                }
+                Member.Hog { a, b }
+            }
         }
     }
 
-    fn close(move p: Member, pid: u64, mut sim: simpulse.Sim) {}
+    fn close(move p: Member, pid: u64, mut sim: simpulse.Sim) {
+        match move p {
+            .Looping { .. } => {}
+            .Pest { .. } => {}
+            .Child => {}
+            .Idle => {}
+            .Hog { a, b } => {
+                let_go(mut sim, move a)
+                let_go(mut sim, move b)
+            }
+        }
+    }
 }
 
 // How many bytes the heap has given out in rounds 2,001 to 22,000.
 priv fn growth(loop_of: Loop) -> u64 fails { simpulse.ModelError } {
     let m = simpulse.Model.new<Member>()
     let s = m.sim.add_signal()
+    m.sim.add_resource(1)
+    m.sim.add_priority_resource(1)
+    // Full, empty, full and empty.
+    m.sim.add_container(1.0, 1.0)
+    m.sim.add_container(1.0, 0.0)
+    m.sim.add_store(1)
+    m.sim.add_store(1)
+    m.spawn(Member.Hog { a: .None, b: .None })
     let peer = m.spawn(Member.Idle)
     let me = m.spawn(Member.Looping { loop_of, s, peer })
     if loop_of is .BrokenWait || loop_of is .BrokenAwait { m.spawn(Member.Pest { victim: me }) }
@@ -99,3 +153,8 @@ priv const SLACK: u64 = 4096
 
 @tag("native-only")
 test "a long hold that is cancelled leaves nothing behind" { assert growth(.CancelledHold)? <= SLACK }
+
+@tag("native-only")
+test "an operation that is cancelled in a line that does not move leaves nothing behind" {
+    for what in 0..6 { assert growth(.Blocked { what, last: .None })? <= SLACK }
+}
