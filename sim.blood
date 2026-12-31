@@ -336,7 +336,7 @@ priv fn fault(mut sim: Sim, e: ModelError) {
 
 /// Keeps a list of numbers that processes read with `sim.series_value`: arrival times, service
 /// times, a routing table. Lists belong here and not in the state of a process: a state is taken
-/// apart with `match move` on every wake, and Blood 0.0.28 then copies every owned field except
+/// apart with `match move` on every wake, and Blood 0.0.29 then copies every owned field except
 /// the one bound last in the pattern.
 pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
     sim.series.push(values)

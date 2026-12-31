@@ -176,10 +176,17 @@ priv fn part(nodes: Vec<Node>, j: u64) -> Vec<Node> {
     out
 }
 
+// How `settle` deals with the nodes: whether the process has been told, and whether the other
+// operations are cancelled.
+@derive(Copy)
+priv struct Settling { told: bool, drop: bool }
+
 // Deals with everything that is not in the tree of node `spare`. If the process has been `told`,
 // it collects what has come. It leaves the other requests, and if `drop` cancels the other
 // operations. `got` is the item that the wake has brought.
-priv fn settle(nodes: Vec<Node>, spare: u64, told: bool, drop: bool, got: Option<simpulse.Item>, at: u64, mut units: Vec<simpulse.Unit>, mut sim: simpulse.Sim) {
+priv fn settle(nodes: Vec<Node>, spare: u64, how: Settling, got: Option<simpulse.Item>, at: u64, mut units: Vec<simpulse.Unit>, mut sim: simpulse.Sim) {
+    let told = how.told
+    let drop = how.drop
     for i in 0..nodes.len() {
         if spare < nodes.len() && i >= nodes[spare].first && i <= spare { continue }
         let n = nodes[i]
@@ -242,7 +249,7 @@ priv fn tie(move p: Knotter, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Si
             let k = draw(mut g, nodes.len() + 1)
             let drop = draw(mut g, 2) == 0
             if bare { k = nodes.len() }
-            settle(nodes, k, false, drop, got, at, mut units, mut sim)
+            settle(nodes, k, Settling { told: false, drop }, got, at, mut units, mut sim)
             if k < nodes.len() { kept.push(part(nodes, k)) }
         } else if cause == 2 && !bare {
             sim.hold(pid, draw(mut g, 3).to_f64())
@@ -253,7 +260,7 @@ priv fn tie(move p: Knotter, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Si
                 let j = draw(mut g, nodes.len())
                 if j + 1 < nodes.len() {
                     jot(at, TURNS, 0, 3, j, mut sim)
-                    settle(nodes, j, false, draw(mut g, 2) == 0, .None, at, mut units, mut sim)
+                    settle(nodes, j, Settling { told: false, drop: draw(mut g, 2) == 0 }, .None, at, mut units, mut sim)
                     nodes = part(nodes, j)
                 }
             }
@@ -270,14 +277,14 @@ priv fn tie(move p: Knotter, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Si
             let drop = draw(mut g, 2) == 0
             if j + 1 < nodes.len() && nodes[j].kind >= ON_ANY && !sim.happened(nodes[j].t) {
                 jot(at, TURNS, 0, 1, j, mut sim)
-                settle(nodes, j, true, drop, got, at, mut units, mut sim)
+                settle(nodes, j, Settling { told: true, drop }, got, at, mut units, mut sim)
                 nodes = part(nodes, j)
                 if !sim.rejoin(nodes[nodes.len() - 1].t) { jot(at, TAKEN, 0, 4, j, mut sim) }
                 return Knotter { g, left, rank, others, wakes, mode: 1, nodes, kept, units }
             }
             let k = draw(mut g, nodes.len() + 1)
             if k < nodes.len() && !is_plain(nodes, k, sim) { k = nodes.len() }
-            settle(nodes, k, true, drop, got, at, mut units, mut sim)
+            settle(nodes, k, Settling { told: true, drop }, got, at, mut units, mut sim)
             if k < nodes.len() { kept.push(part(nodes, k)) }
         }
         told = false
@@ -322,7 +329,7 @@ priv fn tie(move p: Knotter, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Si
         }
         if !back { break }
     }
-    for tree in kept { settle(tree, tree.len(), false, false, .None, at, mut units, mut sim) }
+    for tree in kept { settle(tree, tree.len(), Settling { told: false, drop: false }, .None, at, mut units, mut sim) }
     while units.len() > 0 { give_last(mut units, at, mut sim) }
     sim.end(pid, 0.0)
     Knotter { g, left, rank, others, wakes, mode: 0, nodes: [], kept: [], units }

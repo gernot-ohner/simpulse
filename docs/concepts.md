@@ -16,7 +16,7 @@ A process is a value of the model's own type, usually an enum with one variant p
 - `in_use`, `queue_len`, `level`, `stored`, `has_ended` and `end_value` take the simulation state as `mut`, because a resource, container, store or process that the model does not have is a model error.
 - The index in a `ResourceId`, `ContainerId` or `StoreId` is private. `r.number()` gives the number of a resource, for a table in a series for example, and `sim.resource_at(n)` is the way back. `container_at` and `store_at` do the same for the other two.
 - Time is `f64` in the process layer. Integer ticks exist only in `Calendar<T>`.
-- Keep lists out of process states. When Blood 0.0.28 takes such a state apart with `match move`, it copies every owned field except the one bound last in the pattern, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead. `spike/copies` has the smallest case.
+- Keep lists out of process states. When Blood 0.0.29 takes such a state apart with `match move`, it copies every owned field except the one bound last in the pattern, which makes a run quadratic. `sim.add_series` stores lists of numbers in the simulation state instead. `spike/copies` has the smallest case.
 
 [Section 3.5 of the spec](spec.md#35-resources) has the whole process, the reasons for these rules and the list of model errors.
 
