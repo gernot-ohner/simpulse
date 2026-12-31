@@ -380,8 +380,8 @@ test('every number in the introduction is checked against the example, the bench
   const prose = story.replace(textOf('<table class="mapping"', '</table>'), '');
   assert.doesNotMatch(facts.reduce((text, fact) => text.replaceAll(new RegExp(fact, 'gi'), ''), prose), /\d/);
   const header = textOf('<header', '</header>');
-  assert.match(header, /SimPy, rewritten in Blood\./);
-  assert.match(header, /discrete-event simulation library/);
+  assert.match(textOf('<h1>', '</h1>'), /Same events\. Faster runs\./);
+  assert.match(textOf('<p class="what">', '</p>'), /discrete-event simulation library written in Blood\. It keeps SimPy’s event order/);
   assert.match(header, /million-customer queue 42 times faster/);
   const status = await readFile(join(SITE, '../../docs/status.md'), 'utf8');
   assert.match(status, /SimPy 4\.1\.2/);
