@@ -11,18 +11,23 @@ priv struct Pending<T: Time + std.Copy + std.Storable> {
     stop: bool,
 }
 
-/// A second implementation of the event list, for checking `Calendar` against.
+/// For testing simpulse only: a second, slow implementation of the event list, with which
+/// `Calendar` is compared. Its functions do what those of `Calendar` with the same names do.
 pub struct Reference<T: Time + std.Copy + std.Storable> {
+    /// The current simulated time.
     pub now: T,
+    /// Records each executed event once it has been started with `trace.start()`.
     pub trace: Trace<T>,
     priv next_seq: u64,
     priv list: Vec<Pending<T>>,
 }
 
+/// An empty event list at time zero, as `Calendar.new`.
 pub fn Reference.new<T: Time + std.Copy + std.Storable>() -> Reference<T> {
     Reference { now: Time.zero<T>(), trace: Trace.new(), next_seq: 0, list: Vec.new() }
 }
 
+/// Schedules an event `delay` after the current time, as `Calendar.schedule`.
 pub fn Reference.schedule<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, delay: T, priority: Priority, target: u64, tag: u64) -> EventId fails { BadDelay } {
     match Time.after<T>(r.now, delay) {
         .Some(time) => r.add(Event { time, priority, seq: r.next_seq, target, tag }, false),
@@ -30,6 +35,7 @@ pub fn Reference.schedule<T: Time + std.Copy + std.Storable>(mut r: Reference<T>
     }
 }
 
+/// Sets a stop at `time`, as `Calendar.stop_at`.
 pub fn Reference.stop_at<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, time: T) -> EventId fails { InPast } {
     if Time.before<T>(time, r.now) { fail InPast {} }
     r.add(Event { time, priority: Priority.Urgent, seq: r.next_seq, target: 0, tag: 0 }, true)
@@ -41,6 +47,7 @@ priv fn Reference.add<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, ev
     EventId { seq: event.seq, slot: 0, stop }
 }
 
+/// Cancels a pending event, as `Calendar.cancel`. Returns whether there was one to cancel.
 pub fn Reference.cancel<T: Time + std.Copy + std.Storable>(mut r: Reference<T>, id: EventId) -> bool {
     for i in 0..r.list.len() {
         if r.list[i].event.seq == id.seq {
@@ -77,6 +84,7 @@ priv fn Reference.remove<T: Time + std.Copy + std.Storable>(mut r: Reference<T>,
     try r.list.swap_remove(i)
 }
 
+/// Executes the next event, as `Calendar.step`.
 pub fn Reference.step<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) -> Step<T> {
     let i = match r.first() {
         .Some(i) => i,
@@ -94,6 +102,7 @@ pub fn Reference.step<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) ->
     }
 }
 
+/// The event that `step` would execute next, as `Calendar.peek`.
 pub fn Reference.peek<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) -> Option<Event<T>> {
     match r.first() {
         .Some(i) => if r.list[i].stop { .None } else { .Some(r.list[i].event) },
@@ -101,6 +110,7 @@ pub fn Reference.peek<T: Time + std.Copy + std.Storable>(mut r: Reference<T>) ->
     }
 }
 
+/// The number of events pending, as `Calendar.len`.
 pub fn Reference.len<T: Time + std.Copy + std.Storable>(r: Reference<T>) -> u64 {
     let n = 0
     for p in r.list {

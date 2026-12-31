@@ -3,8 +3,11 @@ namespace simpulse
 /// One line of the trace: an executed event, or something a higher layer did at that event.
 @derive(Copy, Eq, Show)
 pub struct Record<T: Time + std.Copy + std.Storable> {
+    /// When the event happened.
     pub time: T,
+    /// Its place among the events of the same time.
     pub priority: Priority,
+    /// Its position in the order of scheduling, counted from zero.
     pub seq: u64,
     /// What happened. The kernel writes the event's tag here.
     pub kind: u64,
@@ -12,16 +15,19 @@ pub struct Record<T: Time + std.Copy + std.Storable> {
     pub process: u64,
     /// The resource concerned, if any.
     pub resource: Option<u64>,
+    /// A further number that depends on `kind`.
     pub detail: u64,
 }
 
-/// The trace sink: a list of records that is off until `start` is called, so that a run
-/// which does not want a trace pays one comparison per event.
+/// A log of every event of a run, off until `start` is called: `m.sim.trace.start()` before the
+/// run, and `report.trace` has the text after it. While it is off, a run pays one comparison per
+/// event.
 pub struct Trace<T: Time + std.Copy + std.Storable> {
     priv on: bool,
     priv records: Vec<Record<T>>,
 }
 
+/// An empty trace that is off. A `Model` and a `Calendar` have one already.
 pub fn Trace.new<T: Time + std.Copy + std.Storable>() -> Trace<T> {
     Trace { on: false, records: Vec.new() }
 }

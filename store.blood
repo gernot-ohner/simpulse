@@ -6,25 +6,34 @@ namespace simpulse
 // A store has two queues, one of puts and one of gets, and all it does is scan them. A call
 // scans the queue it joins; the event of a served operation scans the other one.
 
-/// Names a store of a model. A call with one that the model does not have is the model error
-/// `UnknownStore`.
+/// Names a store, as `sim.add_store` returns it, where SimPy passes the `Store` object around. It
+/// can be copied into every state that needs it. A call with one that the model does not have is
+/// the model error `UnknownStore`.
 @derive(Copy, Eq, Show)
 pub struct StoreId { priv index: u64 }
 
-/// What a store holds. `handle` is for the model, for example an index into a table of its
-/// own. `key` is what a filter looks at and what a priority store orders by, smaller first.
-/// It should not be NaN, which no filter but `Filter.Any` admits and which spoils the order of
-/// a priority store.
+/// What a store holds: two numbers, where a SimPy store takes any object. A plain store looks at
+/// neither. A `key` should not be NaN, which no filter but `Filter.Any` admits and which spoils
+/// the order of a priority store.
 @derive(Copy, Eq, Show)
-pub struct Item { pub key: f64, pub handle: u64 }
+pub struct Item {
+    /// What a filter looks at and what a priority store orders by, smaller first.
+    pub key: f64,
+    /// For the model, for example an index into a table of its own.
+    pub handle: u64,
+}
 
-/// Which items a process takes from a filter store. Keys are compared exactly.
+/// Which items a process takes from a filter store, in place of the function that SimPy's
+/// `store.get(filter)` takes. Keys are compared exactly.
 @derive(Copy, Eq, Show)
 pub enum Filter {
+    /// Every item.
     Any,
+    /// Items with this key.
     KeyIs { key: f64 },
-    /// Both ends belong to the range.
+    /// Items with a key from `low` to `high`, both included.
     KeyBetween { low: f64, high: f64 },
+    /// Items with this handle.
     HandleIs { handle: u64 },
 }
 
@@ -58,18 +67,20 @@ priv struct Offer { slot: u64, item: Item }
 @derive(Copy)
 priv struct Wish { slot: u64, filter: Filter }
 
-/// Adds a store for at most `capacity` items, which leave in the order in which they came.
-/// `std.u64.MAX` stands for no limit. A store without room is a model error, here and for the
-/// other two kinds.
+/// Adds a store for at most `capacity` items, which leave in the order in which they came, SimPy's
+/// `Store(env, capacity)`. `std.u64.MAX` stands for no limit. A store without room is a model
+/// error, here and for the other two kinds.
 pub fn Sim.add_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Plain, capacity) }
 
-/// Adds a store from which processes can take the items they choose, with `sim.get_where`. A
-/// process that finds no item that suits it does not keep the others waiting.
+/// Adds a store from which processes can take the items they choose, with `sim.get_where`, SimPy's
+/// `FilterStore(env, capacity)`. A process that finds no item that suits it does not keep the
+/// others waiting.
 pub fn Sim.add_filter_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Filtering, capacity) }
 
-/// Adds a store that hands out the item with the smallest key. Items with equal keys leave in
-/// SimPy's order, which is not that of their arrival: five of them, a b c d e, leave as
-/// a c e b d. A model that needs the order of arrival makes the keys different.
+/// Adds a store that hands out the item with the smallest key, SimPy's `PriorityStore(env,
+/// capacity)`. Items with equal keys leave in SimPy's order, which is not that of their arrival:
+/// five of them, a b c d e, leave as a c e b d. A model that needs the order of arrival makes the
+/// keys different.
 pub fn Sim.add_priority_store(mut sim: Sim, capacity: u64) -> StoreId { new_store(mut sim, .Sorted, capacity) }
 
 priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
@@ -78,13 +89,16 @@ priv fn new_store(mut sim: Sim, kind: StoreKind, capacity: u64) -> StoreId {
     StoreId { index: sim.stores.len() - 1 }
 }
 
-/// Puts `item` into store `s` as soon as there is room, for process `pid`, which must be the
-/// running process. The process is woken with `Wake.Stored`. The items of waiting puts enter
-/// in the order of the calls, in a priority store too.
+/// Puts `item` into store `s` as soon as there is room, SimPy's `yield store.put(item)`: process
+/// `pid`, which must be the running process, is woken with `Wake.Stored`. The items of waiting
+/// puts enter in the order of the calls, in a priority store too.
+///
+/// If there is room, the item is in the store at once, before the process is woken. If not, it
+/// enters after an item has been taken, before the process that took it is woken.
 ///
 /// The ticket withdraws the put as long as the item is not in the store (`sim.cancel`, and
-/// `sim.leave` is the same). A put whose process was interrupted stays in the queue, and its
-/// item enters without the process hearing of it, unless it goes back with `sim.rejoin`.
+/// `sim.leave` is the same). A put whose process was interrupted stays in the queue, and its item
+/// enters without the process hearing of it, unless it goes back with `sim.rejoin`.
 pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) || !has_store(mut sim, s.index) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Store, s.index, pid)
@@ -93,21 +107,25 @@ pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
     ticket
 }
 
-/// Takes an item out of store `s` as soon as there is one, for process `pid`, which must be the
-/// running process: the oldest item, or from a priority store the one with the smallest key.
-/// The process is woken with `Wake.Got`, which has the item.
+/// Takes an item out of store `s` as soon as there is one, SimPy's `yield store.get()`: process
+/// `pid`, which must be the running process, is woken with `Wake.Got`, which has the item. It is
+/// the oldest item, or from a priority store the one with the smallest key.
 ///
-/// The ticket withdraws the get until it is served (`sim.cancel`, and `sim.leave` is the
-/// same). After that the item is out of the store, even if the process has not heard of it
-/// yet. If the process does not hear of it, because of an interrupt or because its condition is
-/// over, the item waits at the ticket for `sim.collect_item` until the process ends, as it stays
-/// with the get in SimPy. But it is dropped if the process has tried to cancel the get. That can happen when a time
-/// limit ends at the moment at which an item comes; `sim.cancel` returns `false` then.
+/// For a time limit make a `sim.hold` in the same step, as with `sim.request`. If the limit comes
+/// first, `sim.cancel` gives the get up, and a process that does nothing keeps its place in line.
+///
+/// The ticket withdraws the get until it is served (`sim.cancel`, and `sim.leave` is the same).
+/// After that the item is out of the store, even if the process has not heard of it yet. If the
+/// process does not hear of it, because of an interrupt or because its condition is over, the item
+/// waits at the ticket for `sim.collect_item` until the process ends, as it stays with the get in
+/// SimPy. But it is dropped if the process has tried to cancel the get. That can happen when a
+/// time limit ends at the moment at which an item comes; `sim.cancel` returns `false` then.
 pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, .Any, pid) }
 
-/// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is
-/// one. Otherwise like `Sim.get`, which is the same with `Filter.Any`. Any other filter is the
-/// model error `NoFilters` for a store of another kind, where SimPy has no such call.
+/// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is one,
+/// SimPy's `yield store.get(filter)`. Otherwise like `Sim.get`, which is the same with
+/// `Filter.Any`. Any other filter is the model error `NoFilters` for a store of another kind,
+/// where SimPy has no such call.
 pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Ticket {
     if !may_wait(mut sim, pid) || !has_store(mut sim, s.index) { return void_ticket(pid) }
     if filter != Filter.Any && sim.stores[s.index].kind != StoreKind.Filtering {
@@ -127,7 +145,10 @@ pub fn Sim.get_where(mut sim: Sim, s: StoreId, filter: Filter, pid: u64) -> Tick
     ticket
 }
 
-/// The number of items in store `s`.
+/// The number of items in store `s`, SimPy's `len(store.items)`. Items of puts that wait for room
+/// do not count. For its average over time, note it with `sim.observe` after each `sim.put` and
+/// `sim.get` and in each step that is woken with `Wake.Stored` or `Wake.Got`, and use
+/// `Report.time_weighted`.
 pub fn Sim.stored(mut sim: Sim, s: StoreId) -> u64 {
     if !has_store(mut sim, s.index) { return 0 }
     sim.stores[s.index].items.len() + sim.stores[s.index].sorted.len()
@@ -137,7 +158,8 @@ pub fn Sim.stored(mut sim: Sim, s: StoreId) -> u64 {
 /// as a series that says where each customer goes; `Sim.store_at` is the way back.
 pub fn StoreId.number(s: StoreId) -> u64 { s.index }
 
-/// The store with this number. If there is none, that is a model error.
+/// The store with this number, the way back from `StoreId.number`. If there is none, that is a
+/// model error.
 pub fn Sim.store_at(mut sim: Sim, number: u64) -> StoreId {
     let _ = has_store(mut sim, number)
     StoreId { index: number }
@@ -150,9 +172,10 @@ priv fn has_store(mut sim: Sim, index: u64) -> bool {
     false
 }
 
-/// The item that a get in a condition has brought. `.None` if it has not happened yet, or the
-/// item has been collected already. An item that the process does not collect in the step in
-/// which it hears that the condition is met is gone. The ticket of another process is a model error.
+/// Takes the item that a get in a condition (`sim.any_of`, `sim.all_of`) has brought; call it in
+/// the step that is woken with `Wake.Met`. `.None` if it has not happened yet, or the item has
+/// been collected already. An item that the process does not collect in the step in which it hears
+/// that the condition is met is gone. The ticket of another process is a model error.
 pub fn Sim.collect_item(mut sim: Sim, t: Ticket) -> Option<Item> {
     if !owns(mut sim, t) || !is_parked(sim, t) || sim.asks[t.slot].kind != AskKind.Get { return .None }
     unpark(mut sim, t.slot)

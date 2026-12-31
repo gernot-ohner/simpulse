@@ -1,24 +1,40 @@
 namespace simpulse
 
-/// A process: a value of a model's own type, usually an enum with one variant per waiting
-/// point. The kernel takes it out of its slot each time it is woken, passes it to `step`,
-/// and stores the state that `step` returns.
+/// A process, SimPy's generator function written as a state machine: a type of the model's own,
+/// usually an enum with one variant for each `yield` at which it can be waiting. It is a `linear
+/// enum` if a variant holds a `Unit`. Each time it is woken, the kernel passes its state to `step`
+/// and keeps the state that `step` returns.
+///
+/// All processes of a model have this one type, so a source, its customers and a machine are
+/// variants of the same enum. `simpulse.Model` has a complete example.
+///
+/// There are no variables that all processes share. Whatever a SimPy program keeps in a global or
+/// in an object goes into the state of a process, or into `sim`: numbers for the statistics
+/// (`sim.observe`), amounts and items (a container, a store), lists of numbers (`sim.add_series`).
+/// A process cannot draw from the random stream of another: let the source draw for its customers
+/// and give them the numbers when it spawns them.
 pub trait Process {
-    /// Reacts to `wake` and returns the next state. To be woken again the process has to
-    /// ask for it in this step, for example with `sim.hold`. `born` receives the processes
-    /// it creates with `sim.spawn`.
+    /// Reacts to `wake` and returns the next state. To be woken again the process has to ask for
+    /// it in this step, with `sim.hold`, `sim.request` or another call that returns a `Ticket`. In
+    /// its last step it calls `sim.end(pid, value)` and returns a variant such as `Done`. `pid` is
+    /// its own number, SimPy's `env.active_process`. `born` is there to be passed on to
+    /// `sim.spawn`.
     fn step(move p: Self, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Self>) -> Self;
-    /// Consumes a process when the model is finished, whether or not the process had
-    /// finished its work.
+    /// Consumes a process when the model is finished, whether or not the process had finished its
+    /// work. A state that holds a `Unit` gives it back here with `sim.release(move unit)`. For a
+    /// `linear enum` write an arm for every variant, `.Waiting { .. } => {}`: a `_` arm does not
+    /// compile.
     fn close(move p: Self, pid: u64, mut sim: Sim);
-    /// Whether nobody can tell when `close` is called for a process that has ended with
-    /// `sim.end`, because it does nothing then but consume the process. If so, the kernel does not
-    /// keep the states of such processes until the model is finished: it closes them during the
-    /// run, at a time that is not specified, and a model can create processes for ever.
+    /// Whether `close` does nothing for a process that has ended with `sim.end` but consume its
+    /// state. The default is `false`. Return `true` in a model that creates processes for ever:
+    /// the kernel then does not keep the states of ended processes until the model is finished,
+    /// but closes them during the run, at a time that is not specified.
     fn closes_quietly() -> bool { false }
 }
 
-/// What a finished model leaves behind.
+/// What a finished model leaves behind: the end time, a few counts, and all that was noted with
+/// `sim.observe`. `report.tally(key, from)` summarises a number per customer, such as a wait, and
+/// `report.time_weighted(key, initial, from)` a quantity over time, such as the length of a queue.
 pub struct Report {
     /// The time at which the model was finished.
     pub now: f64,
@@ -32,13 +48,96 @@ pub struct Report {
     /// that a preemption had taken away before is not counted. A unit that was granted and not
     /// yet delivered when the run stopped is held by nobody and is not counted.
     pub units_reclaimed: u64,
+    /// Everything that was noted with `sim.observe`, in order.
     pub observations: Vec<Observation>,
     /// The canonical text of the trace; empty unless the trace was started.
     pub trace: str,
 }
 
-/// A simulation: its state and its processes. It ends with `Model.finish`.
+/// Start here (`blood show --docs simpulse.Model` prints a complete example): a simulation with
+/// its processes, SimPy's `Environment`. The steps are always the same: `Model.new`, add resources
+/// to `m.sim`, `m.spawn` the first processes, `m.run()` or `m.run_until(time)`, `Model.finish`,
+/// read the `Report`.
+///
+/// A model is linear and has to reach `Model.finish`, so nothing between `Model.new` and there may
+/// leave the function with `?`. Make distributions before `Model.new`. A function may build a
+/// model and return it.
+///
+/// An example with one clerk and 1000 customers. They come at random, one per unit of time on
+/// average, and the clerk needs a random time for each, 0.8 on average. The source draws both,
+/// because processes cannot share a stream of random numbers:
+///
+///     namespace app
+///
+///     const WAIT: u64 = 0
+///
+///     linear enum Bank {
+///         Source { clerk: simpulse.ResourceId, left: u64, gap: simpulse.Dist, gaps: simpulse.RngStream, service: simpulse.Dist, services: simpulse.RngStream },
+///         Customer { clerk: simpulse.ResourceId, service: f64 },
+///         Queued { arrived: f64, service: f64 },
+///         Served { unit: simpulse.Unit },
+///         Done,
+///     }
+///
+///     impl simpulse.Process for Bank {
+///         fn step(move p: Bank, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Bank>) -> Bank {
+///             match move p {
+///                 .Source { clerk, left, gap, gaps, service, services } => {
+///                     sim.spawn(mut born, move Bank.Customer { clerk, service: services.draw(service) })
+///                     if left == 1 {
+///                         sim.end(pid, 0.0)
+///                         return Bank.Done
+///                     }
+///                     sim.hold(pid, gaps.draw(gap))
+///                     Bank.Source { clerk, left: left - 1, gap, gaps, service, services }
+///                 }
+///                 .Customer { clerk, service } => {
+///                     sim.request(clerk, pid)
+///                     Bank.Queued { arrived: sim.now(), service }
+///                 }
+///                 .Queued { arrived, service } => match sim.collect() {
+///                     .Some(unit) => {
+///                         sim.observe(WAIT, sim.now() - arrived)
+///                         sim.hold(pid, service)
+///                         Bank.Served { unit }
+///                     }
+///                     .None => Bank.Queued { arrived, service }
+///                 }
+///                 .Served { unit } => {
+///                     sim.release(move unit)
+///                     sim.end(pid, 0.0)
+///                     Bank.Done
+///                 }
+///                 .Done => Bank.Done
+///             }
+///         }
+///
+///         fn close(move p: Bank, pid: u64, mut sim: simpulse.Sim) {
+///             match move p {
+///                 .Served { unit } => sim.release(move unit)
+///                 .Source { .. } => {}
+///                 .Customer { .. } => {}
+///                 .Queued { .. } => {}
+///                 .Done => {}
+///             }
+///         }
+///     }
+///
+///     pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.ModelError, simpulse.DistError } {
+///         let gap = simpulse.Dist.exponential(1.0)?
+///         let service = simpulse.Dist.exponential(0.8)?
+///         let streams = simpulse.RngStreams.new()
+///         let m = simpulse.Model.new<Bank>()
+///         let clerk = m.sim.add_resource(1)
+///         m.spawn(move Bank.Source { clerk, left: 1000, gap, gaps: streams.open(), service, services: streams.open() })
+///         m.run()
+///         let report = simpulse.Model.finish(move m)?
+///         let waits = report.tally(WAIT, 0.0)
+///         std.sys.Stdio.write_out("${waits.count()} served, mean wait ${waits.mean() ?? 0.0}\n")?
+///     }
 pub linear struct Model<P> {
+    /// The simulation state. Before the run, add resources, containers, stores and signals to it:
+    /// `m.sim.add_resource(2)`.
     pub sim: Sim,
     // The states of the processes, in the same places as their records in `Sim.lives` or in `Far.lives`.
     // One that is being stepped is not there.
@@ -53,11 +152,14 @@ pub linear struct Model<P> {
     priv born: Vec<P>,
 }
 
+/// An empty simulation at time 0, SimPy's `simpy.Environment()`. Name the type of the model's
+/// processes: `simpulse.Model.new<Bank>()`.
 pub fn Model.new<P: ?Discard>() -> Model<P> {
     Model { sim: new_sim(), procs: Vec.new_linear(), placed: 0, attic: Vec.new_linear(), born: Vec.new_linear() }
 }
 
-/// Adds a process, which starts at the current time. Returns its pid.
+/// Adds a process, SimPy's `env.process(..)`, and returns its pid. It starts at the current time,
+/// once the model runs. Inside a step it is `sim.spawn`.
 pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
     let pid = admit(mut m.sim)
     // Almost always its place is the end of the list. Otherwise `adopt` finds it later.
@@ -70,8 +172,11 @@ pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
     pid
 }
 
-/// Executes wakes until none is pending, a stop is reached, or the model makes an error.
-/// Returns how many it executed.
+/// Runs until nothing is left to happen, SimPy's `env.run()`, or until the model makes an error.
+/// Returns how many wakes it executed.
+///
+/// A model whose source never stops needs `Model.run_until`. SimPy's `run(until=event)` has no
+/// counterpart.
 pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
     if !m.born.is_empty_linear() { m.adopt() }
     // `sim.wait` may have been called for a signal that is over, outside a step.
@@ -84,9 +189,9 @@ pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
     }
 }
 
-/// Executes the wakes before `time` and leaves the clock at `time`. Normal wakes at exactly
-/// `time` stay pending, as in SimPy's `run(until=time)`. A `time` earlier than the clock is
-/// a model error.
+/// Runs up to `time` and leaves the clock there, SimPy's `env.run(until=time)`. Returns how many
+/// wakes it executed. Normal wakes at exactly `time` stay pending, as in SimPy, and a later call
+/// goes on from there. A `time` earlier than the clock is the model error `RunIntoPast`.
 pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, time: f64) -> u64 {
     let stop = m.sim.cal.stop_at(time) catch {
         InPast { .. } => {
@@ -487,8 +592,9 @@ priv fn reject_kept(mut sim: Sim, first: u64) {
     }
 }
 
-/// Ends the simulation: closes every process and reports. Fails with the model's first
-/// error, if it made one.
+/// Ends the simulation, closes every process and returns the `Report`: `simpulse.Model.finish(move
+/// m)?`. Fails with the first mistake that the model made, if it made one; until then nothing
+/// tells of it but `sim.failure`.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
     if !m.born.is_empty_linear() { m.adopt() }
     vacate(mut m)

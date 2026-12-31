@@ -1,9 +1,9 @@
 namespace simpulse
 
-/// Names something a process waits for: a hold, a request, an operation on a container or a
-/// store, a signal, the end of a process or
-/// a condition. A process may keep tickets in its state, compare them with the ticket in a
-/// wake, combine them (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`).
+/// Names something a process waits for, as a SimPy program keeps an event: a hold, a request, an
+/// operation on a container or a store, a signal, the end of a process or a condition. A process
+/// may keep tickets in its state, compare them with the ticket in a wake, combine them
+/// (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`, `sim.leave`).
 @derive(Copy, Eq, Show)
 pub struct Ticket {
     // The kind of the wait: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a
@@ -34,21 +34,21 @@ priv fn void_ticket(owner: u64) -> Ticket {
     Ticket { what: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
 }
 
-/// Withdraws a wait: it will not wake the process. Returns `false` if it is too late for
-/// that, and then nothing changes. The ticket of another process is a model error.
+/// Withdraws a wait, such as a time limit that is not needed any more, so that it does not wake
+/// the process; for a request this is SimPy's `request.cancel()`. Returns `false` if it is too
+/// late for that, and then nothing changes. The ticket of another process is a model error.
 ///
-/// A hold can be withdrawn until it is over, and leaves the event list. SimPy has no such
-/// call: there an abandoned timeout still happens and moves the clock.
+/// A hold can be withdrawn until it is over, and leaves the event list. SimPy has no such call:
+/// there an abandoned timeout still happens and moves the clock.
 ///
-/// A request can be withdrawn until it is granted; this is `request.cancel()` in SimPy. Once
-/// it is granted, even if the process has not heard of it yet, the unit is the process's
-/// own: the wake will come, and the process has to collect the unit and give it back. In
-/// SimPy such a unit is lost unless the program releases the request as well.
+/// A request can be withdrawn until it is granted. Once it is granted, even if the process has not
+/// heard of it yet, the unit is the process's own: the wake will come, and the process has to
+/// collect the unit and give it back. In SimPy such a unit is lost unless the program releases the
+/// request as well. `sim.leave` deals with both cases, so use that to give up a request.
 ///
-/// The wait for a signal or for the end of a process is taken out of the line, and a
-/// condition is dissolved without cancelling its members; the conditions in it live on. SimPy
-/// has neither call. What a condition has collected by then, the process has to collect or to
-/// leave in this step.
+/// The wait for a signal or for the end of a process is taken out of the line, and a condition is
+/// dissolved without cancelling its members; the conditions in it live on. SimPy has neither call.
+/// What a condition has collected by then, the process has to collect or to leave in this step.
 ///
 /// A process that has tried to cancel a request too late hears of the grant even if it was
 /// interrupted in a condition with it, and an item that nobody hears of is dropped after that.
@@ -72,27 +72,29 @@ priv fn cancel_wait(mut sim: Sim, t: Ticket) -> bool {
     true
 }
 
-/// Gives up a request whatever its state, as leaving the `with` block of a SimPy request
-/// does: `sim.cancel`, and if it is too late for that, the unit goes back, provided that the
-/// process has not collected it. In either case there is a release event, which serves the
-/// queue once, even if nothing was given back. The process is not woken for the request any
-/// more. Returns `false` if the unit has been collected or the request was given up before.
-/// For anything else this is `sim.cancel`.
+/// Gives up a request whatever its state, as leaving the block of SimPy's `with r.request() as
+/// req:` does; this is what a customer calls who runs out of patience. It is `sim.cancel`, and if
+/// it is too late for that, the unit goes back, provided that the process has not collected it. In
+/// either case there is a release event, which serves the queue once, even if nothing was given
+/// back. The process is not woken for the request any more. Returns `false` if the unit has been
+/// collected or the request was given up before. For anything else this is `sim.cancel`.
+///
+/// A unit that the process has collected goes back with `sim.release`.
 pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
     if kind_of(t) != ON_ASK { return sim.cancel(t) }
     if !owns(mut sim, t) { return false }
     leave_ask(mut sim, t)
 }
 
-/// Waits again for something the process was taken away from by an interrupt. Returns `false`
-/// if it is over; the process will not be woken for it and can go on in this step, as a
-/// SimPy process does that yields an event which has been processed. It then collects the units
-/// and items (`sim.collect_for`, `sim.collect_item`) in this step. A wait that the process
-/// was not taken away from simply goes on. The ticket of another process is a model error,
-/// and so is waiting after the end.
+/// Waits again for something the process was taken away from by an interrupt, as a SimPy process
+/// does that yields the same event once more. Returns `false` if it is over; the process will not
+/// be woken for it and can go on in this step, as in SimPy with an event that has been processed.
+/// It then collects the units and items (`sim.collect_for`, `sim.collect_item`) in this step. A
+/// wait that the process was not taken away from simply goes on. The ticket of another process is
+/// a model error, and so is waiting after the end.
 ///
-/// Going back to a signal means going to the end of the line. A process can go back to one
-/// member of a condition alone, and to the condition after that.
+/// Going back to a signal means going to the end of the line. A process can go back to one member
+/// of a condition alone, and to the condition after that.
 pub fn Sim.rejoin(mut sim: Sim, ticket: Ticket) -> bool {
     let t = ticket
     if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
