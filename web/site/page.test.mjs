@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { linearScale, nearestIndex, referenceLabelY, stillWaiting, tickLabels, ticksCovering, ticksUpTo, tickStep, valueAt } from './charts.js';
+import { linearScale, nearestIndex, referenceLabelY, runningMeanSummary, stillWaiting, tickLabels, ticksCovering, ticksUpTo, tickStep, valueAt } from './charts.js';
 import { formatPercent } from './format.js';
 import { lineCapacity, pointInLine } from './lane.js';
 import { BINS, loadEngine, POINTS } from './mock-engine.js';
@@ -116,6 +116,13 @@ test('slider stops: rising, in range, and every scenario sits on one', () => {
     const stops = serviceStops(settings.unit);
     near(stops[nearestStop(stops, 1 / settings.serviceRate)], 1 / settings.serviceRate);
   }
+});
+
+test('the running average says what it is the average of', () => {
+  const settled = runningMeanSummary({ runningMeanWait: [1, 2], customers: 2000 }, 3, 'min');
+  assert.match(settled, /^Each point is the average wait of all customers up to that one\. After 2,000 customers it is \S+ \S+; in theory it settles at \S+ \S+\.$/);
+  const overloaded = runningMeanSummary({ runningMeanWait: [1, 2], customers: 2000 }, null, 'min');
+  assert.match(overloaded, /^Each point is the average wait of all customers up to that one\. After 2,000 customers it is \S+ \S+\. In an overloaded queue it never settles\.$/);
 });
 
 test('a link carries the settings exactly', () => {
@@ -542,6 +549,8 @@ browserTest('the page loads, runs and shows every result without errors or outsi
     assert.equal(await page.evaluate(`document.querySelectorAll('#in-system .line').length`), 2);
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .line').length`), 1);
     assert.equal(await page.evaluate(`document.querySelectorAll('#running-mean .reference').length`), 1);
+    assert.equal(await page.evaluate(`document.getElementById('running-mean-summary').previousElementSibling.textContent`), 'The average wait as customers add up');
+    assert.match(await page.text('running-mean-summary'), /^Each point is the average wait of all customers up to that one\. After 10,000 customers it is /);
     assert.equal(await page.evaluate(`document.getElementById('mock-note').hidden`), engineFile !== 'mock-engine.js');
     assert.deepEqual(page.requests.filter((url) => !url.startsWith(site) && !url.startsWith('data:')), []);
     assert.deepEqual(page.problems, []);
