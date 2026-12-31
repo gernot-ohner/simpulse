@@ -91,9 +91,10 @@ pub fn Sim.put(mut sim: Sim, s: StoreId, item: Item, pid: u64) -> Ticket {
 ///
 /// The ticket withdraws the get until it is served (`sim.cancel`, and `sim.leave` is the
 /// same). After that the item is out of the store, even if the process has not heard of it
-/// yet. If the process never does, because of an interrupt or because its condition is over,
-/// the item is gone, as in SimPy. That can happen when a time limit ends at the moment at
-/// which an item comes; `sim.cancel` returns `false` then.
+/// yet. If the process does not hear of it, because of an interrupt or because its condition is
+/// over, the item waits at the ticket for `sim.collect_item` until the process ends, as it stays
+/// with the get in SimPy. But it is dropped if the process has tried to cancel the get. That can happen when a time
+/// limit ends at the moment at which an item comes; `sim.cancel` returns `false` then.
 pub fn Sim.get(mut sim: Sim, s: StoreId, pid: u64) -> Ticket { sim.get_where(s, .Any, pid) }
 
 /// Takes the oldest item that `filter` admits out of filter store `s`, as soon as there is
@@ -117,8 +118,8 @@ pub fn Sim.stored(sim: Sim, s: StoreId) -> u64 {
 }
 
 /// The item that a get in a condition has brought. `.None` if it has not happened yet, or the
-/// item has been collected already. An item that the process does not collect in the step
-/// after the condition is met is gone. The ticket of another process is a model error.
+/// item has been collected already. An item that the process does not collect in the step in
+/// which it hears that the condition is met is gone. The ticket of another process is a model error.
 pub fn Sim.collect_item(mut sim: Sim, t: Ticket) -> Option<Item> {
     if !owns(mut sim, t) || !is_parked(sim, t) || sim.asks[t.slot].kind != AskKind.Get { return .None }
     unpark(mut sim, t.slot)

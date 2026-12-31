@@ -124,10 +124,16 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
     }
     if ask.state == AskState.Struck { return m.execute_struck(e, index, ask) }
     park(mut m.sim, index)
-    if in_group && is_live(m.sim, ask.link / 2) { return 0 }
     if m.sim.lives[ask.pid].ended {
         reject_uncollected(mut m.sim, index)
         return 0
+    }
+    if in_group {
+        if is_live(m.sim, ask.link / 2) { return 0 }
+        if collects(m.sim, ask.link / 2) && !ask.refused {
+            keep(mut m.sim, index)
+            return 0
+        }
     }
     m.sim.delivered = index
     let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
@@ -148,8 +154,8 @@ priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<
     n + m.wake_ready(e)
 }
 
-// The same for an operation on a container or a store. Unlike a unit, its result goes nowhere
-// if nobody listens.
+// The same for an operation on a container or a store. Unlike a unit, it does not wake a
+// process that does not listen.
 priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Event<f64>, index: u64, ask: Ask) -> u64 {
     // In SimPy too, the queue on the other side comes before the process.
     if ask.kind == AskKind.Fill || ask.kind == AskKind.Draw {
@@ -158,10 +164,19 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
         after_store_ask(mut m.sim, ask)
     }
     let result = result_of(m.sim, ask, Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index })
-    if ask.link % 2 == 1 {
-        member_happened(mut m.sim, ask.link / 2)
-        if is_live(m.sim, ask.link / 2) {
+    if ask.link % 2 == 1 { member_happened(mut m.sim, ask.link / 2) }
+    if ask.kind == AskKind.Get && !m.sim.lives[ask.pid].ended {
+        if ask.link % 2 == 1 && collects(m.sim, ask.link / 2) {
             park(mut m.sim, index)
+            if !is_live(m.sim, ask.link / 2) { keep(mut m.sim, index) }
+            return 0
+        }
+        // In SimPy the item can still be had from the get.
+        if ask.link != link_to(m.sim, ask.pid) && !ask.refused {
+            park(mut m.sim, index)
+            keep(mut m.sim, index)
+            m.sim.asks[index].link = UNHEARD
+            if ask.link % 2 == 1 { drop_member(mut m.sim, ask.link / 2) }
             return 0
         }
     }
@@ -200,8 +215,11 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
     m.sim.groups[index].state = .Over
     let given_up = g.state == GroupState.Dropped
     if g.link % 2 == 1 && !given_up { member_happened(mut m.sim, g.link / 2) }
+    // Once the process has been told, it does not come back for what it has not collected.
+    let told = !given_up && g.link == link_to(m.sim, g.owner)
+    if told { m.sim.groups[index].link = NO_LINK }
     settle(mut m.sim, index)
-    if given_up || g.link != link_to(m.sim, g.owner) { return 0 }
+    if !told { return 0 }
     m.wake(e, g.owner, .Met { ticket: Ticket { kind: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
 }
 
@@ -251,14 +269,17 @@ priv fn Model.step<P: Process + std.Storable + ?Discard>(mut m: Model<P>, e: Eve
     1
 }
 
-// Takes back the units that process `pid` was granted and has not collected, except those of
-// requests in a condition that it still waits for. Items are dropped, as in SimPy.
+// Looks through what has come for process `pid` and has not been collected: see `Fate`. A unit
+// that is lost is a model error and goes back. SimPy loses it without a word. A lost item
+// is dropped.
 priv fn check_parked(mut sim: Sim, pid: u64) {
     let slot = sim.lives[pid].parked
     while slot != NOTHING {
         let ask = sim.asks[slot]
-        if ask.link % 2 == 0 || !is_live(sim, ask.link / 2) {
-            if ask.kind == AskKind.Unit { reject_uncollected(mut sim, slot) } else { unpark(mut sim, slot) }
+        match fate_of(sim, ask) {
+            .Stays => {}
+            .IsKept => { keep(mut sim, slot) }
+            .IsLost => { if ask.kind == AskKind.Unit { reject_uncollected(mut sim, slot) } else { unpark(mut sim, slot) } }
         }
         slot = ask.next
     }
@@ -329,7 +350,9 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     for ask in sim.asks {
         let pending = ask.state == AskState.Queued || ask.state == AskState.Granted
         let heard = ask.link == link_to(sim, ask.pid)
-        if (pending && (ask.kind == AskKind.Unit || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
+        // The grant of a unit wakes the process unless a condition keeps the unit for it.
+        let loud = ask.kind == AskKind.Unit && (ask.link % 2 == 0 || ask.refused || !collects(sim, ask.link / 2))
+        if (pending && (loud || heard)) || (ask.state == AskState.Struck && heard) { waiting[ask.pid] = true }
     }
     for l in sim.listeners {
         if l.state == ListenState.Waiting && l.link == link_to(sim, l.owner) { waiting[l.owner] = true }
@@ -353,6 +376,19 @@ priv fn drain(mut sim: Sim) -> Vec<bool> {
     waiting
 }
 
+// A process that waits for nothing cannot come back for the units that its conditions have kept.
+priv fn check_left(mut sim: Sim, waiting: Vec<bool>) {
+    for pid in 0..sim.lives.len() {
+        if waiting[pid] { continue }
+        let slot = sim.lives[pid].kept
+        while slot != NOTHING {
+            let next = sim.asks[slot].next
+            if sim.asks[slot].kind == AskKind.Unit { reject_uncollected(mut sim, slot) }
+            slot = next
+        }
+    }
+}
+
 /// Ends the simulation: closes every process and reports. Fails with the model's first
 /// error, if it made one.
 pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> Report fails { ModelError } {
@@ -360,9 +396,11 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
     // Closing the processes and draining the event list must not move the time reported.
     let now = sim.cal.now
     let unfinished: u64 = 0
-    for waits in drain(mut sim) {
+    let waiting = drain(mut sim)
+    for waits in waiting {
         if waits { unfinished += 1 }
     }
+    check_left(mut sim, waiting)
     sim.cal.now = now
     sim.closing = true
     let pid: u64 = 0

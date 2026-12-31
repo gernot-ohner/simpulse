@@ -45,16 +45,19 @@ priv struct Ask {
     // The index of the resource, the container or the store.
     object: u64,
     state: AskState,
+    // The process tried to cancel it when it was too late for that. It wants to hear of a unit
+    // then, so that it can give it back, and it does not want an item.
+    refused: bool,
     // Who hears of it; see `link_to`.
     link: u64,
-    // The next ask of the process that is Parked, or NOTHING.
+    // The next ask in the same list of the process, `Life.parked` or `Life.kept`, or NOTHING.
     next: u64,
 }
 
 // Makes a queued ask for process `pid`.
 priv fn new_ask(mut sim: Sim, kind: AskKind, object: u64, pid: u64) -> Ticket {
     let serial = next_serial(mut sim)
-    let ask = Ask { serial, pid, kind, object, state: .Queued, link: link_to(sim, pid), next: NOTHING }
+    let ask = Ask { serial, pid, kind, object, state: .Queued, refused: false, link: link_to(sim, pid), next: NOTHING }
     let slot = sim.free_asks.pop() catch {
         NotFound { .. } => {
             sim.asks.push(ask)
@@ -78,12 +81,53 @@ priv fn free_ask(mut sim: Sim, slot: u64) {
     if link % 2 == 1 { drop_member(mut sim, link / 2) }
 }
 
-// The event of the ask has been executed: the unit or the item waits at the ask.
+// The event of the ask has been executed: the unit or the item waits at the ask, among those
+// that are looked through after each step of the process.
 priv fn park(mut sim: Sim, slot: u64) {
     let pid = sim.asks[slot].pid
     sim.asks[slot].state = .Parked
     sim.asks[slot].next = sim.lives[pid].parked
     sim.lives[pid].parked = slot
+}
+
+// Moves a parked ask to those that wait until the process comes back.
+priv fn keep(mut sim: Sim, slot: u64) {
+    let pid = sim.asks[slot].pid
+    unlink_parked(mut sim, slot)
+    sim.asks[slot].next = sim.lives[pid].kept
+    sim.lives[pid].kept = slot
+}
+
+// Has everything that waits for process `pid` to come back looked through after this step.
+// Called when the process does something about a condition or a ticket that it was away from.
+priv fn recall_kept(mut sim: Sim, pid: u64) {
+    let slot = sim.lives[pid].kept
+    sim.lives[pid].kept = NOTHING
+    while slot != NOTHING {
+        let next = sim.asks[slot].next
+        sim.asks[slot].next = sim.lives[pid].parked
+        sim.lives[pid].parked = slot
+        slot = next
+    }
+}
+
+// What becomes of a parked ask after a step of its process.
+@derive(Copy, Eq)
+priv enum Fate {
+    // The process waits for the condition that it is in.
+    Stays,
+    // An interrupt took the process away from the condition, or nobody listened when the item
+    // came. The process can still come back for it.
+    IsKept,
+    // The process had its chance to collect it.
+    IsLost,
+}
+
+priv fn fate_of(sim: Sim, ask: Ask) -> Fate {
+    if sim.lives[ask.pid].ended { return .IsLost }
+    if ask.link % 2 == 0 { return if ask.link == UNHEARD { .IsKept } else { .IsLost } }
+    if is_live(sim, ask.link / 2) { return .Stays }
+    if is_left(sim, ask.link / 2) { .IsKept } else { .IsLost }
 }
 
 // The unit or the item of a parked or spent ask has gone, and with it the ask.
@@ -99,10 +143,19 @@ priv fn unlink_parked(mut sim: Sim, slot: u64) {
     let pid = sim.asks[slot].pid
     if sim.lives[pid].parked == slot {
         sim.lives[pid].parked = next
-    } else {
-        let at = sim.lives[pid].parked
-        while sim.asks[at].next != slot { at = sim.asks[at].next }
-        sim.asks[at].next = next
+        return
+    }
+    if sim.lives[pid].kept == slot {
+        sim.lives[pid].kept = next
+        return
+    }
+    for head in [sim.lives[pid].parked, sim.lives[pid].kept] {
+        let at = head
+        while at != NOTHING && sim.asks[at].next != slot { at = sim.asks[at].next }
+        if at != NOTHING {
+            sim.asks[at].next = next
+            return
+        }
     }
 }
 
@@ -124,7 +177,10 @@ priv fn cancel_ask(mut sim: Sim, t: Ticket) -> bool {
         sim.asks[t.slot].state = .Cancelled
         return true
     }
-    if ask.state != AskState.Queued { return false }
+    if ask.state != AskState.Queued {
+        sim.asks[t.slot].refused = true
+        return false
+    }
     sim.asks[t.slot].state = .Cancelled
     if ask.kind == AskKind.Unit { sim.resources[ask.object].waiting -= 1 }
     true

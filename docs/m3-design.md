@@ -86,7 +86,7 @@ A SimPy process is an event that happens when its generator returns. A state mac
 
 Conditions nest, at one event for each level (5.9). When an outer condition is processed, the inner ones that have not fired never will, even if somebody waits for them (5.11); the kernel finds this out when a member of the inner condition happens, by looking at the conditions above it. A condition that died this way keeps its record of 72 bytes, so that `happened` never says it was met. An interrupt detaches the process and leaves the condition alone (5.14); the process may go back to it with `rejoin`, or use its members for another condition, but not both (`TicketInUse`).
 
-A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`. After every step, a unit on a ticket of the process that is in no condition the process still waits for is an `UncollectedGrant`. A request that lost an `any_of` is again the process's own, as after an interrupt: leave it or be woken by it. Reneging is then
+A request that is granted inside a condition keeps its unit on the ticket until `sim.collect_for(t)`, and an item waits for `sim.collect_item(t)`. A request that lost an `any_of` is again the process's own: leave it or be woken by it. Reneging is then
 
 ```
 .Asking { .. } => { let ask = sim.request(r, pid); let limit = sim.hold(pid, patience)
@@ -97,6 +97,22 @@ A request that is granted inside a condition keeps its unit on the ticket until 
 ```
 
 Without `any_of`, a process may keep both tickets itself and give the other up when one wake comes. That is one event faster than SimPy's `req | timeout` and orders simultaneous events differently. The differential test has both forms; for the direct one the SimPy side uses a small event class that resumes the process from the first callback.
+
+### What a condition has collected
+
+In SimPy a condition lives as long as somebody holds the object, and so do the unit and the item in its value. A process can be interrupted in `both = req & get`, pause, and yield `both` again an hour later; whatever came in the meantime is there, and none of it disturbed the pause (cases `05_condition_collects_while_away`, `09_store_get_served_while_away`). There is no reference counting here, so the rule is about what the process does:
+
+1. As long as the process waits for a condition, what arrives stays with the tickets.
+2. After an interrupt it still does, and nothing that arrives for the condition wakes the process. That includes the condition itself, which can be met while the process is away.
+3. The process comes back with `rejoin`. If the condition is still to come, rule 1 holds again. If it is over, `rejoin` returns `false`, and now the process has been told.
+4. The process has been told of a condition when it gets `Met`, when `rejoin` returns `false`, or when it cancels the condition. What it does not collect, or `leave`, in that step is lost: a unit goes back and is an `UncollectedGrant`, an item is dropped.
+5. When the process ends, everything that is still kept for it is lost in the same way. So are the units kept for a process that waits for nothing when the model finishes, because it cannot come back. A process that still waits for something could, and is no mistake.
+
+A get that nobody hears of, because an interrupt took the process away from it or its condition was over before, keeps its item in the same way: `rejoin` returns `false` and `collect_item` has it.
+
+One call is about the ticket and not about the condition. `cancel` of a request or a get that has been served returns `false`, and the kernel notes that the process does not want it: the grant wakes the process even if it is away from its condition, so that it can give the unit back, and an item is dropped when nobody hears of it. In SimPy the item could still be had from the get that was cancelled; no sensible program asks for it.
+
+The price is memory. A process that is interrupted again and again and never goes back to its conditions, cancels them or ends keeps a record of each unit, each item and each condition that has one. `sim.cancel(condition)` lets go of them.
 
 ## 3. What the traces show
 
@@ -115,7 +131,7 @@ priv fn serve(mut sim, slot: u64)                                          // se
 
 `cancel` marks a queued ask `Cancelled` and leaves it in the queue. Whoever scans a queue has to skip such an ask, wherever it stands, and call `free_ask` on its slot when it drops it; `grant_next` in `resource.blood` shows how. It must not count as the head of the line in the meantime. A cancelled ask makes no event and starts no scan (1.2, 6.7, 8.7).
 
-**Units and the other results differ.** The grant of a unit always reaches the process, because a unit must not be lost. An operation on a container or a store behaves as in SimPy: if its process has been taken away, or its condition is over, it happens unheard, and what it took is gone (8.8, 9.6). `sim.leave` is `sim.cancel` for it. An item in a condition is collected with `sim.collect_item(ticket)`; if the process does not, it is dropped.
+**Units and the other results differ.** The grant of a unit always reaches the process, because a unit must not be lost. An operation on a container or a store behaves as in SimPy: if its process has been taken away, or its condition is over, it happens unheard, and what it took from a container is gone (8.8). An item waits at the ticket (section 2). `sim.leave` is `sim.cancel` for it. An item in a condition is collected with `sim.collect_item(ticket)`; if the process is told of the condition and does not, it is dropped.
 
 **An item is `{ key: f64, handle: u64 }`.** `Sim` cannot be generic, because the `Process` trait that names it cannot (OPEN-11), so an item cannot be of a type of the model's. `handle` is an index into whatever table the model keeps; a wake carries the item as a small value. `key` is what a filter selects by and what a priority store orders by, which is SimPy's `PriorityItem(priority, item)`.
 

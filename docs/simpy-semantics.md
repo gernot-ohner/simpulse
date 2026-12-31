@@ -245,7 +245,7 @@ Not every event has to exist in a reimplementation. One that, when it is process
 
 5.13. An operand that fails when the condition is already triggered is not defused and stops the run. This holds for a second failure at the same instant, though the waiter would have handled it, and for a failure long after AnyOf fired. Source: events.py:594-595, 585-587; core.py:206. Cases: `05_condition_two_failures`, `05_condition_late_failure`.
 
-5.14. Interrupting a process that waits for a condition does not dissolve the condition. It fires later and resumes nobody. Source: events.py:309. Case: `05_condition_interrupted`.
+5.14. Interrupting a process that waits for a condition does not dissolve the condition. It goes on collecting, fires later and resumes nobody. The process can yield it again, and if it is over by then goes on at once with its value. Source: events.py:309, 431-436. Cases: `05_condition_interrupted`, `05_condition_collects_while_away`.
 
 **Traps**
 
@@ -389,7 +389,7 @@ Not every event has to exist in a reimplementation. One that, when it is process
 
 9.5. Cancelling a waiting put withdraws its item. Source: resources/base.py:80-81. Case: `09_store_cancel_put`.
 
-9.6. A triggered get has taken its item. If its process has left because of an interrupt, or was told only of a time limit that ended at the same instant, the item is lost; `with store.get()` does not put it back. Source: events.py:566; resources/base.py:117, 131. Cases: `09_store_renege_loses_item`, `08_container_interrupted_get_loses_amount`.
+9.6. A triggered get has taken its item. If its process has left because of an interrupt, or was told only of a time limit that ended at the same instant, the item is lost to the store; `with store.get()` does not put it back. A program that kept the get still finds the item in it: yielding it again returns the item at once. Source: events.py:566, 431-436; resources/base.py:117, 131. Cases: `09_store_renege_loses_item`, `09_store_get_served_while_away`, `08_container_interrupted_get_loses_amount`.
 
 9.7. In a `FilterStore`, a get that finds no item does not block the gets behind it. It keeps its place. Source: resources/store.py:196-204. Case: `09_filterstore_head_does_not_block`.
 

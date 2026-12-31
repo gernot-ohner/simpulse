@@ -9,8 +9,11 @@ priv struct Life {
     ended: bool,
     // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.
     end: u64,
-    // The first of the asks whose units it has not collected, or NOTHING; see `Ask.next`.
+    // The first of the asks whose units or items it has not collected, or NOTHING; see
+    // `Ask.next`. They are looked through after each of its steps.
     parked: u64,
+    // The same for those that wait until it comes back for them; see `fate_of`.
+    kept: u64,
 }
 
 // An interrupt or a preemption on its way. Interrupts are urgent events at the current time, so they are
@@ -31,8 +34,10 @@ priv struct Blow {
 ///
 /// The interrupt takes the target away from what it waits for, except from a request. A
 /// hold, a signal, the end of a process or a condition happens all the same and wakes
-/// nobody; `sim.rejoin` waits for it again. A request keeps its place in the queue and will wake the process when it is
-/// granted, unless the process cancels it.
+/// nobody; `sim.rejoin` waits for it again. A request keeps its place in the queue and will
+/// wake the process when it is granted, unless the process cancels it. If it is in a condition,
+/// the condition goes on collecting units and items without a wake, until the process goes back
+/// to it, cancels it or ends.
 ///
 /// Interrupting a process that has ended, or the running process itself, is a model error.
 pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
@@ -87,11 +92,17 @@ pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
     sim.lives[pid].ended = true
     detach(mut sim, pid)
+    recall_kept(mut sim, pid)
     need_end(mut sim, pid)
     let end = sim.lives[pid].end
     sim.ends[end].state = .Fired
     sim.ends[end].value = value
-    if sim.running == NOBODY { announce_end(mut sim, pid) } else { sim.ending = true }
+    if sim.running != NOBODY {
+        sim.ending = true
+        return
+    }
+    announce_end(mut sim, pid)
+    check_parked(mut sim, pid)
 }
 
 /// The value with which process `pid` ended, or `.None` if it has not ended.
