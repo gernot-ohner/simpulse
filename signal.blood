@@ -45,10 +45,13 @@ priv struct Listener {
     // Who hears of it, a process or a condition; see link.blood. Never a fork.
     link: u64,
     state: ListenState,
+    // Whether it is the first listener of the wait.
+    leads: bool,
     prev: u64,
     next: u64,
-    // The slot of the first listener of the wait, and the next one of the same wait or ALONE. They
-    // are short so that the record takes 64 bytes.
+    // The slot in the ticket of the wait, which is that of its first listener unless the wait has
+    // lapsed; and the next listener of the same wait or ALONE. They are short so that the record
+    // takes 64 bytes.
     home: u32,
     more: u32,
 }
@@ -136,37 +139,29 @@ priv fn put_signal(mut sim: Sim, line: u64, s: Signal) {
 priv fn listen(mut sim: Sim, line: u64, pid: u64) -> Ticket {
     let serial = next_serial(mut sim)
     let due = signal_at(sim, line).state == SignalState.Over
-    let slot = new_listener(mut sim, Listener { serial, owner: pid, line, link: link_to(sim, pid), state: if due { .Due } else { .Waiting }, prev: NOTHING, next: NOTHING, home: 0u32, more: ALONE })
-    sim.listeners[slot].home = slot.to_u32()
+    let slot = free_listener_slot(mut sim)
+    sim.listeners[slot] = Listener { serial, owner: pid, line, link: link_to(sim, pid), state: if due { .Due } else { .Waiting }, leads: true, prev: NOTHING, next: NOTHING, home: slot.to_u32(), more: ALONE }
     if due { sim.ready.push_back(slot) } else { line_up(mut sim, slot) }
     Ticket { what: ON_SIGNAL + 4 * line, owner: pid, serial, slot }
 }
 
-priv fn new_listener(mut sim: Sim, l: Listener) -> u64 {
-    let slot = sim.free_listeners.pop() catch {
-        NotFound { .. } => {
-            sim.listeners.push(l)
-            sim.listeners.len() - 1
-        }
-    }
-    sim.listeners[slot] = l
-    slot
-}
+// A slot for a new listener. The caller fills it.
+priv fn free_listener_slot(mut sim: Sim) -> u64 { sim.free_listeners.pop() catch { NotFound { .. } => more_listeners(mut sim) } }
 
-// The listener of the wait `t` after the one in `slot`, or NOTHING. While the signal is told, the
-// slots of those that have been told are used again.
-priv fn next_listener(sim: Sim, t: Ticket, slot: u64) -> u64 {
+// The listener of the wait with this serial number after the one in `slot`, or NOTHING. While the
+// signal is told, the slots of those that have been told are used again.
+priv fn next_listener(sim: Sim, serial: u64, slot: u64) -> u64 {
     let more = sim.listeners[slot].more
-    if more != ALONE && sim.listeners[more.to_u64()].serial == t.serial { more.to_u64() } else { NOTHING }
+    if more != ALONE && sim.listeners[more.to_u64()].serial == serial { more.to_u64() } else { NOTHING }
 }
 
-// Whether the process waits for the signal, by itself or by way of a condition.
+// Whether the process waits for the signal, by itself or by way of conditions that can still be met.
 priv fn hears_signal(sim: Sim, t: Ticket) -> bool {
     let slot = t.slot
     while slot != NOTHING {
         let link = sim.listeners[slot].link
-        if link == link_to(sim, t.owner) || leads_to(sim, link, .Awaited) { return true }
-        slot = next_listener(sim, t, slot)
+        if link == link_to(sim, t.owner) || leads_to(sim, link, .Heard) { return true }
+        slot = next_listener(sim, t.serial, slot)
     }
     false
 }
@@ -178,16 +173,18 @@ priv fn listen_again(mut sim: Sim, t: Ticket, link: u64) {
     let slot = t.slot
     while slot != NOTHING {
         let old = sim.listeners[slot].link
-        if old % 2 == 1 && is_finished(sim, old / 4) {
+        if old % 2 == 1 && !is_telling(sim, old / 4) {
             sim.listeners[slot].link = NO_LINK
             drop_member(mut sim, old / 4)
         }
         if idle == NOTHING && sim.listeners[slot].link % 2 == 0 { idle = slot }
-        slot = next_listener(sim, t, slot)
+        slot = next_listener(sim, t.serial, slot)
     }
     if idle == NOTHING {
         let first = sim.listeners[t.slot]
-        idle = new_listener(mut sim, first)
+        first.leads = false
+        idle = free_listener_slot(mut sim)
+        sim.listeners[idle] = first
         sim.listeners[t.slot].more = idle.to_u32()
     } else {
         step_out(mut sim, idle)
@@ -231,17 +228,19 @@ priv fn free_listener(mut sim: Sim, slot: u64) {
 }
 
 // See `Sim.cancel`.
-priv fn cancel_listeners(mut sim: Sim, t: Ticket) -> bool {
-    let first = sim.listeners[t.slot]
-    if first.serial != t.serial { return false }
+priv fn cancel_listeners(mut sim: Sim, at: u64) -> bool {
+    let first = sim.listeners[at]
     if first.state == ListenState.Due {
-        sim.listeners[t.slot].state = .Dropped
+        sim.listeners[at].state = .Dropped
         return true
     }
     if first.state != ListenState.Waiting { return false }
-    let slot = t.slot
+    // While the signal is told, a wait can be given up until its turn comes, unless nobody hears of
+    // it any more: such a wait may have lapsed, and then it has no turn.
+    if signal_at(sim, first.line).state == SignalState.Over && !is_heard(sim, at) { return false }
+    let slot = at
     while slot != NOTHING {
-        let next = next_listener(sim, t, slot)
+        let next = next_listener(sim, first.serial, slot)
         let l = sim.listeners[slot]
         if l.state == ListenState.Waiting {
             step_out(mut sim, slot)
@@ -250,6 +249,7 @@ priv fn cancel_listeners(mut sim: Sim, t: Ticket) -> bool {
         }
         slot = next
     }
+    if !sim.gone.is_empty() { note_over(mut sim, ON_SIGNAL, first.serial) }
     true
 }
 

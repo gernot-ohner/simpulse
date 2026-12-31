@@ -425,7 +425,7 @@ priv fn pick_up(mut sim: Sim, t: Ticket) -> bool {
 }
 
 // Rules 7.8 and 7.10. In SimPy the program can release a lost request as long as it refers to it. The
-// kernel uses the records again and remembers what is left to know in `Sim.lost`.
+// kernel uses the records again and remembers what is left to know in `Gone.lost`.
 test "a process that asks again and again can still leave all its lost requests" {
     for rounds in [1u64, 7, 8, 9, 30, 3000] {
         let m = idlers(2)

@@ -69,9 +69,13 @@ pub fn Sim.collect(mut sim: Sim) -> Option<Unit> {
 /// keeps such a request among the results of its condition; giving it back frees nothing. The
 /// ticket of another process is a model error.
 pub fn Sim.collect_for(mut sim: Sim, t: Ticket) -> Option<Unit> {
-    if !owns(mut sim, t) { return .None }
-    if settle_lost(mut sim, t) { return .Some(Unit { resource: object_of(t), serial: t.serial }) }
-    if !(is_parked(sim, t) || is_spent(sim, t)) || sim.asks[t.slot].kind != AskKind.Unit { return .None }
+    if !owns(mut sim, t) || kind_of(t) != ON_ASK { return .None }
+    let ask = sim.asks[t.slot]
+    if ask.serial != t.serial {
+        if !settle_lost(mut sim, t) { return .None }
+        return .Some(Unit { resource: object_of(t), serial: t.serial })
+    }
+    if (ask.state != AskState.Parked && ask.state != AskState.Spent) || ask.kind != AskKind.Unit { return .None }
     .Some(take_unit(mut sim, t.slot))
 }
 

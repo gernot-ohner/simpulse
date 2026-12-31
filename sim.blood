@@ -160,12 +160,7 @@ pub linear struct Sim {
     // The asks that have not been collected or cancelled. free_asks are unused slots.
     priv asks: Vec<Ask>,
     priv free_asks: Vec<u64>,
-    // When `asks` is this long and has no free slot, those that are of no use are looked for.
-    priv ask_limit: u64,
-    // The requests that a preemption took away, that the process has not given up and whose records
-    // have been used again.
-    priv lost: Marks,
-    // The serial number of the next ask, listener or condition.
+    // The latest serial number of an ask, a listener, a condition or an epoch.
     priv serials: u64,
     // The slot of the ask that the current wake granted, until the process collects it, or
     // NOTHING.
@@ -187,10 +182,36 @@ pub linear struct Sim {
     // Set by `Model.finish`: units released from then on wake nobody and are counted.
     priv closing: bool,
     priv reclaimed: u64,
+    // When `asks`, `listeners` or `groups` is this long and has no free slot, those that are of no use
+    // are looked for.
+    priv ask_limit: u64,
+    priv listener_limit: u64,
+    priv group_limit: u64,
+    // What is still to be known about waits whose records have been used again: one element, or none as
+    // long as there is no such wait. Few models have any, and the others do not pay for it.
+    priv gone: Vec<Gone>,
+}
+
+// See `Sim.gone`.
+priv struct Gone {
+    // The requests that a preemption took away and that the process has not given up.
+    lost: Marks,
+    // The waits for a signal, and the conditions, that were not over; see lapse.blood. Of these
+    // conditions, those that their process waited for.
+    waits: Marks,
+    groups: Marks,
+    awaited: Marks,
+    // By serial number: where the record of such a wait is after the process has come back to it.
+    moved: Map<u64, u64>,
+}
+
+// Makes sure that there is a `Sim.gone[0]`.
+priv fn need_gone(mut sim: Sim) {
+    if sim.gone.is_empty() { sim.gone.push(Gone { lost: no_marks(), waits: no_marks(), groups: no_marks(), awaited: no_marks(), moved: Map.new() }) }
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], ask_limit: 0, lost: no_marks(), serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], forks: [], free_forks: [], closing: false, reclaimed: 0, ask_limit: 0, listener_limit: 0, group_limit: 0, gone: [] }
 }
 
 /// The current simulated time.
@@ -250,7 +271,7 @@ pub fn Sim.observe(mut sim: Sim, key: u64, value: f64) {
 priv fn admit(mut sim: Sim) -> u64 {
     let pid = sim.spawned
     sim.spawned += 1
-    sim.lives.push(Life { epoch: 0, ended: false, end: NOTHING, parked: NOTHING, kept: NOTHING })
+    sim.lives.push(Life { epoch: 0, ended: false, hopeless: 0u32, end: NOTHING, parked: NOTHING, kept: NOTHING })
     post(mut sim.cal, .Urgent, pid, KIND_START)
     pid
 }

@@ -4,9 +4,13 @@ namespace simpulse
 @derive(Copy)
 priv struct Life {
     // Raised when the process is interrupted or ends. A wait counts only while the process
-    // has the epoch in which it began to wait; see link.blood.
+    // has the epoch in which it began to wait; see link.blood. It is a number from `Sim.serials`, so
+    // that what the process has made since then has a greater one.
     epoch: u64,
     ended: bool,
+    // How many conditions it waits for that can never be met and whose records have gone; see
+    // `lapse_group`.
+    hopeless: u32,
     // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.
     end: u64,
     // The first of the asks whose units or items it has not collected, or NOTHING; see
@@ -130,4 +134,7 @@ pub fn Sim.has_ended(mut sim: Sim, pid: u64) -> bool {
 }
 
 // Takes the process away from everything it waits for, except requests.
-priv fn detach(mut sim: Sim, pid: u64) { sim.lives[pid].epoch += 1 }
+priv fn detach(mut sim: Sim, pid: u64) {
+    sim.lives[pid].epoch = next_serial(mut sim)
+    sim.lives[pid].hopeless = 0u32
+}

@@ -22,7 +22,7 @@ priv enum GroupState {
 priv struct Group {
     serial: u64,
     owner: u64,
-    // How many members still have to happen.
+    // How many members still have to happen. 0 while the condition is being made.
     need: u64,
     // How many members still have a link to it. The slot is not used again before then.
     members: u64,
@@ -33,6 +33,8 @@ priv struct Group {
     // A condition around it was over first. It is never met unless it had been decided by then,
     // and neither is any condition inside it.
     dead: bool,
+    // The slot in its ticket, which is its own unless it has lapsed; see lapse.blood.
+    home: u32,
 }
 
 /// Waits until one of the waits in `tickets` has happened, SimPy's `a | b`. They must be
@@ -61,14 +63,8 @@ pub fn Sim.happened(sim: Sim, t: Ticket) -> bool { is_over(sim, t) }
 priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticket {
     if !may_wait(mut sim, pid) { return void_ticket(pid) }
     let serial = next_serial(mut sim)
-    let g = Group { serial, owner: pid, need: 0, members: 0, link: link_to(sim, pid), state: .Open, dead: false }
-    let slot = sim.free_groups.pop() catch {
-        NotFound { .. } => {
-            sim.groups.push(g)
-            sim.groups.len() - 1
-        }
-    }
-    sim.groups[slot] = g
+    let slot = free_group_slot(mut sim)
+    sim.groups[slot] = Group { serial, owner: pid, need: 0, members: 0, link: link_to(sim, pid), state: .Open, dead: false, home: slot.to_u32() }
     let over: u64 = 0
     let to_come: u64 = 0
     for t in tickets {
@@ -87,10 +83,35 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticke
     Ticket { what: ON_GROUP, owner: pid, serial, slot }
 }
 
+// A slot for a new condition. The caller fills it.
+priv fn free_group_slot(mut sim: Sim) -> u64 { sim.free_groups.pop() catch { NotFound { .. } => more_groups(mut sim) } }
+
 // Makes the wait `t` a member of condition `slot`, unless it is over, which `over` tells. The
 // process does not hear of it any more. Returns whether that is one more that the condition has to
 // wait for. As in SimPy, a ticket that is given twice counts twice and is told twice (5.5).
 priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
+    if kind_of(t) >= ON_SIGNAL { return enlist_wait(mut sim, t, slot, over) }
+    // What a request or a get has brought stays with the ticket, and goes to the process by way of
+    // the new condition.
+    let brings = is_parked(sim, t)
+    if over && !brings { return false }
+    add_member(mut sim, t, slot)
+    if kind_of(t) == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
+    if brings { recall_kept(mut sim, t.owner) }
+    !over
+}
+
+// The same for a signal or an inner condition.
+@inline(never)
+priv fn enlist_wait(mut sim: Sim, ticket: Ticket, slot: u64, over: bool) -> bool {
+    let t = ticket
+    t.slot = place_of(sim, ticket)
+    if t.slot == NOTHING {
+        if over { return false }
+        revive(mut sim, ticket, condition_link(slot))
+        sim.groups[slot].members += 1
+        return true
+    }
     if kind_of(t) == ON_SIGNAL {
         if over {
             if is_coming(sim, t) { hush(mut sim, t) }
@@ -100,17 +121,19 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
         sim.groups[slot].members += 1
         return true
     }
-    // What a request, a get or an inner condition has brought stays with the ticket, and goes to
-    // the process by way of the new condition.
-    let brings = is_parked(sim, t) || (kind_of(t) == ON_GROUP && sim.groups[t.slot].serial == t.serial && is_done(sim, t.slot))
-    if over && !brings { return false }
+    // What a condition has brought goes to the process by way of the new one, too.
+    if over && !is_done(sim, t.slot) { return false }
+    add_member(mut sim, t, slot)
+    recall_kept(mut sim, t.owner)
+    !over
+}
+
+// The condition in `slot` hears of the wait `t`, in place of the process.
+priv fn add_member(mut sim: Sim, t: Ticket, slot: u64) {
     tidy(mut sim, t)
     let link = joined(mut sim, link_of(sim, t), condition_link(slot))
     set_link(mut sim, t, link)
     sim.groups[slot].members += 1
-    if kind_of(t) == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
-    if kind_of(t) == ON_GROUP || brings { recall_kept(mut sim, t.owner) }
-    !over
 }
 
 // Takes a wait out of the conditions that have no use for it any more.
@@ -189,14 +212,19 @@ priv fn settle(mut sim: Sim, slot: u64) {
     let g = sim.groups[slot]
     if g.members > 0 { return }
     if is_done(sim, slot) {
-        sim.groups[slot].state = .Free
-        sim.free_groups.push(slot)
+        if !sim.gone.is_empty() { note_over(mut sim, ON_GROUP, g.serial) }
+        free_group(mut sim, slot)
         let _ = leave_conditions(mut sim, g.link)
     } else if g.state == GroupState.Open && g.link % 2 == 1 && is_dead(sim, slot) {
         sim.groups[slot].dead = true
         let ear = leave_conditions(mut sim, g.link)
         sim.groups[slot].link = ear
     }
+}
+
+priv fn free_group(mut sim: Sim, slot: u64) {
+    sim.groups[slot].state = .Free
+    sim.free_groups.push(slot)
 }
 
 // The process does not come back to the condition.
