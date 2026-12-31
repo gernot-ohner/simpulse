@@ -1,17 +1,16 @@
 namespace simpulse
 
-// Container: NOT BUILT. This file is a skeleton. Every public function records
-// `ModelError.NotBuilt`; docs/m3-design.md, section 5, says what each one has to do. The rules
-// are those of section 8 of docs/simpy-semantics.md.
-
 /// Names a container of a model.
 @derive(Copy, Eq, Show)
 pub struct ContainerId { pub index: u64 }
 
+// An amount of something, between nothing and `capacity`, and two first-in-first-out queues.
+// Unlike a resource, one event can serve several in a queue.
 priv struct Container {
     capacity: f64,
     level: f64,
-    // Those who wait to fill and those who wait to draw, in the order in which they came.
+    // Those who wait to fill and those who wait to draw, in the order in which they came. A
+    // cancelled ask stays in its queue until it reaches the front.
     fills: std.VecDeque<Portion>,
     draws: std.VecDeque<Portion>,
 }
@@ -21,31 +20,101 @@ priv struct Container {
 priv struct Portion { slot: u64, amount: f64 }
 
 /// Adds a container that holds at most `capacity` and starts with `level`. The capacity can
-/// be infinite. Not built: records `ModelError.NotBuilt`.
+/// be infinite. It is a model error unless `capacity` is greater than 0 and `level` is
+/// between 0 and `capacity`.
 pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId {
-    fault(mut sim, .NotBuilt)
+    if !(capacity > 0.0 && level >= 0.0 && level <= capacity) { fault(mut sim, .BadContainer) }
     sim.containers.push(Container { capacity, level, fills: std.VecDeque.new(), draws: std.VecDeque.new() })
     ContainerId { index: sim.containers.len() - 1 }
 }
 
-/// Puts `amount` into container `c` as soon as there is room, SimPy's `container.put`. The
-/// process is woken with `Wake.Filled`. Not built: records `ModelError.NotBuilt`.
+/// Puts `amount` into container `c` as soon as there is room, SimPy's `container.put`, for
+/// process `pid`, which must be the running process. It is woken with `Wake.Filled`. An
+/// amount that is not greater than 0 is a model error.
+///
+/// Fills are served in the order in which they were asked for. One that does not fit blocks
+/// all behind it, and one larger than the capacity does so for ever.
+///
+/// The level changes when the fill is served, which can be at once. The event that tells the
+/// process comes later, and serves the waiting draws before it wakes the process. A served
+/// operation cannot be undone: `sim.cancel` returns `false` and the wake still comes. If an
+/// interrupt or the end of a condition keeps the wake from the process, the level stays as
+/// it is.
+///
+/// Before it is served, `sim.cancel` withdraws the fill, and `sim.leave` does the same. As in
+/// SimPy, that serves nobody: if the fill blocked others that would fit, they wait for the
+/// next event or call that serves their queue.
 pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
-    fault(mut sim, .NotBuilt)
-    void_ticket(pid)
+    if !may_move(mut sim, amount, pid) { return void_ticket(pid) }
+    let ticket = new_ask(mut sim, .Fill, c.index, pid)
+    sim.containers[c.index].fills.push_back(Portion { slot: ticket.slot, amount })
+    scan_fills(mut sim, c.index)
+    ticket
 }
 
 /// Takes `amount` out of container `c` as soon as there is that much, SimPy's
-/// `container.get`. The process is woken with `Wake.Drawn`. Not built: records
-/// `ModelError.NotBuilt`.
+/// `container.get`. The process is woken with `Wake.Drawn`. Otherwise like `Sim.fill`, with
+/// the two queues exchanged. In particular, what a process has drawn without hearing of it
+/// is gone.
 pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
-    fault(mut sim, .NotBuilt)
-    void_ticket(pid)
+    if !may_move(mut sim, amount, pid) { return void_ticket(pid) }
+    let ticket = new_ask(mut sim, .Draw, c.index, pid)
+    sim.containers[c.index].draws.push_back(Portion { slot: ticket.slot, amount })
+    scan_draws(mut sim, c.index)
+    ticket
 }
 
 /// What container `c` holds.
 pub fn Sim.level(sim: Sim, c: ContainerId) -> f64 { sim.containers[c.index].level }
 
+// Whether process `pid` can ask for `amount` to be moved. Not a number is refused too, which
+// SimPy accepts and then never serves.
+priv fn may_move(mut sim: Sim, amount: f64, pid: u64) -> bool {
+    if !may_wait(mut sim, pid) { return false }
+    if amount > 0.0 { return true }
+    fault(mut sim, .BadAmount { pid })
+    false
+}
+
+// Serves the fills of container `index` from the head of the queue, up to the first that does
+// not fit.
+priv fn scan_fills(mut sim: Sim, index: u64) {
+    loop {
+        let .Some(head) = sim.containers[index].fills.get(0) else { return }
+        let Portion { slot, amount } = head.to_owned()
+        let cancelled = sim.asks[slot].state == AskState.Cancelled
+        // The form matters: `level + amount <= capacity` rounds differently (8.9).
+        if !cancelled && !(sim.containers[index].capacity - sim.containers[index].level >= amount) { return }
+        let _ = sim.containers[index].fills.pop_front()
+        if cancelled {
+            free_ask(mut sim, slot)
+            continue
+        }
+        sim.containers[index].level += amount
+        serve(mut sim, slot)
+    }
+}
+
+// Serves the draws of container `index` from the head of the queue, up to the first that asks
+// for more than there is.
+priv fn scan_draws(mut sim: Sim, index: u64) {
+    loop {
+        let .Some(head) = sim.containers[index].draws.get(0) else { return }
+        let Portion { slot, amount } = head.to_owned()
+        let cancelled = sim.asks[slot].state == AskState.Cancelled
+        if !cancelled && !(sim.containers[index].level >= amount) { return }
+        let _ = sim.containers[index].draws.pop_front()
+        if cancelled {
+            free_ask(mut sim, slot)
+            continue
+        }
+        sim.containers[index].level -= amount
+        serve(mut sim, slot)
+    }
+}
+
 // Called when the event of a served operation is executed, before its process hears of it:
 // serves the queue on the other side as far as possible (8.2, 8.5).
-priv fn after_container_ask(mut sim: Sim, ask: Ask) {}
+priv fn after_container_ask(mut sim: Sim, ask: Ask) {
+    if ask.kind == AskKind.Fill { scan_draws(mut sim, ask.object) } else { scan_fills(mut sim, ask.object) }
+}

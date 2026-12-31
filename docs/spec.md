@@ -101,10 +101,10 @@ Services remain the right tool for what is called rarely and where a model shoul
 | `Resource(capacity)` | Units seized and released; FIFO queue |
 | `PriorityResource` | Queue ordered by priority, then arrival |
 | `PreemptiveResource` | A higher-priority request interrupts the current holder |
-| `Container` | A continuous or discrete level with put and get of amounts |
+| `Container` | A level between 0 and a capacity, which can be infinite. `sim.fill` and `sim.draw` are SimPy's `put` and `get`. Two first-in-first-out queues; one event serves as many as it can from the head of one, and the first that cannot be served blocks the rest |
 | `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
 
-`Resource` is built (M2). The other constructs belong to M3. Their place in the library is prepared: `priority.blood`, `container.blood` and `store.blood` declare the public functions, which record the model error `NotBuilt` for now, and section 5 of `docs/m3-design.md` says what each has to do.
+`Resource` is built (M2), and so is `Container` (M3). The other constructs belong to M3. Their place in the library is prepared: `priority.blood` and `store.blood` declare the public functions, which record the model error `NotBuilt` for now, and section 5 of `docs/m3-design.md` says what each has to do.
 
 **Units.** A unit of a resource is a linear value of type `Unit` that must be released exactly once. It is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`). Blood lets only the package and namespace that declare a linear type construct it or take it apart (documented), so a model can neither forge a unit nor drop one. It can keep the unit in a state or hand it to `Sim.release`, and nothing else.
 
@@ -124,6 +124,8 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 
 **Conditions.** `sim.any_of(pid, tickets)` and `sim.all_of(pid, tickets)` combine waits, conditions included, and return a ticket. The members no longer wake the process; when the condition is met, it makes an event of its own, and that wakes the process with `Wake.Met { ticket }`. `sim.happened(ticket)` tells which members have happened, and `sim.collect_for(ticket)` hands over the unit of a request among them. As in SimPy, nothing is cancelled when a condition is met, what happens between the decision and the wake counts too, and an inner condition that is not met before the outer one never will be. A unit that a condition brought and the process did not collect is an `UncollectedGrant`. A ticket can be in one condition at a time (`docs/m3-design.md`, section 6).
 
+**Containers.** `sim.add_container(capacity, level)` makes one, `sim.fill(c, amount, pid)` and `sim.draw(c, amount, pid)` return tickets, the wakes are `Filled` and `Drawn`, and `sim.level(c)` reads the level. The behaviour is SimPy's, rules 8.1 to 8.11 of `docs/simpy-semantics.md`, including what looks accidental there: cancelling the operation that blocks a queue serves nobody, a draw that was served before its process gave up or was interrupted loses its amount, and a fill larger than the capacity blocks the fills behind it for ever. A fill is served if `capacity - level >= amount` in floating point, so a level can pass the capacity by a rounding error (1.7, 0.6 and 1.1 in `container_tests.blood`). Beyond SimPy, an amount, a capacity or a level that is not a number is a model error; SimPy accepts it.
+
 **Creating processes.** A process creates another with `sim.spawn(mut born, child)`. `born` is a list that the kernel passes to `step`, and the kernel adds the children to the model after the step. A new process starts at the current time, before the normal events of that time (section 3.2). Its start and every grant are scheduled with `Calendar.schedule_now`, which cannot fail because it takes no delay.
 
 **Model errors.** A `Model` owns its processes, which can hold units, so it is linear too. A `?` between `Model.new` and `Model.finish` would leak the model on the failing path, and the compiler refuses it (verified: `linear_not_consumed`). For this reason no function on a `Sim` or a `Model` can fail except `Model.finish`. The first error a model makes is kept, ends the run, and comes out of `finish`, which is declared `fails { ModelError }`:
@@ -142,7 +144,9 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `UnknownSignal { signal }`: a signal was named that the model does not have.
 - `TicketInUse { pid }`: a process put a ticket into two conditions at once, or went back to a condition after using its members for another.
 - `NotBuilt`: a function of a type was called that is only a skeleton so far.
-- `NoPriorities`, `BadContainer`, `BadAmount`: reserved for the types of M3 that are not built.
+- `BadContainer`: a container was created with a capacity that is not greater than 0, or a level that is not between 0 and the capacity.
+- `BadAmount { pid }`: a process wanted to fill or draw an amount that is not greater than 0.
+- `NoPriorities`: reserved for the types of M3 that are not built.
 - `BadSpawn { pid }`: the step of a process put a child into its `born` list by hand.
 
 `Sim.failure` tells a model whether it has failed before it is finished. Two differences from SimPy are deliberate. `run_until(now)` is allowed and runs the urgent events of the current instant, where SimPy raises an error for any time not after the clock. And a second `run_until` stops at exactly its time, where SimPy computes `now + (at - now)` and can stop one unit in the last place later (for 0.3 and then 0.9 it stops at 0.9000000000000001); a run made in segments at times that are not exact in binary will therefore not match SimPy bit for bit in M3's differential tests, and those tests have to allow for it.
@@ -305,7 +309,7 @@ Scenarios are generated randomly and shrunk on failure. Comparison is exact on t
 
 The `compare` function of Blood's `verify` package shrinks differential failures (documented) and is the intended driver.
 
-A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes and 3 resources of capacity 1 or 2, each process a program of steps. Each side logs every wake of a process and every release in the order it happens, with process, step and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. The steps are holds (some of zero length), requests, nested requests, releases, requests with limited patience, with and without a condition, two requests at once, signals fired and waited for, waits for the end of a process, nested conditions, and interrupts, after which the target gives its wait up in one of the two ways or goes back to it. A last process fires at time 9 the signals that nobody has fired. It has no JSON scenarios and no shrinking; when models differ it shows the one with the shortest log. It was shown able to fail, first with the release rule of the first version of M2 (1,506 of 5,000 models differed) and since then with faults planted for each new step; section 4.8 lists them. It runs in CI.
+A first, narrower version exists since M2 (verified): `differential/` generates random models from a seed on both sides with the same integer generator, 2 to 5 processes and 3 resources of capacity 1 or 2, each process a program of steps. Each side logs every wake of a process and every release in the order it happens, with process, step and time, and `differential/run.sh` compares the logs line by line, so the order of events at one instant is compared and not only their times. The steps are holds (some of zero length), requests, nested requests, releases, requests with limited patience, with and without a condition, two requests at once, signals fired and waited for, waits for the end of a process, nested conditions, fills and draws of 1 to 4 on a container of 5 (on their own, with a time limit, or both at once), and interrupts, after which the target gives its wait up in one of the two ways or goes back to it. A last process fires at time 9 the signals that nobody has fired. It has no JSON scenarios and no shrinking; when models differ it shows the one with the shortest log. It was shown able to fail, first with the release rule of the first version of M2 (1,506 of 5,000 models differed) and since then with faults planted for each new step; section 4.8 lists them. It runs in CI.
 
 The tests reach SimPy through files. The Python harness writes SimPy's traces beforehand, the traces are committed, and the tests read them; CI regenerates them and fails if they differ from what is committed. A native-engine test can also start a child process, so the tests could run Python themselves (verified), but then `blood test` would need a Python environment and would stop being reproducible from the repository alone. Both routes need `std.sys.Host`, which the VM engine refuses (verified), so the differential tests run on the native engine only. File paths in a test are relative to the directory `blood test` was started in, not to the package (verified), so these tests run from the repository root. This settles OPEN-10.
 
@@ -372,6 +376,22 @@ The differential test of section 4.4 is checked by faults planted in the library
 | A request that lost in a condition is granted without a wake | the run ends in a model error |
 | A condition or a signal wakes a process that was interrupted | the program stops at an assertion |
 | `happened` is true for a request that is granted and not processed | the program stops at an assertion |
+| Container: an operation that fits is served past a blocked head | 661 |
+| Container: cancelling an operation scans its queue | 131 |
+| Container: a fill fits if `level + amount <= capacity` | 0; two unit tests fail |
+| Container: a fill fits only if there is more room than it needs | 1,782 |
+| Container: the event of an operation scans its own queue, not the other one | 1,069 |
+| Container: the event of an operation scans no queue | 1,080 |
+| Container: a cancelled operation counts as the head and blocks its queue | 664 |
+| Container: an amount of 0 or NaN is accepted | 0; one unit test fails |
+| Container: a scan serves one operation at most | 51 |
+| Container: a fill serves draws in the step that makes it, and a draw fills | 295 |
+| Container: a new operation starts no scan if others wait | 585 |
+| Container: a new operation goes to the front of its queue | 845 |
+| Container: a draw that nobody hears of puts 1 back | 202 |
+| Container: an interrupt cancels the operation of its target | the program stops at an assertion |
+| Container: the other queue is scanned after the process is woken | 566 |
+| Container: a fill larger than the capacity is a model error | 0; one unit test fails |
 
 ### 4.9 Compiler churn
 
@@ -393,7 +413,7 @@ Status on 30 December 2026:
 - M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
 - M2 is complete and merged into `main`. It meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. It also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
-- M3 is under way. Built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, and conditions, each compared with SimPy by the random models of section 4.4. Prepared but not built: `PriorityResource`, `PreemptiveResource`, `Container` and the three stores.
+- M3 is under way. Built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions and `Container`, each compared with SimPy by the random models of section 4.4. Prepared but not built: `PriorityResource`, `PreemptiveResource` and the three stores.
 - M4 and M5 have not been started.
 
 The library has 264 tests, the example 4, the differential package 9 and `web/lab` 12.

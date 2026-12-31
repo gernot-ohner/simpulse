@@ -1,0 +1,526 @@
+namespace simpulse
+
+// Containers: rules 8.1 to 8.11 of docs/simpy-semantics.md. The models and the expected logs
+// are those of differential/simpy_cases/08_container_*.py, and a mirrored one where a case
+// has only one of the two queues. Rule 8.3, that neither event has a value, holds because
+// `Wake.Filled` and `Wake.Drawn` carry none.
+
+// What a process does, one thing after the other. It pauses at `Rest`, `Fill`, `Draw`,
+// `Await`, `Either` and `Both`.
+@derive(Copy)
+priv enum Chore {
+    Rest { time: f64 },
+    // `yield tank.put(amount)` and `yield tank.get(amount)`.
+    Fill { amount: f64 },
+    Draw { amount: f64 },
+    // The same without `yield`.
+    AskFill { amount: f64 },
+    AskDraw { amount: f64 },
+    // `yield` what was asked for last. Goes on at once if it is over.
+    Await,
+    // Waits for that or the end of a hold, and for that and the end of a hold.
+    Either { limit: f64 },
+    Both { limit: f64 },
+    Cancel,
+    Leave,
+    // Notes the level.
+    Look,
+    Strike { target: u64 },
+    End,
+}
+
+// What a process notes: at each wake after the start the level, except for a condition,
+// where it is 1 if the operation has happened, and for the two ways to give up 1 if it was in
+// time. The key of an observation is one of these plus ten times the pid.
+priv const SAW_HELD: u64 = 0
+priv const SAW_FILLED: u64 = 1
+priv const SAW_DRAWN: u64 = 2
+priv const SAW_STRUCK: u64 = 3
+priv const SAW_MET: u64 = 4
+priv const SAW_LEVEL: u64 = 5
+priv const SAW_GIVEN_UP: u64 = 6
+priv const SIGHTS: [str; 7] = ["held", "filled", "drew", "struck", "met", "level", "gave-up"]
+
+priv struct Tanker {
+    tank: ContainerId,
+    next: u64,
+    // The operation asked for last.
+    ask: Option<Ticket>,
+    // What the process has yielded. Other wakes are not for it.
+    awaited: Option<Ticket>,
+    chores: Vec<Chore>,
+}
+
+priv fn note_sight(mut sim: Sim, pid: u64, sight: u64, value: f64) { sim.observe(10 * pid + sight, value) }
+
+impl Process for Tanker {
+    fn step(move t: Tanker, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Tanker>) -> Tanker {
+        let me = move t
+        let level = sim.level(me.tank)
+        match wake {
+            .Start => {}
+            .Held { ticket } => {
+                if me.awaited != .Some(ticket) { return me }
+                note_sight(mut sim, pid, SAW_HELD, level)
+            }
+            .Filled { container, ticket } => {
+                assert container == me.tank
+                if me.awaited != .Some(ticket) { return me }
+                note_sight(mut sim, pid, SAW_FILLED, level)
+            }
+            .Drawn { container, ticket } => {
+                assert container == me.tank
+                if me.awaited != .Some(ticket) { return me }
+                note_sight(mut sim, pid, SAW_DRAWN, level)
+            }
+            .Met { ticket } => {
+                if me.awaited != .Some(ticket) { return me }
+                let .Some(ask) = me.ask else { return me }
+                note_sight(mut sim, pid, SAW_MET, if sim.happened(ask) { 1.0 } else { 0.0 })
+            }
+            .Interrupted { .. } => { note_sight(mut sim, pid, SAW_STRUCK, level) }
+            _ => { assert false }
+        }
+        me.awaited = .None
+        while me.next < me.chores.len() && me.awaited.is_none() {
+            let chore = me.chores[me.next]
+            me.next += 1
+            match chore {
+                .Rest { time } => { me.awaited = .Some(sim.hold(pid, time)) }
+                .Fill { amount } => {
+                    me.ask = .Some(sim.fill(me.tank, amount, pid))
+                    me.awaited = me.ask
+                }
+                .Draw { amount } => {
+                    me.ask = .Some(sim.draw(me.tank, amount, pid))
+                    me.awaited = me.ask
+                }
+                .AskFill { amount } => { me.ask = .Some(sim.fill(me.tank, amount, pid)) }
+                .AskDraw { amount } => { me.ask = .Some(sim.draw(me.tank, amount, pid)) }
+                .Look => { note_sight(mut sim, pid, SAW_LEVEL, sim.level(me.tank)) }
+                .Strike { target } => { sim.interrupt(target, 0.0) }
+                .End => { sim.end(pid, 0.0) }
+                _ => {
+                    let .Some(ask) = me.ask else { continue }
+                    match chore {
+                        .Await => { if sim.rejoin(ask) { me.awaited = me.ask } }
+                        .Either { limit } => { me.awaited = .Some(sim.any_of(pid, [ask, sim.hold(pid, limit)])) }
+                        .Both { limit } => { me.awaited = .Some(sim.all_of(pid, [ask, sim.hold(pid, limit)])) }
+                        .Leave => { note_sight(mut sim, pid, SAW_GIVEN_UP, if sim.leave(ask) { 1.0 } else { 0.0 }) }
+                        _ => { note_sight(mut sim, pid, SAW_GIVEN_UP, if sim.cancel(ask) { 1.0 } else { 0.0 }) }
+                    }
+                }
+            }
+        }
+        me
+    }
+
+    fn close(move t: Tanker, pid: u64, mut sim: Sim) {}
+}
+
+// A model with one container and a process for each list of chores.
+priv fn tank_model(capacity: f64, level: f64, crew: Vec<Vec<Chore>>) -> Model<Tanker> {
+    let m = Model.new<Tanker>()
+    let tank = m.sim.add_container(capacity, level)
+    for chores in crew {
+        m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: chores.clone() })
+    }
+    m
+}
+
+// What the processes saw, in order: the process, what it was, the value and the time.
+priv fn sights(r: Report) -> str {
+    let out = ""
+    for o in r.observations {
+        let pid = o.key / 10
+        let what = SIGHTS[o.key % 10]
+        let value = o.value
+        let time = o.time
+        out.push("p$pid $what $value@$time; ")
+    }
+    out
+}
+
+priv fn tank_log(capacity: f64, level: f64, crew: Vec<Vec<Chore>>) -> str fails { ModelError } {
+    let m = tank_model(capacity, level, crew)
+    m.run()
+    sights(Model.finish(move m)?)
+}
+
+// Rules 8.1 and 8.2, case put_then_get. The producer finds the consumer's 4 gone when it is
+// woken, and is woken first.
+test "a fill counts at once and serves a waiting draw before its process is woken" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Draw { amount: 4.0 }],
+        [.Rest { time: 1.0 }, .AskFill { amount: 5.0 }, .Look, .Await, .Look],
+    ]
+    assert tank_log(10.0, 0.0, crew)? == "p1 held 0.0@1.0; p1 level 5.0@1.0; p1 filled 1.0@1.0; p1 level 1.0@1.0; p0 drew 1.0@1.0; "
+}
+
+test "a draw counts at once and serves a waiting fill before its process is woken" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Fill { amount: 4.0 }],
+        [.Rest { time: 1.0 }, .AskDraw { amount: 5.0 }, .Look, .Await],
+    ]
+    assert tank_log(10.0, 10.0, crew)? == "p1 held 10.0@1.0; p1 level 5.0@1.0; p1 drew 9.0@1.0; p0 filled 9.0@1.0; "
+}
+
+// The kind of a line is the fourth word: 9 a fill, 10 a draw. The sixth is the container.
+test "the trace names the operation and the container" {
+    let m = Model.new<Tanker>()
+    m.sim.trace.start()
+    let _ = m.sim.add_container(1.0, 0.0)
+    let tank = m.sim.add_container(5.0, 0.0)
+    m.spawn(Tanker { tank, next: 0, ask: .None, awaited: .None, chores: [.Fill { amount: 2.0 }, .Draw { amount: 1.0 }] })
+    m.run()
+    let r = Model.finish(move m)?
+    let lines = r.trace.lines()
+    assert lines.len() == 3
+    assert lines[1] == "0000000000000000 N 1 9 0 1 0"
+    assert lines[2] == "0000000000000000 N 2 10 0 1 0"
+    assert r.events == 3
+}
+
+// Rule 8.4, case large_get_blocks.
+test "a draw that cannot be served blocks smaller ones behind it" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Draw { amount: 5.0 }],
+        [.Draw { amount: 1.0 }],
+        [.Rest { time: 1.0 }, .Fill { amount: 1.0 }, .Rest { time: 1.0 }, .Fill { amount: 1.0 }],
+    ]
+    let m = tank_model(10.0, 3.0, crew)
+    m.run()
+    let r = Model.finish(move m)?
+    assert sights(r) == "p2 held 3.0@1.0; p2 filled 4.0@1.0; p2 held 4.0@2.0; p2 filled 0.0@2.0; p0 drew 0.0@2.0; "
+    assert r.unfinished == 1
+}
+
+// Rule 8.4, case large_put_blocks.
+test "a fill that cannot be served blocks smaller ones behind it" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Fill { amount: 2.0 }],
+        [.Fill { amount: 1.0 }],
+        [.Rest { time: 1.0 }, .Draw { amount: 1.0 }, .Rest { time: 1.0 }, .Draw { amount: 1.0 }, .Rest { time: 1.0 }, .Draw { amount: 1.0 }],
+    ]
+    assert tank_log(5.0, 5.0, crew)? == "p2 held 5.0@1.0; p2 drew 4.0@1.0; p2 held 4.0@2.0; p2 drew 5.0@2.0; p0 filled 5.0@2.0; p2 held 5.0@3.0; p2 drew 5.0@3.0; p1 filled 5.0@3.0; "
+}
+
+// Rule 8.5, case one_put_serves_many.
+test "one fill serves as many draws as it can" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Draw { amount: 1.0 }],
+        [.Draw { amount: 2.0 }],
+        [.Draw { amount: 9.0 }],
+        [.Rest { time: 1.0 }, .AskFill { amount: 4.0 }, .Look],
+    ]
+    assert tank_log(std.f64.INFINITY, 0.0, crew)? == "p3 held 0.0@1.0; p3 level 4.0@1.0; p0 drew 1.0@1.0; p1 drew 1.0@1.0; "
+}
+
+test "one draw serves as many fills as it can" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Fill { amount: 1.0 }],
+        [.Fill { amount: 2.0 }],
+        [.Fill { amount: 3.0 }],
+        [.Rest { time: 1.0 }, .AskDraw { amount: 4.0 }, .Look],
+    ]
+    assert tank_log(5.0, 5.0, crew)? == "p3 held 5.0@1.0; p3 level 1.0@1.0; p0 filled 4.0@1.0; p1 filled 4.0@1.0; "
+}
+
+// Rule 8.6, case newcomer_serves_older: the draw of process 1 takes the 1 for process 0, at
+// once, and stays in the queue itself.
+test "a new draw serves an older one first" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Draw { amount: 1.0 }],
+        [.Rest { time: 1.0 }, .AskFill { amount: 1.0 }, .AskDraw { amount: 1.0 }, .Look, .Await],
+    ]
+    assert tank_log(5.0, 0.0, crew)? == "p1 held 0.0@1.0; p1 level 0.0@1.0; p0 drew 0.0@1.0; "
+}
+
+test "a new fill serves an older one first" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Fill { amount: 1.0 }],
+        [.Rest { time: 1.0 }, .AskDraw { amount: 1.0 }, .AskFill { amount: 1.0 }, .Look, .Await],
+    ]
+    assert tank_log(5.0, 5.0, crew)? == "p1 held 5.0@1.0; p1 level 5.0@1.0; p0 filled 5.0@1.0; "
+}
+
+// Rule 8.7, case cancel_does_not_retry: the draw of 1 could be served from time 1 on, and is
+// served at 4, when somebody else draws.
+test "cancelling the draw that blocks the queue serves nobody" {
+    for give_up in cancel_and_leave() {
+        let crew: Vec<Vec<Chore>> = [
+            [.AskDraw { amount: 5.0 }, .Rest { time: 1.0 }, give_up, .Look],
+            [.Draw { amount: 1.0 }],
+            [.Rest { time: 4.0 }, .Draw { amount: 1.0 }],
+        ]
+        assert tank_log(std.f64.INFINITY, 3.0, crew)? == "p0 held 3.0@1.0; p0 gave-up 1.0@1.0; p0 level 3.0@1.0; p2 held 3.0@4.0; p1 drew 1.0@4.0; p2 drew 1.0@4.0; "
+    }
+}
+
+test "cancelling the fill that blocks the queue serves nobody" {
+    for give_up in cancel_and_leave() {
+        let crew: Vec<Vec<Chore>> = [
+            [.AskFill { amount: 5.0 }, .Rest { time: 1.0 }, give_up, .Look],
+            [.Fill { amount: 1.0 }],
+            [.Rest { time: 4.0 }, .Fill { amount: 1.0 }],
+        ]
+        assert tank_log(5.0, 2.0, crew)? == "p0 held 2.0@1.0; p0 gave-up 1.0@1.0; p0 level 2.0@1.0; p2 held 2.0@4.0; p1 filled 4.0@4.0; p2 filled 4.0@4.0; "
+    }
+}
+
+// For a container `sim.leave` is `sim.cancel`, as leaving `with tank.get(n)` is `cancel()`.
+priv fn cancel_and_leave() -> Vec<Chore> { [.Cancel, .Leave] }
+
+// Rule 8.7 with the `with` idiom: patience ends at 1, and the small draw waits until 4.
+test "a draw that loses against a time limit serves nobody" {
+    let crew: Vec<Vec<Chore>> = [
+        [.AskDraw { amount: 5.0 }, .Either { limit: 1.0 }, .Leave, .Cancel],
+        [.Draw { amount: 1.0 }],
+        [.Rest { time: 4.0 }, .Draw { amount: 1.0 }],
+    ]
+    assert tank_log(5.0, 3.0, crew)? == "p0 met 0.0@1.0; p0 gave-up 1.0@1.0; p0 gave-up 0.0@1.0; p2 held 3.0@4.0; p1 drew 1.0@4.0; p2 drew 1.0@4.0; "
+}
+
+// The cancelled ones stand first, in the middle and last. None of them takes anything, blocks
+// the others or keeps its slot.
+test "cancelled operations are passed over wherever they stand" {
+    let quitter: Vec<Chore> = [.AskDraw { amount: 2.0 }, .Rest { time: 1.0 }, .Cancel]
+    let quitter_of_fill: Vec<Chore> = [.AskFill { amount: 2.0 }, .Rest { time: 1.0 }, .Cancel]
+    let draws: Vec<Vec<Chore>> = [quitter.clone(), [.Draw { amount: 1.0 }], quitter.clone(), [.Draw { amount: 1.0 }], quitter.clone(), [.Rest { time: 2.0 }, .Fill { amount: 2.0 }]]
+    let m = tank_model(5.0, 0.0, draws)
+    m.run()
+    assert m.sim.level(ContainerId { index: 0 }) == 0.0
+    assert m.sim.asks.len() == m.sim.free_asks.len()
+    let gave_up = "p0 held 0.0@1.0; p0 gave-up 1.0@1.0; p2 held 0.0@1.0; p2 gave-up 1.0@1.0; p4 held 0.0@1.0; p4 gave-up 1.0@1.0; "
+    assert sights(Model.finish(move m)?) == "${gave_up}p5 held 0.0@2.0; p5 filled 0.0@2.0; p1 drew 0.0@2.0; p3 drew 0.0@2.0; "
+
+    let fills: Vec<Vec<Chore>> = [quitter_of_fill.clone(), [.Fill { amount: 1.0 }], quitter_of_fill.clone(), [.Fill { amount: 1.0 }], quitter_of_fill.clone(), [.Rest { time: 2.0 }, .Draw { amount: 2.0 }]]
+    let w = tank_model(5.0, 5.0, fills)
+    w.run()
+    assert w.sim.asks.len() == w.sim.free_asks.len()
+    let gave_up_fill = gave_up.replace("0.0@", "5.0@")
+    assert sights(Model.finish(move w)?) == "${gave_up_fill}p5 held 5.0@2.0; p5 drew 5.0@2.0; p1 filled 5.0@2.0; p3 filled 5.0@2.0; "
+}
+
+// Rule 8.8, case interrupted_get_loses_amount. Leaving and cancelling come too late, nothing
+// is put back, and the wake never comes.
+test "a draw that was served before an interrupt loses its amount" {
+    for give_up in cancel_and_leave() {
+        let crew: Vec<Vec<Chore>> = [[.Draw { amount: 2.0 }, give_up, .Look], [.Strike { target: 0 }]]
+        let m = tank_model(std.f64.INFINITY, 3.0, crew)
+        m.run()
+        assert m.sim.level(ContainerId { index: 0 }) == 1.0
+        assert m.sim.asks.len() == m.sim.free_asks.len()
+        let r = Model.finish(move m)?
+        assert sights(r) == "p0 struck 1.0@0.0; p0 gave-up 0.0@0.0; p0 level 1.0@0.0; "
+        assert r.unfinished == 0
+    }
+}
+
+// Rule 8.8 with a time limit that ends at the instant of a fill. In `lost` the event of the
+// fill comes between the end of the limit and the event of the condition: the draw is served,
+// the process learns only that its patience is over, and the amount is gone. In `in_time` the
+// limit was set first, so the condition is met before the fill serves the draw, which can
+// still be withdrawn.
+test "a draw that is served as patience ends loses its amount" {
+    let lost: Vec<Vec<Chore>> = [
+        [.Rest { time: 1.0 }, .Fill { amount: 2.0 }],
+        [.AskDraw { amount: 2.0 }, .Either { limit: 1.0 }, .Leave],
+        [.Rest { time: 2.0 }, .Look],
+    ]
+    assert tank_log(5.0, 0.0, lost)? == "p0 held 0.0@1.0; p0 filled 0.0@1.0; p1 met 0.0@1.0; p1 gave-up 0.0@1.0; p2 held 0.0@2.0; p2 level 0.0@2.0; "
+    let in_time: Vec<Vec<Chore>> = [
+        [.AskDraw { amount: 2.0 }, .Either { limit: 1.0 }, .Leave],
+        [.Rest { time: 1.0 }, .Fill { amount: 2.0 }],
+        [.Rest { time: 2.0 }, .Look],
+    ]
+    assert tank_log(5.0, 0.0, in_time)? == "p1 held 0.0@1.0; p0 met 0.0@1.0; p0 gave-up 1.0@1.0; p1 filled 2.0@1.0; p2 held 2.0@2.0; p2 level 2.0@2.0; "
+}
+
+// Rules 2.3 and 2.4: SimPy leaves an abandoned get in the queue, where it takes its amount
+// when its turn comes.
+test "a draw that an interrupt left in the queue takes its amount unheard" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Draw { amount: 2.0 }],
+        [.Strike { target: 0 }, .Rest { time: 1.0 }, .Fill { amount: 3.0 }],
+    ]
+    let m = tank_model(5.0, 0.0, crew)
+    m.run_until(0.5)
+    assert m.sim.level(ContainerId { index: 0 }) == 0.0
+    m.run()
+    let r = Model.finish(move m)?
+    assert sights(r) == "p0 struck 0.0@0.0; p1 held 0.0@1.0; p1 filled 1.0@1.0; "
+    assert r.unfinished == 0
+}
+
+test "a process goes back to its draw after an interrupt, waiting or served" {
+    let waiting: Vec<Vec<Chore>> = [
+        [.Draw { amount: 2.0 }, .Await],
+        [.Strike { target: 0 }, .Rest { time: 1.0 }, .Fill { amount: 3.0 }],
+    ]
+    assert tank_log(5.0, 0.0, waiting)? == "p0 struck 0.0@0.0; p1 held 0.0@1.0; p1 filled 1.0@1.0; p0 drew 1.0@1.0; "
+    let served: Vec<Vec<Chore>> = [[.Draw { amount: 2.0 }, .Await], [.Strike { target: 0 }]]
+    assert tank_log(5.0, 3.0, served)? == "p0 struck 1.0@0.0; p0 drew 1.0@0.0; "
+    // Rule 3.4: what is over does not make the process wait.
+    let over: Vec<Vec<Chore>> = [[.AskDraw { amount: 2.0 }, .Rest { time: 1.0 }, .Await, .Look]]
+    assert tank_log(5.0, 3.0, over)? == "p0 held 1.0@1.0; p0 level 1.0@1.0; "
+}
+
+test "a process that has ended still takes what it asked for, and nobody hears of it" {
+    let crew: Vec<Vec<Chore>> = [
+        [.AskDraw { amount: 2.0 }, .End],
+        [.Rest { time: 1.0 }, .Fill { amount: 3.0 }],
+    ]
+    let m = tank_model(5.0, 0.0, crew)
+    m.run()
+    let r = Model.finish(move m)?
+    assert sights(r) == "p1 held 0.0@1.0; p1 filled 1.0@1.0; "
+    assert r.unfinished == 0
+}
+
+// The condition makes an event of its own, so process 0 hears of its fill after process 1
+// hears of its own, which was asked for later.
+test "an operation can be a member of a condition" {
+    let either: Vec<Vec<Chore>> = [
+        [.AskFill { amount: 2.0 }, .Either { limit: 1.0 }, .Look],
+        [.Fill { amount: 1.0 }],
+    ]
+    assert tank_log(5.0, 0.0, either)? == "p1 filled 3.0@0.0; p0 met 1.0@0.0; p0 level 3.0@0.0; "
+    let both: Vec<Vec<Chore>> = [[.AskFill { amount: 2.0 }, .Both { limit: 1.0 }, .Look], [.Rest { time: 0.5 }, .Look]]
+    assert tank_log(5.0, 0.0, both)? == "p1 held 2.0@0.5; p1 level 2.0@0.5; p0 met 1.0@1.0; p0 level 2.0@1.0; "
+    let late: Vec<Vec<Chore>> = [[.AskDraw { amount: 2.0 }, .Both { limit: 1.0 }], [.Rest { time: 3.0 }, .Fill { amount: 2.0 }]]
+    assert tank_log(5.0, 0.0, late)? == "p1 held 0.0@3.0; p1 filled 0.0@3.0; p0 met 1.0@3.0; "
+}
+
+// Rule 8.9, case room_is_a_subtraction. 0.9 + 0.1 is 1.0, but 1.0 - 0.9 is less than 0.1.
+test "a fill waits if the room, as a difference, is too small" {
+    let m = tank_model(1.0, 0.9, [[.Fill { amount: 0.1 }]])
+    m.run()
+    assert m.sim.level(ContainerId { index: 0 }) == 0.9
+    assert Model.finish(move m)?.unfinished == 1
+}
+
+// Rule 8.9 the other way round: 1.7 - 0.6 is 1.1, but 0.6 + 1.1 is more than 1.7. So the level
+// can pass the capacity by a rounding error, as in SimPy.
+test "a fill is served if the room, as a difference, is large enough" {
+    assert tank_log(1.7, 0.6, [[.Fill { amount: 1.1 }]])? == "p0 filled 1.7000000000000002@0.0; "
+}
+
+// (0.1 + 0.2) + 0.3 is not 0.1 + (0.2 + 0.3).
+test "the level changes by one addition for each fill, in their order" {
+    let crew: Vec<Vec<Chore>> = [
+        [.Fill { amount: 0.1 }],
+        [.Fill { amount: 0.2 }],
+        [.Fill { amount: 0.3 }],
+        [.Draw { amount: 1.0 }],
+    ]
+    let m = tank_model(1.0, 1.0, crew)
+    m.run()
+    assert m.sim.level(ContainerId { index: 0 }) == 0.6000000000000001
+    assert Model.finish(move m)?.unfinished == 0
+}
+
+// (0.6 - 0.1) - 0.2 is 0.3, enough for the last draw; 0.6 - (0.1 + 0.2) is less.
+test "the level changes by one subtraction for each draw, in their order" {
+    let crew: Vec<Vec<Chore>> = [[.Draw { amount: 0.1 }], [.Draw { amount: 0.2 }], [.Draw { amount: 0.3 }], [.Fill { amount: 0.6 }]]
+    let m = tank_model(1.0, 0.0, crew)
+    m.run()
+    assert m.sim.level(ContainerId { index: 0 }) == 0.0
+    assert Model.finish(move m)?.unfinished == 0
+}
+
+// Rule 8.10, case put_larger_than_capacity.
+test "a fill larger than the capacity blocks the fills behind it for ever" {
+    let crew: Vec<Vec<Chore>> = [[.Fill { amount: 6.0 }], [.Fill { amount: 1.0 }], [.Rest { time: 1.0 }, .Draw { amount: 1.0 }]]
+    let m = tank_model(5.0, 0.0, crew)
+    m.run()
+    assert m.sim.level(ContainerId { index: 0 }) == 0.0
+    let r = Model.finish(move m)?
+    assert sights(r) == "p2 held 0.0@1.0; "
+    assert r.unfinished == 3
+    assert tank_log(5.0, 0.0, [[.Fill { amount: 5.0 }]])? == "p0 filled 5.0@0.0; "
+}
+
+// Rule 8.11, case invalid_arguments. SimPy lets a value that is not a number through.
+test "a container needs room and a level within it" {
+    let nan = std.f64.NAN
+    let bad: Vec<(f64, f64)> = [(0.0, 0.0), (-1.0, 0.0), (5.0, -1.0), (1.0, 2.0), (nan, 0.0), (5.0, nan)]
+    for (capacity, level) in bad {
+        assert fault_of(tank_model(capacity, level, [])) == .Some(ModelError.BadContainer)
+    }
+    let good: Vec<(f64, f64)> = [(5.0, 0.0), (5.0, 5.0), (0.1, 0.05), (std.f64.INFINITY, 1e300)]
+    for (capacity, level) in good {
+        assert fault_of(tank_model(capacity, level, [])) == .None
+    }
+}
+
+test "an amount must be greater than zero" {
+    let bad: Vec<f64> = [0.0, -0.0, -1.0, std.f64.NAN]
+    for amount in bad {
+        for chore in both_ways(amount) {
+            // In a full or an empty container too, where the operation would have to wait.
+            for level in 0..6 {
+                let m = tank_model(5.0, level.to_f64(), [[chore, .Look]])
+                m.run()
+                assert m.sim.level(ContainerId { index: 0 }) == level.to_f64()
+                assert m.sim.asks.is_empty()
+                assert fault_of(move m) == .Some(ModelError.BadAmount { pid: 0 })
+            }
+        }
+    }
+}
+
+priv fn both_ways(amount: f64) -> Vec<Chore> { [.AskFill { amount }, .AskDraw { amount }] }
+
+test "only the running process can fill or draw for itself, and not after its end" {
+    for chore in both_ways(1.0) {
+        let m = tank_model(5.0, 2.0, [[.End, chore]])
+        m.run()
+        assert fault_of(move m) == .Some(ModelError.EndedProcess { pid: 0 })
+    }
+    for fills in [true, false] {
+        let m = tank_model(5.0, 2.0, [[]])
+        let tank = ContainerId { index: 0 }
+        let _ = if fills { m.sim.fill(tank, 1.0, 9) } else { m.sim.draw(tank, 1.0, 9) }
+        assert m.sim.level(tank) == 2.0
+        assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 9 })
+        let w = tank_model(5.0, 2.0, [[], []])
+        w.sim.running = 1
+        let _ = if fills { w.sim.fill(tank, 1.0, 0) } else { w.sim.draw(tank, 1.0, 0) }
+        w.sim.running = NOBODY
+        assert w.sim.level(tank) == 2.0
+        assert fault_of(move w) == .Some(ModelError.ActsForOther { pid: 1, other: 0 })
+    }
+}
+
+// 100 pairs, each with ten rounds, and a queue on one side most of the time. The budget is no
+// buffer copies.
+@derive(Copy)
+priv struct Bucket { tank: ContainerId, fills: bool, left: u64 }
+
+impl Process for Bucket {
+    fn step(move b: Bucket, wake: Wake, pid: u64, mut sim: Sim, mut born: Vec<Bucket>) -> Bucket {
+        if b.left == 0 { return b }
+        let _ = if b.fills { sim.fill(b.tank, 1.0, pid) } else { sim.draw(b.tank, 1.0, pid) }
+        Bucket { tank: b.tank, fills: b.fills, left: b.left - 1 }
+    }
+
+    fn close(move b: Bucket, pid: u64, mut sim: Sim) {}
+}
+
+@budget(max_buffer_copies: 0)
+priv fn bucket_chain_within_copy_budget() -> u64 {
+    let m = Model.new<Bucket>()
+    let tank = m.sim.add_container(5.0, 0.0)
+    for i in 0..200 { m.spawn(Bucket { tank, fills: i < 100, left: 10 }) }
+    let events = m.run()
+    let done: Result<Report, ModelError> = try Model.finish(move m)
+    if done.is_err() { return 0 }
+    events
+}
+
+@tag("native-only")
+test "the kernel copies no buffer while processes fill and draw" {
+    // 200 starts, 1,000 fills and 1,000 draws.
+    assert bucket_chain_within_copy_budget() == 2200
+}
