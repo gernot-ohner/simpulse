@@ -1,0 +1,132 @@
+namespace simpulse
+
+// Records are used again; see docs/m3-design.md, section 7. A ticket keeps its meaning when the
+// record that it names has another owner, and a record that an event names is not touched.
+
+// A model of `n` processes that do nothing by themselves. The tests make the calls for them.
+priv fn bystanders(n: u64) -> Model<Player> {
+    let scripts: Vec<Vec<Do>> = []
+    for _ in 0..n { scripts.push([]) }
+    let m = play_model(scripts)
+    m.run()
+    m
+}
+
+// Whether the unit of the ticket can be collected. It goes back.
+priv fn had_unit(mut sim: Sim, t: Ticket) -> bool {
+    match move sim.collect_for(t) {
+        .Some(unit) => {
+            sim.release(move unit)
+            true
+        }
+        .None => false
+    }
+}
+
+// --- Asks
+
+// What can wait in a line behind something that is not served.
+priv fn ask_in_vain(mut sim: Sim, what: u64, pid: u64) -> Ticket {
+    match what {
+        0 => sim.request(ResourceId { index: 0 }, pid),
+        1 => sim.fill(ContainerId { index: 0 }, 5.0, pid),
+        2 => sim.draw(ContainerId { index: 0 }, 5.0, pid),
+        3 => sim.get(StoreId { index: 0 }, pid),
+        4 => sim.put(StoreId { index: 1 }, Item { key: 0.0, handle: 7 }, pid),
+        5 => sim.get_where(StoreId { index: 2 }, .KeyIs { key: 1.0 }, pid),
+        _ => sim.request_with(ResourceId { index: 2 }, pid, 3, false)
+    }
+}
+
+// A model in which nobody gets what `ask_in_vain` asks for, and process 0 has asked first.
+priv fn blocked(what: u64) -> Model<Player> {
+    let m = bystanders(3)
+    m.sim.add_store(1)
+    m.sim.add_filter_store(4)
+    m.sim.add_priority_resource(1)
+    m.sim.request(ResourceId { index: 0 }, 2)
+    m.sim.request(ResourceId { index: 2 }, 2)
+    m.sim.put(StoreId { index: 1 }, Item { key: 0.0, handle: 1 }, 2)
+    ask_in_vain(mut m.sim, what, 0)
+    m
+}
+
+test "an ask that is cancelled behind others leaves nothing behind, whatever it was for" {
+    for what in 0..7 {
+        let m = blocked(what)
+        let stale = ask_in_vain(mut m.sim, what, 1)
+        assert m.sim.cancel(stale)
+        for _ in 0..500 {
+            let t = ask_in_vain(mut m.sim, what, 1)
+            assert !m.sim.happened(t)
+            assert m.sim.cancel(t) && m.sim.happened(t)
+        }
+        assert m.sim.asks.len() <= 20
+        // The first ticket names the record of others by now. It is as it was: over.
+        let owner = ask_in_vain(mut m.sim, what, 0)
+        assert m.sim.asks[stale.slot].serial != stale.serial
+        assert m.sim.happened(stale) && !m.sim.cancel(stale) && !m.sim.leave(stale) && !m.sim.rejoin(stale)
+        assert !had_unit(mut m.sim, stale) && m.sim.collect_item(stale) is .None
+        assert !m.sim.happened(owner) && m.sim.cancel(owner)
+        assert m.sim.error is .None
+        let _ = fault_of(move m)
+    }
+}
+
+// The hazard of `post`: its events cannot be cancelled and name an ask by its slot.
+test "the slot of an ask that was given up is not used while the event of its grant is to come" {
+    let m = bystanders(3)
+    let given_up = m.sim.request(ResourceId { index: 0 }, 0)
+    assert m.sim.leave(given_up)
+    assert m.sim.asks[given_up.slot].state == AskState.Cancelled
+    // Enough for several sweeps before the event is executed.
+    let first = m.sim.request(ResourceId { index: 1 }, 1)
+    for _ in 0..100 {
+        let t = m.sim.request(ResourceId { index: 1 }, 2)
+        assert t.slot != given_up.slot
+        assert m.sim.cancel(t)
+    }
+    assert m.sim.asks[given_up.slot].serial == given_up.serial
+    m.run()
+    // Nobody hears of the one that was given up.
+    assert m.sim.asks[given_up.slot].state == AskState.Over
+    assert m.sim.error == .Some(ModelError.UncollectedGrant { pid: 1, resource: 1 }) && m.sim.happened(first)
+    let _ = fault_of(move m)
+}
+
+// The same with a request that a preemption took away before its event: the event frees it, or
+// notes that it is lost.
+test "the slot of a lost request is not used while the event of its grant is to come" {
+    let m = bystanders(3)
+    let r = m.sim.add_preemptive_resource(1)
+    let lost = m.sim.request_with(r, 0, 9, true)
+    let won = m.sim.request_with(r, 1, 0, true)
+    assert m.sim.asks[lost.slot].state == AskState.Struck
+    for _ in 0..100 {
+        let t = m.sim.request_with(r, 2, 5, true)
+        assert t.slot != lost.slot && t.slot != won.slot
+        assert m.sim.cancel(t)
+    }
+    assert !m.sim.happened(lost)
+    assert m.sim.leave(won)
+    m.run()
+    ask_in_vain(mut m.sim, 3, 2)
+    for _ in 0..100 { assert m.sim.cancel(ask_in_vain(mut m.sim, 3, 2)) }
+    assert m.sim.asks[lost.slot].serial != lost.serial
+    assert m.sim.happened(lost) && !m.sim.cancel(lost) && !m.sim.rejoin(lost)
+    assert m.sim.leave(lost) && !m.sim.leave(lost) && !had_unit(mut m.sim, lost)
+    assert fault_of(move m) == .None
+}
+
+test "the ticket of another process is a model error after its record has been used again" {
+    let m = blocked(3)
+    let stale = ask_in_vain(mut m.sim, 3, 1)
+    assert m.sim.cancel(stale)
+    for _ in 0..50 { assert m.sim.cancel(ask_in_vain(mut m.sim, 3, 1)) }
+    assert m.sim.asks[stale.slot].serial != stale.serial
+    // As in a step of process 0.
+    m.sim.running = 0
+    assert !m.sim.cancel(stale)
+    m.sim.running = NOBODY
+    assert fault_of(move m) == .Some(ModelError.NotYourTicket { pid: 0, owner: 1 })
+}

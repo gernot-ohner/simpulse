@@ -84,14 +84,14 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: [Ticket], any: bool) -> Ticke
     let need = if any { if over > 0 || tickets.len() == 0 { 0 } else { 1 } } else { to_come }
     sim.groups[slot].need = need
     if need == 0 { meet(mut sim, slot) }
-    Ticket { kind: ON_GROUP, owner: pid, serial, slot }
+    Ticket { what: ON_GROUP, owner: pid, serial, slot }
 }
 
 // Makes the wait `t` a member of condition `slot`, unless it is over, which `over` tells. The
 // process does not hear of it any more. Returns whether that is one more that the condition has to
 // wait for. As in SimPy, a ticket that is given twice counts twice and is told twice (5.5).
 priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
-    if t.kind == ON_SIGNAL {
+    if kind_of(t) == ON_SIGNAL {
         if over {
             if is_coming(sim, t) { hush(mut sim, t) }
             return false
@@ -102,14 +102,14 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
     }
     // What a request, a get or an inner condition has brought stays with the ticket, and goes to
     // the process by way of the new condition.
-    let brings = is_parked(sim, t) || (t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial && is_done(sim, t.slot))
+    let brings = is_parked(sim, t) || (kind_of(t) == ON_GROUP && sim.groups[t.slot].serial == t.serial && is_done(sim, t.slot))
     if over && !brings { return false }
     tidy(mut sim, t)
     let link = joined(mut sim, link_of(sim, t), condition_link(slot))
     set_link(mut sim, t, link)
     sim.groups[slot].members += 1
-    if t.kind == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
-    if t.kind == ON_GROUP || brings { recall_kept(mut sim, t.owner) }
+    if kind_of(t) == ON_ASK && sim.delivered == t.slot { sim.delivered = NOTHING }
+    if kind_of(t) == ON_GROUP || brings { recall_kept(mut sim, t.owner) }
     !over
 }
 
@@ -117,7 +117,7 @@ priv fn enlist(mut sim: Sim, t: Ticket, slot: u64, over: bool) -> bool {
 priv fn tidy(mut sim: Sim, t: Ticket) {
     let link = link_of(sim, t)
     if link % 2 == 0 || is_parked(sim, t) { return }
-    if t.kind == ON_GROUP && is_dead(sim, t.slot) { sim.groups[t.slot].dead = true }
+    if kind_of(t) == ON_GROUP && is_dead(sim, t.slot) { sim.groups[t.slot].dead = true }
     let left = ear_of(sim, link)
     let at = link
     let tidied = NO_LINK
@@ -125,7 +125,7 @@ priv fn tidy(mut sim: Sim, t: Ticket) {
         let slot = first_condition(sim, at)
         let rest = rest_of(sim, at)
         if at % 4 == 3 { sim.free_forks.push(at / 4) }
-        if has_use_for(sim, slot, t.kind) { tidied = joined(mut sim, tidied, condition_link(slot)) } else { drop_member(mut sim, slot) }
+        if has_use_for(sim, slot, kind_of(t)) { tidied = joined(mut sim, tidied, condition_link(slot)) } else { drop_member(mut sim, slot) }
         at = rest
     }
     let done = joined(mut sim, tidied, left)

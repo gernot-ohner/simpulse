@@ -1,0 +1,32 @@
+namespace simpulse
+
+test "marks are kept for every number, however they are mixed" {
+    verify.property(seed: 7301, trials: 200) { mut t =>
+        let m = no_marks()
+        let noted: Vec<Option<bool>> = Vec.filled(4 * PAGE, .None)
+        // Few or many marks, so that whole pages are alike, and others not quite.
+        let odds = [0u64, 1, 50, 99, 100][t.pick(5)]
+        let same = true
+        for _ in 0..300 {
+            let serial = t.pick(noted.len())
+            let mark = t.pick(100) < odds
+            note(mut m, serial, mark)
+            noted[serial] = .Some(mark)
+        }
+        for i in 0..noted.len() {
+            if noted[i] is .Some(mark) { same = same && is_marked(m, i) == mark }
+        }
+        same && (m.bits.is_empty() || (odds != 0 && odds != 100))
+    }
+}
+
+test "a number that is noted twice has the latest mark" {
+    let m = no_marks()
+    note(mut m, 5, true)
+    note(mut m, 7, true)
+    note(mut m, 5, false)
+    assert !is_marked(m, 5) && is_marked(m, 7)
+    note(mut m, 5, true)
+    assert is_marked(m, 5) && is_marked(m, 7)
+    assert !is_marked(m, 9 * PAGE)
+}

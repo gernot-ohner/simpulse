@@ -93,7 +93,7 @@ priv fn Model.execute<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ent
         }
         // The process may have been interrupted or have ended since it asked.
         if link != link_to(m.sim, e.target) { return 0 }
-        let ticket = Ticket { kind: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
+        let ticket = Ticket { what: ON_HOLD, owner: e.target, serial: e.seq, slot: entry.slot }
         return m.wake(e, e.target, .Held { ticket })
     }
     if kind == KIND_FREED {
@@ -142,7 +142,7 @@ priv fn Model.execute_grant<P: Process + std.Storable + ?Discard>(mut m: Model<P
         }
     }
     m.sim.delivered = index
-    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    let ticket = ask_ticket(ask, index)
     m.wake(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
 }
 
@@ -153,7 +153,7 @@ priv fn Model.execute_struck<P: Process + std.Storable + ?Discard>(mut m: Model<
     let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
     spend(mut m.sim, index)
     if !heard { return 0 }
-    let ticket = Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index }
+    let ticket = ask_ticket(ask, index)
     m.sim.delivered = index
     let n = m.step(e, ask.pid, .Granted { resource: ResourceId { index: ask.object }, ticket })
     // Nothing is lost if the process did not collect it.
@@ -173,7 +173,7 @@ priv fn Model.execute_result<P: Process + std.Storable + ?Discard>(mut m: Model<
     } else {
         after_store_ask(mut m.sim, ask)
     }
-    let result = result_of(m.sim, ask, Ticket { kind: ON_ASK, owner: ask.pid, serial: ask.serial, slot: index })
+    let result = result_of(m.sim, ask, ask_ticket(ask, index))
     if ask.link % 2 == 1 { tell_conditions(mut m.sim, ask.link) }
     let heard = ear_of(m.sim, ask.link) == link_to(m.sim, ask.pid)
     if ask.kind == AskKind.Get && !heard && !m.sim.lives[ask.pid].ended {
@@ -234,7 +234,7 @@ priv fn Model.execute_met<P: Process + std.Storable + ?Discard>(mut m: Model<P>,
     if told { stop_listening(mut m.sim, index) }
     settle(mut m.sim, index)
     if !told { return 0 }
-    m.wake(e, g.owner, .Met { ticket: Ticket { kind: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
+    m.wake(e, g.owner, .Met { ticket: Ticket { what: ON_GROUP, owner: g.owner, serial: g.serial, slot: index } })
 }
 
 // Wakes process `pid`, and then again for each signal it waits for that is over already.
@@ -446,7 +446,7 @@ pub fn Model.finish<P: Process + std.Storable + ?Discard>(move m: Model<P>) -> R
         }
         pid += 1
     }
-    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed } = move sim
+    let Sim { trace, observations, cal, spawned, lives, hold_links, blows, running, error, executed, resources, series, ranked, containers, stores, goods, asks, free_asks, ask_limit, lost, serials, delivered, signals, ends, ending, listeners, free_listeners, ready, groups, free_groups, forks, free_forks, closing, reclaimed } = move sim
     if error is .Some(e) { fail e }
     Report { now, events: executed, unfinished, units_reclaimed: reclaimed, observations, trace: trace.text() }
 }

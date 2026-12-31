@@ -68,7 +68,7 @@ test "a ticket whose place something else has is over" {
     let old = m.sim.request(ResourceId { index: 0 }, 0)
     assert m.sim.leave(old)
     m.sim.request(ResourceId { index: 0 }, 0)
-    let stale = Ticket { kind: ON_ASK, owner: 0, serial: 999, slot: 0 }
+    let stale = Ticket { what: ON_ASK, owner: 0, serial: 999, slot: 0 }
     assert m.sim.happened(stale)
     assert !m.sim.cancel(stale)
     assert !m.sim.rejoin(stale)

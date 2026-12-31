@@ -6,8 +6,10 @@ namespace simpulse
 /// wake, combine them (`sim.any_of`, `sim.all_of`) and give the wait up (`sim.cancel`).
 @derive(Copy, Eq, Show)
 pub struct Ticket {
-    // What it is for: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a process), ON_GROUP.
-    priv kind: u64,
+    // The kind of the wait: ON_HOLD, ON_ASK (anything of `AskKind`), ON_SIGNAL (also for the end of a
+    // process) or ON_GROUP; plus four times what it is for: `Ask.object` or `Listener.line`. The
+    // record can be gone while the ticket is still of use.
+    priv what: u64,
     // The process that waits.
     priv owner: u64,
     // The sequence number of a hold's event, or a number from `Sim.serials`.
@@ -21,9 +23,15 @@ priv const ON_ASK: u64 = 1
 priv const ON_SIGNAL: u64 = 2
 priv const ON_GROUP: u64 = 3
 
+priv fn kind_of(t: Ticket) -> u64 { t.what % 4 }
+
+priv fn object_of(t: Ticket) -> u64 { t.what / 4 }
+
+priv fn ask_ticket(ask: Ask, slot: u64) -> Ticket { Ticket { what: ON_ASK + 4 * ask.object, owner: ask.pid, serial: ask.serial, slot } }
+
 // The ticket of a wait that a model error prevented. It is over from the start.
 priv fn void_ticket(owner: u64) -> Ticket {
-    Ticket { kind: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
+    Ticket { what: ON_HOLD, owner, serial: 0, slot: std.u64.MAX }
 }
 
 /// Withdraws a wait: it will not wake the process. Returns `false` if it is too late for
@@ -46,9 +54,9 @@ priv fn void_ticket(owner: u64) -> Ticket {
 /// interrupted in a condition with it, and an item that nobody hears of is dropped after that.
 pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) { return false }
-    if t.kind == ON_ASK { return cancel_ask(mut sim, t) }
-    if t.kind == ON_SIGNAL { return cancel_listeners(mut sim, t) }
-    if t.kind == ON_GROUP {
+    if kind_of(t) == ON_ASK { return cancel_ask(mut sim, t) }
+    if kind_of(t) == ON_SIGNAL { return cancel_listeners(mut sim, t) }
+    if kind_of(t) == ON_GROUP {
         if is_over(sim, t) { return false }
         cancel_group(mut sim, t.slot)
         return true
@@ -65,7 +73,7 @@ pub fn Sim.cancel(mut sim: Sim, t: Ticket) -> bool {
 /// more. Returns `false` if the unit has been collected or the request was given up before.
 /// For anything else this is `sim.cancel`.
 pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return sim.cancel(t) }
+    if kind_of(t) != ON_ASK { return sim.cancel(t) }
     if !owns(mut sim, t) { return false }
     leave_ask(mut sim, t)
 }
@@ -83,11 +91,11 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
     if !owns(mut sim, t) || !may_wait(mut sim, t.owner) { return false }
     let link = link_to(sim, t.owner)
     if is_over(sim, t) {
-        if t.kind == ON_SIGNAL { return is_coming(sim, t) }
+        if kind_of(t) == ON_SIGNAL { return is_coming(sim, t) }
         tell_over(mut sim, t)
         return false
     }
-    if t.kind == ON_SIGNAL {
+    if kind_of(t) == ON_SIGNAL {
         if !hears_signal(sim, t) { listen_again(mut sim, t, link) }
         return true
     }
@@ -95,7 +103,7 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
     tidy(mut sim, t)
     let all = joined(mut sim, link_of(sim, t), link)
     set_link(mut sim, t, all)
-    if t.kind == ON_GROUP { recall_kept(mut sim, t.owner) }
+    if kind_of(t) == ON_GROUP { recall_kept(mut sim, t.owner) }
     true
 }
 
@@ -104,7 +112,7 @@ pub fn Sim.rejoin(mut sim: Sim, t: Ticket) -> bool {
 priv fn tell_over(mut sim: Sim, t: Ticket) {
     if is_parked(sim, t) && link_of(sim, t) == UNHEARD {
         set_link(mut sim, t, NO_LINK)
-    } else if t.kind == ON_GROUP && sim.groups[t.slot].serial == t.serial {
+    } else if kind_of(t) == ON_GROUP && sim.groups[t.slot].serial == t.serial {
         stop_listening(mut sim, t.slot)
     } else {
         return
@@ -115,7 +123,7 @@ priv fn tell_over(mut sim: Sim, t: Ticket) {
 // Whether the ticket names a place that the model has. That of a hold is looked up in the calendar,
 // which knows its own.
 priv fn has_place(sim: Sim, t: Ticket) -> bool {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => t.slot < sim.asks.len(),
         ON_SIGNAL => t.slot < sim.listeners.len(),
         ON_GROUP => t.slot < sim.groups.len(),
@@ -126,7 +134,7 @@ priv fn has_place(sim: Sim, t: Ticket) -> bool {
 // Whether the wait has happened or has been given up.
 priv fn is_over(sim: Sim, t: Ticket) -> bool {
     if !has_place(sim, t) { return true }
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => {
             let ask = sim.asks[t.slot]
             ask.serial != t.serial || (ask.state != AskState.Queued && ask.state != AskState.Granted && ask.state != AskState.Struck)
@@ -153,7 +161,7 @@ priv fn is_coming(sim: Sim, t: Ticket) -> bool {
 
 // Whether the ticket is for a request that has been granted and whose unit is still there.
 priv fn is_parked(sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return false }
+    if kind_of(t) != ON_ASK { return false }
     let ask = sim.asks[t.slot]
     ask.serial == t.serial && ask.state == AskState.Parked
 }
@@ -161,14 +169,14 @@ priv fn is_parked(sim: Sim, t: Ticket) -> bool {
 // Whether the ticket is for a request whose event has been executed and whose unit has been
 // taken away.
 priv fn is_spent(sim: Sim, t: Ticket) -> bool {
-    if t.kind != ON_ASK { return false }
+    if kind_of(t) != ON_ASK { return false }
     let ask = sim.asks[t.slot]
     ask.serial == t.serial && ask.state == AskState.Spent
 }
 
 // See link.blood. Not for signals. The wait must still have a record.
 priv fn link_of(sim: Sim, t: Ticket) -> u64 {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => sim.asks[t.slot].link,
         ON_GROUP => sim.groups[t.slot].link,
         _ => sim.hold_links[t.slot]
@@ -176,7 +184,7 @@ priv fn link_of(sim: Sim, t: Ticket) -> u64 {
 }
 
 priv fn set_link(mut sim: Sim, t: Ticket, link: u64) {
-    match t.kind {
+    match kind_of(t) {
         ON_ASK => { sim.asks[t.slot].link = link }
         ON_GROUP => { sim.groups[t.slot].link = link }
         _ => { sim.hold_links[t.slot] = link }
