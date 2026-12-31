@@ -453,9 +453,18 @@ async function openPage(chrome, url, { width = 1280, height = 800, dark = false,
       return result.value;
     },
     async until(expression, what = expression, timeout = 20_000) {
+      // An error while evaluating counts as "not yet": while a page loads, the elements a
+      // condition reads do not exist. The last such error is reported if the wait runs out.
       const deadline = Date.now() + timeout;
-      while (!(await page.evaluate(`Boolean(${expression})`))) {
-        if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
+      let lastError = '';
+      for (;;) {
+        try {
+          if (await page.evaluate(`Boolean(${expression})`)) return;
+          lastError = '';
+        } catch (error) {
+          lastError = ` (last error: ${error.message})`;
+        }
+        if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}${lastError}`);
         await sleep(30);
       }
     },
@@ -496,6 +505,19 @@ async function withPage(path, options, run) {
     await page.close();
   }
 }
+
+// A page that is still loading has none of its elements yet, so a condition that reads one
+// throws at first. Waiting has to treat that as "not yet": CI failed once on exactly this.
+browserTest('waiting for a condition goes on while the condition cannot be evaluated yet', () =>
+  withPage('/', {}, async (page) => {
+    await page.evaluate(`window.__looks = 0`);
+    await page.until(`++window.__looks > 3 ? true : document.getElementById('no-such-element').hidden`, 'the fourth look');
+    assert.equal(await page.evaluate(`window.__looks`), 4);
+    await assert.rejects(
+      page.until(`document.getElementById('no-such-element').hidden`, 'an element that never comes', 300),
+      /timed out waiting for: an element that never comes.*Cannot read properties of null/s,
+    );
+  }));
 
 browserTest('the page loads, runs and shows every result without errors or outside requests', () =>
   withPage('/', {}, async (page) => {
