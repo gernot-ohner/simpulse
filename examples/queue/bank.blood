@@ -26,7 +26,10 @@ impl simpulse.Process for Actor {
                     sim.spawn(mut born, Actor.Arriving { id: i, service: sim.series_value(services, i), server })
                     i += 1
                 }
-                if i == sim.series_len(gaps) { return Actor.Done }
+                if i == sim.series_len(gaps) {
+                    sim.end(pid, 0.0)
+                    return Actor.Done
+                }
                 sim.hold(pid, sim.series_value(gaps, i))
                 Actor.Source { next: i, gaps, services, server }
             }
@@ -44,6 +47,7 @@ impl simpulse.Process for Actor {
             },
             .Serving { unit } => {
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Actor.Done
             }
             .Done => Actor.Done
@@ -59,6 +63,10 @@ impl simpulse.Process for Actor {
             .Done => {}
         }
     }
+
+    // A process ends only in the step that makes it `Done`, and `close` does nothing with that. So one
+    // that has ended never holds a unit, and the kernel may forget it during the run.
+    fn closes_quietly() -> bool { true }
 }
 
 @derive(Copy)

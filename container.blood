@@ -12,8 +12,8 @@ priv struct Container {
     level: f64,
     // Those who wait to fill and those who wait to draw, in the order in which they came. A
     // cancelled ask stays in its queue until it reaches the front.
-    fills: std.VecDeque<Portion>,
-    draws: std.VecDeque<Portion>,
+    fills: Fifo<Portion>,
+    draws: Fifo<Portion>,
 }
 
 // The slot of an ask and its amount.
@@ -25,7 +25,7 @@ priv struct Portion { slot: u64, amount: f64 }
 /// between 0 and `capacity`.
 pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId {
     if !(capacity > 0.0 && level >= 0.0 && level <= capacity) { fault(mut sim, .BadContainer) }
-    sim.containers.push(Container { capacity, level, fills: std.VecDeque.new(), draws: std.VecDeque.new() })
+    sim.containers.push(Container { capacity, level, fills: new_fifo(), draws: new_fifo() })
     ContainerId { index: sim.containers.len() - 1 }
 }
 
@@ -48,7 +48,7 @@ pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId
 pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Fill, c.index, pid)
-    sim.containers[c.index].fills.push_back(Portion { slot: ticket.slot, amount })
+    sim.containers[c.index].fills.list.push(Portion { slot: ticket.slot, amount })
     scan_fills(mut sim, c.index)
     ticket
 }
@@ -60,7 +60,7 @@ pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
     if !may_move(mut sim, c, amount, pid) { return void_ticket(pid) }
     let ticket = new_ask(mut sim, .Draw, c.index, pid)
-    sim.containers[c.index].draws.push_back(Portion { slot: ticket.slot, amount })
+    sim.containers[c.index].draws.list.push(Portion { slot: ticket.slot, amount })
     scan_draws(mut sim, c.index)
     ticket
 }
@@ -99,12 +99,12 @@ priv fn may_move(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> bool {
 // not fit.
 priv fn scan_fills(mut sim: Sim, index: u64) {
     loop {
-        let .Some(head) = sim.containers[index].fills.get(0) else { return }
-        let Portion { slot, amount } = head.to_owned()
+        let .Some(head) = fifo_get(sim.containers[index].fills, 0) else { return }
+        let Portion { slot, amount } = head
         let cancelled = sim.asks[slot].state == AskState.Cancelled
         // The form matters: `level + amount <= capacity` rounds differently (8.9).
         if !cancelled && !(sim.containers[index].capacity - sim.containers[index].level >= amount) { return }
-        let _ = sim.containers[index].fills.pop_front()
+        let _ = take_first(mut sim.containers[index].fills)
         if cancelled {
             free_ask(mut sim, slot)
             continue
@@ -118,11 +118,11 @@ priv fn scan_fills(mut sim: Sim, index: u64) {
 // for more than there is.
 priv fn scan_draws(mut sim: Sim, index: u64) {
     loop {
-        let .Some(head) = sim.containers[index].draws.get(0) else { return }
-        let Portion { slot, amount } = head.to_owned()
+        let .Some(head) = fifo_get(sim.containers[index].draws, 0) else { return }
+        let Portion { slot, amount } = head
         let cancelled = sim.asks[slot].state == AskState.Cancelled
         if !cancelled && !(sim.containers[index].level >= amount) { return }
-        let _ = sim.containers[index].draws.pop_front()
+        let _ = take_first(mut sim.containers[index].draws)
         if cancelled {
             free_ask(mut sim, slot)
             continue

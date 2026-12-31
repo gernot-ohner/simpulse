@@ -77,13 +77,13 @@ if (location.search) document.documentElement.classList.add('opening');
   </section>
 
   <section aria-labelledby="fast-heading">
-    <h2 id="fast-heading">One million customers took about 120&nbsp;ms.</h2>
+    <h2 id="fast-heading">One million customers took about 130&nbsp;ms.</h2>
     <div>
       <dl class="race">
-        <div><dt>simpulse</dt><dd>about 120&nbsp;ms</dd></div>
+        <div><dt>simpulse</dt><dd>about 130&nbsp;ms</dd></div>
         <div><dt>SimPy</dt><dd>about 5.5&nbsp;s</dd></div>
       </dl>
-      <p>That is about 45 times faster, on one queueing model and one machine. Other models will give other numbers.</p>
+      <p>That is about 42 times faster, on one queueing model and one machine. Other models will give other numbers.</p>
       <p class="literal">Apple M1 Pro, native build, not in a browser</p>
     </div>
   </section>
@@ -91,7 +91,7 @@ if (location.search) document.documentElement.classList.add('opening');
   <section aria-labelledby="size-heading">
     <h2 id="size-heading">It runs in this page.</h2>
     <div>
-      <p>The lab below runs the library on your device, from a file of about 122&nbsp;KB. It compares every waiting time it simulates with an exact calculation, and shows you the outcome.</p>
+      <p>The lab below runs the library on your device, from a file of about 97&nbsp;KB. It compares every waiting time it simulates with an exact calculation, and shows you the outcome.</p>
     </div>
   </section>
 
@@ -311,8 +311,8 @@ if (location.search) document.documentElement.classList.add('opening');
   <div class="about-text">
     <p>This is a discrete-event simulation. A program plays a waiting line through from one event to the next, such as an arrival or the end of a service, and notes how long each customer waited. You can try a change here, such as one more doctor, before anyone tries it with real people.</p>
     <p>There is one line, first come, first served, in front of servers that are all alike. The times between arrivals and the service times are random and exponentially distributed. Queueing theory calls this an M/M/c queue and has exact results for it: the Erlang C formula for its long-run averages, and the Kiefer-Wolfowitz recursion for each customer’s wait. The page uses this simple queue because its results can be checked.</p>
-    <p>The simulation runs on simpulse, a library written in the programming language Blood. For this page it is compiled to WebAssembly, a format that browsers run, in a file of about 122 KB.</p>
-    <p>simpulse was compared with SimPy 4.1.2, a simulation library for Python. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, simpulse as a native program, not in a browser), one million customers took simpulse about 120 ms and SimPy about 5.5 s.</p>
+    <p>The simulation runs on simpulse, a library written in the programming language Blood. For this page it is compiled to WebAssembly, a format that browsers run, in a file of about 97 KB.</p>
+    <p>simpulse was compared with SimPy 4.1.2, a simulation library for Python. The two agree event for event on 5,000 random models with several resources. On one queueing model on one machine (Apple M1 Pro, simpulse as a native program, not in a browser), one million customers took simpulse about 130 ms and SimPy about 5.5 s.</p>
     <p>simpulse is at an early stage. It has the event kernel, processes, interrupts, and resources with and without priorities, containers and stores. It does not yet have random number streams, statistics or an experiment runner.</p>
   </div>
 </section>

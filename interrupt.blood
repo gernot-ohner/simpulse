@@ -11,7 +11,8 @@ priv struct Life {
     // How many conditions it waits for that can never be met and whose records have gone; see
     // `lapse_group`.
     hopeless: u32,
-    // The place of its end in `Sim.ends`, or NOTHING if nobody has asked for that yet.
+    // The place of its end in `Sim.ends`, or NOTHING if there was no need for one yet. When a
+    // record is used again, its place there stays with it.
     end: u64,
     // The first of the asks whose units or items it has not collected, or NOTHING; see
     // `Ask.next`. They are looked through after each of its steps.
@@ -97,15 +98,16 @@ priv fn wake_of(blow: Blow) -> Wake {
 /// for its end waits for ever.
 pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     if !may_wait(mut sim, pid) { return }
-    let life = life_of(sim, pid)
-    life.ended = true
-    put_life(mut sim, pid, life)
-    detach(mut sim, pid)
-    recall_kept(mut sim, pid)
-    need_end(mut sim, pid)
-    let end = end_of(sim, pid)
+    // As `detach` and `need_end` do, but the record is looked up only once.
+    let near = pid < sim.lives.len()
+    let at = if near { pid } else { place_in_page(sim.far[0].pages, pid) }
+    let Life { end, kept, .. } = if near { sim.lives[at] } else { sim.far[0].lives[at] }
+    if end == NOTHING { end = new_end(mut sim) }
     sim.ends[end].state = .Fired
     sim.ends[end].value = value
+    let epoch = next_serial(mut sim)
+    if near { close_life(mut sim.lives, at, epoch, end) } else { close_life(mut sim.far[0].lives, at, epoch, end) }
+    if kept != NOTHING { recall_kept(mut sim, pid) }
     if sim.running != NOBODY {
         sim.ending = true
         return

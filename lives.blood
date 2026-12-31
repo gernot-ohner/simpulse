@@ -11,8 +11,6 @@ priv struct Far {
     pages: Pages,
     // The pages that have gone since the last time that the model has looked; see `vacate`.
     vacated: Vec<Vacancy>,
-    // The places in `Sim.ends` of processes whose records have gone.
-    free_ends: Vec<u64>,
 }
 
 // Page `page` of the processes was at `start`, and the model still has their states there.
@@ -27,7 +25,7 @@ priv fn life_of(sim: Sim, pid: u64) -> Life { if pid < sim.lives.len() { sim.liv
 
 priv fn put_life(mut sim: Sim, pid: u64, life: Life) { if pid < sim.lives.len() { sim.lives[pid] = life } else { put_far_life(mut sim, pid, life) } }
 
-// The next five are the same for one field, for the paths that every event takes.
+// The next ones are the same for one field, for the paths that every event takes.
 @inline(always)
 priv fn epoch_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives[pid].epoch } else { far_life(sim, pid).epoch } }
 
@@ -40,27 +38,63 @@ priv fn end_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives
 @inline(always)
 priv fn parked_of(sim: Sim, pid: u64) -> u64 { if pid < sim.lives.len() { sim.lives[pid].parked } else { far_life(sim, pid).parked } }
 
+// Makes the ask in `slot` the first of the parked ones of process `pid`. Returns the one that was.
 @inline(always)
-priv fn put_parked(mut sim: Sim, pid: u64, slot: u64) { if pid < sim.lives.len() { sim.lives[pid].parked = slot } else { put_far_parked(mut sim, pid, slot) } }
+priv fn lead_parked(mut sim: Sim, pid: u64, slot: u64) -> u64 {
+    if pid >= sim.lives.len() { return lead_far_parked(mut sim, pid, slot) }
+    let first = sim.lives[pid].parked
+    sim.lives[pid].parked = slot
+    first
+}
+
+// If the ask in `slot` is the first of the parked ones of process `pid`, `next` takes its place. Returns
+// whether it was.
+@inline(always)
+priv fn unlead_parked(mut sim: Sim, pid: u64, slot: u64, next: u64) -> bool {
+    if pid >= sim.lives.len() { return unlead_far_parked(mut sim, pid, slot, next) }
+    if sim.lives[pid].parked != slot { return false }
+    sim.lives[pid].parked = next
+    true
+}
 
 @inline(always)
 priv fn far_life(sim: Sim, pid: u64) -> Life {
-    let slot = place_of_life(sim, pid)
+    // There is a list of pages, because `Sim.lives` does not have the record.
+    let slot = place_in_page(sim.far[0].pages, pid)
     if slot == NOTHING { GONE_LIFE } else { sim.far[0].lives[slot] }
 }
 
 // The caller has got `life` from there, so the record has not gone.
 @inline(never)
 priv fn put_far_life(mut sim: Sim, pid: u64, life: Life) {
-    let slot = place_of_life(sim, pid)
+    let slot = place_in_page(sim.far[0].pages, pid)
     sim.far[0].lives[slot] = life
 }
 
 @inline(never)
-priv fn put_far_parked(mut sim: Sim, pid: u64, slot: u64) {
-    let life = far_life(sim, pid)
-    life.parked = slot
-    put_far_life(mut sim, pid, life)
+priv fn lead_far_parked(mut sim: Sim, pid: u64, slot: u64) -> u64 {
+    let at = place_in_page(sim.far[0].pages, pid)
+    let first = sim.far[0].lives[at].parked
+    sim.far[0].lives[at].parked = slot
+    first
+}
+
+@inline(never)
+priv fn unlead_far_parked(mut sim: Sim, pid: u64, slot: u64, next: u64) -> bool {
+    let at = place_in_page(sim.far[0].pages, pid)
+    if sim.far[0].lives[at].parked != slot { return false }
+    sim.far[0].lives[at].parked = next
+    true
+}
+
+// Process `pid` has ended, and its end is at `end`. The four fields are written by themselves, which
+// is faster than writing the record as a whole.
+@inline(always)
+priv fn close_life(mut lives: Vec<Life>, at: u64, epoch: u64, end: u64) {
+    lives[at].epoch = epoch
+    lives[at].ended = true
+    lives[at].hopeless = 0u32
+    lives[at].end = end
 }
 
 // The place of the record of process `pid` in its list, or NOTHING if it has gone.
@@ -70,14 +104,30 @@ priv fn place_of_life(sim: Sim, pid: u64) -> u64 { if sim.far.is_empty() { pid }
 // Gives process `pid`, the latest one, its record when `Sim.lives` has no room for it.
 @inline(never)
 priv fn add_life(mut sim: Sim, pid: u64, life: Life) {
-    let len = if sim.far.is_empty() { sim.lives.len() } else { sim.far[0].lives.len() }
-    if sim.far.is_empty() || is_full(sim.far[0].pages, pid, len) { sweep_lives(mut sim, pid) }
-    if sim.far.is_empty() {
+    // Only the first process of a page can need a new page.
+    if (pid % PER_PAGE == 0 || sim.far.is_empty()) && !begin_life_page(mut sim, pid) {
         sim.lives.push(life)
         return
     }
-    let slot = new_place(mut sim.far[0].pages, pid, len)
-    if slot == len { sim.far[0].lives.push(life) } else { sim.far[0].lives[slot] = life }
+    let slot = place_in_page(sim.far[0].pages, pid)
+    if slot == sim.far[0].lives.len() {
+        sim.far[0].lives.push(life)
+        return
+    }
+    // The place in `Sim.ends` stays with the record.
+    let end = sim.far[0].lives[slot].end
+    sim.far[0].lives[slot] = life
+    sim.far[0].lives[slot].end = end
+    sim.ends[end] = idle_signal()
+}
+
+// Makes room for the records of the page that process `pid` begins. Returns whether the records are in
+// `Far.lives`.
+priv fn begin_life_page(mut sim: Sim, pid: u64) -> bool {
+    if sim.far.is_empty() || is_full(sim.far[0].pages, pid, sim.far[0].lives.len()) { sweep_lives(mut sim, pid) }
+    if sim.far.is_empty() { return false }
+    let _ = new_place(mut sim.far[0].pages, pid, sim.far[0].lives.len())
+    true
 }
 
 // Lets the pages go that are over, before a new one is begun with process `pid`.
@@ -117,17 +167,12 @@ priv fn move_far(mut sim: Sim) {
     let pages = no_pages()
     need_pages(mut pages, sim.spawned)
     sim.room = 0
-    sim.far.push(Far { lives: std.mem.replace(mut sim.lives, []), pages, vacated: [], free_ends: [] })
+    sim.far.push(Far { lives: std.mem.replace(mut sim.lives, []), pages, vacated: [] })
 }
 
 priv fn retire_lives(mut sim: Sim, page: u64, start: u64) {
     let first = end_value_at(sim, start)
-    let alike = true
-    for i in start..start + PER_PAGE {
-        if std.f64.to_bits(end_value_at(sim, i)) != std.f64.to_bits(first) { alike = false }
-        sim.far[0].free_ends.push(sim.far[0].lives[i].end)
-    }
-    if alike {
+    if is_alike(sim, start, std.f64.to_bits(first)) {
         retire_alike(mut sim.far[0].pages, page, first)
     } else {
         let values = Vec.with_capacity<f64>(PER_PAGE)
@@ -137,30 +182,35 @@ priv fn retire_lives(mut sim: Sim, page: u64, start: u64) {
     sim.far[0].vacated.push(Vacancy { page, start })
 }
 
+// Whether the processes in the page that begins at `start` have all ended with this value.
+priv fn is_alike(sim: Sim, start: u64, bits: u64) -> bool {
+    for i in start..start + PER_PAGE { if std.f64.to_bits(end_value_at(sim, i)) != bits { return false } }
+    true
+}
+
 // The value with which the process in place `slot` has ended.
 priv fn end_value_at(sim: Sim, slot: u64) -> f64 { sim.ends[sim.far[0].lives[slot].end].value }
 
 // Whether every process in the page has ended, the event of its end has been executed, and nothing
 // waits to be collected.
 priv fn is_life_page_over(sim: Sim, page: u64) -> bool {
-    for pid in page * PER_PAGE..(page + 1) * PER_PAGE {
-        let life = life_of(sim, pid)
-        if !life.ended || life.parked != NOTHING || life.kept != NOTHING { return false }
-        let end = sim.ends[life.end]
-        if end.state != SignalState.Over || end.first != NOTHING { return false }
+    if sim.far.is_empty() { return are_over(sim.lives, sim.ends, page * PER_PAGE) }
+    are_over(sim.far[0].lives, sim.ends, sim.far[0].pages.starts[page])
+}
+
+priv fn are_over(lives: Vec<Life>, ends: Vec<Signal>, start: u64) -> bool {
+    for at in start..start + PER_PAGE {
+        if !lives[at].ended || lives[at].parked != NOTHING || lives[at].kept != NOTHING { return false }
+        let end = lives[at].end
+        if ends[end].state != SignalState.Over || ends[end].first != NOTHING { return false }
     }
     true
 }
 
-// A place in `Sim.ends` for the end of a process.
+// A place in `Sim.ends` for the end of a process whose record has none yet.
 priv fn new_end(mut sim: Sim) -> u64 {
-    if sim.far.is_empty() || sim.far[0].free_ends.is_empty() {
-        sim.ends.push(idle_signal())
-        return sim.ends.len() - 1
-    }
-    let at = sim.far[0].free_ends.pop() catch { NotFound { .. } => 0 }
-    sim.ends[at] = idle_signal()
-    at
+    sim.ends.push(idle_signal())
+    sim.ends.len() - 1
 }
 
 // The states of the processes of page `page`.
@@ -174,7 +224,7 @@ priv fn far_place<P: std.Storable + ?Discard>(m: Model<P>, pid: u64) -> u64 { if
 // Gives process number `placed` its place. The caller has counted it with `admit`.
 @inline(never)
 priv fn give_place<P: Process + std.Storable + ?Discard>(mut m: Model<P>, move p: P) {
-    vacate(mut m)
+    if !m.sim.far.is_empty() && !m.sim.far[0].vacated.is_empty() { vacate(mut m) }
     let pid = m.placed
     m.placed += 1
     if m.sim.far.is_empty() {
@@ -219,16 +269,19 @@ priv fn close_all<P: Process + std.Storable + ?Discard>(move procs: Vec<Option<P
 }
 
 priv fn close_far<P: Process + std.Storable + ?Discard>(mut procs: Vec<Option<P>>, mut attic: Vec<Attic<P>>, mut sim: Sim) {
-    let starts = sim.far[0].pages.starts.clone()
+    let pages = sim.far[0].pages.starts.len()
     // By page: which element of `attic` has the states, or NOTHING.
-    let chests: Vec<u64> = Vec.filled(starts.len(), NOTHING)
+    let chests: Vec<u64> = Vec.filled(pages, NOTHING)
     for i in 0..attic.len_linear() { chests[attic[i].page] = i }
-    for page in 0..starts.len() {
+    for page in 0..pages {
+        let start = sim.far[0].pages.starts[page]
+        // Those of a page that has gone may have been closed long ago.
+        if start >= GONE && chests[page] == NOTHING { continue }
         for i in 0..PER_PAGE {
             let state: Option<P> = if chests[page] != NOTHING {
                 std.Option.take(mut attic[chests[page]].states[i])
-            } else if starts[page] < GONE && starts[page] + i < procs.len_linear() {
-                std.Option.take(mut procs[starts[page] + i])
+            } else if start < GONE && start + i < procs.len_linear() {
+                std.Option.take(mut procs[start + i])
             } else {
                 .None
             }
