@@ -50,7 +50,7 @@ pub fn Sim.interrupt(mut sim: Sim, target: u64, cause: f64) {
     }
     let by: Option<u64> = if sim.running == NOBODY { .None } else { .Some(sim.running) }
     sim.blows.push_back(Blow { cause, by, resource: NOTHING, since: 0.0 })
-    let _ = sim.cal.schedule_now(.Urgent, target, KIND_INTERRUPTED)
+    post(mut sim.cal, .Urgent, target, KIND_INTERRUPTED)
 }
 
 // Tells process `victim` that process `by` has taken away the unit of resource `resource`
@@ -66,7 +66,7 @@ priv fn preempt_user(mut sim: Sim, victim: u64, resource: u64, by: u64, since: f
         return
     }
     sim.blows.push_back(Blow { cause: 0.0, by: .Some(by), resource, since })
-    let _ = sim.cal.schedule_now(.Urgent, victim, KIND_INTERRUPTED)
+    post(mut sim.cal, .Urgent, victim, KIND_INTERRUPTED)
 }
 
 // The wake that a blow brings.
@@ -102,7 +102,7 @@ pub fn Sim.end_value(sim: Sim, pid: u64) -> Option<f64> {
 
 priv fn announce_end(mut sim: Sim, pid: u64) {
     sim.ending = false
-    let _ = sim.cal.schedule_now(.Normal, pid, KIND_ENDED)
+    post(mut sim.cal, .Normal, pid, KIND_ENDED)
 }
 
 /// Whether process `pid` has ended.
