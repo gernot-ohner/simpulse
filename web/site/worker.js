@@ -1,6 +1,6 @@
 // Runs the engine away from the page's thread.
-// Swap to './engine.js' on the next line to use the real WebAssembly engine.
-import { loadEngine, BINS, POINTS } from './mock-engine.js';
+// The one place that picks the engine: './mock-engine.js' has the same interface.
+import { loadEngine, BINS, POINTS } from './engine.js';
 
 // WebAssembly memory never shrinks, and a million customers leave the engine
 // holding well over 100 MB, so after a large run it is dropped and loaded afresh.

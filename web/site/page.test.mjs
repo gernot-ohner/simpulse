@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { linearScale, nearestIndex, tickLabels, ticksCovering, ticksUpTo, tickStep } from './charts.js';
+import { linearScale, nearestIndex, referenceLabelY, tickLabels, ticksCovering, ticksUpTo, tickStep } from './charts.js';
 import { formatPercent, formatQuantity } from './format.js';
 import { lineCapacity, pointInLine } from './lane.js';
 import { BINS, loadEngine, POINTS } from './mock-engine.js';
@@ -143,6 +143,14 @@ test('scales and pointer positions', () => {
   assert.equal(nearestIndex(-3, 240), 0);
 });
 
+test('the reference label clears both the line and the data', () => {
+  const label = (...heights) => referenceLabelY(100, 200, heights.map((y, i) => [250 + i, y]));
+  assert.equal(label(98, 104), 91);
+  assert.equal(label(80, 101), 118);
+  assert.equal(label(110), 93);
+  assert.equal(referenceLabelY(100, 200, [[50, 90]]), 93, 'data left of the label does not matter');
+});
+
 test('formatting', () => {
   assert.equal(formatQuantity(0), '0');
   assert.equal(formatQuantity(0.01234), '0.0123');
@@ -260,7 +268,7 @@ async function startChrome() {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Opens a page in a tab of its own and records its errors and requests. */
-async function openPage(chrome, url, { width = 1280, height = 800, dark = false, still = false } = {}) {
+async function openPage(chrome, url, { width = 1280, height = 800, dark = false, still = false, scripts = true } = {}) {
   const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await chrome.send('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => chrome.send(method, params, sessionId);
@@ -276,6 +284,7 @@ async function openPage(chrome, url, { width = 1280, height = 800, dark = false,
   });
   for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await send(`${domain}.enable`);
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+  await send('Emulation.setScriptExecutionDisabled', { value: !scripts });
   await send('Emulation.setEmulatedMedia', {
     features: [
       { name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' },
@@ -494,6 +503,13 @@ browserTest('reduced motion: no play button, no travelling progress bar', () =>
     assert.equal(await page.evaluate(`document.getElementById('play').hidden`), true);
     const name = await page.evaluate(`(document.getElementById('progress').classList.add('running'), getComputedStyle(document.getElementById('progress'), '::after').animationName)`);
     assert.equal(name, 'none');
+  }));
+
+browserTest('without JavaScript the page says what it needs', () =>
+  withPage('/', { scripts: false }, async (page) => {
+    await page.until(`document.querySelector('.no-script')?.offsetHeight > 0`);
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.needs-script')].some((e) => e.offsetHeight > 0)`), false);
+    await page.shot('noscript-1280');
   }));
 
 browserTest('nothing overflows, on a phone or a desktop, in either colour scheme', async () => {

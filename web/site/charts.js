@@ -218,11 +218,15 @@ function drawFrame({ xMax, yMax, xTitle, yTitle }, width) {
 const crosshair = ({ top, bottom }, x) => svgElement('line', { class: 'crosshair', x1: x, x2: x, y1: top, y2: bottom });
 const dot = (x, y, key) => svgElement('circle', { class: `dot ${key}`, cx: x, cy: y, r: 4.5 });
 
-function referenceLine({ svg, left, right, y }, value, label) {
-  svg.append(
-    svgElement('line', { class: 'reference', x1: left, x2: right, y1: y(value), y2: y(value) }),
-    svgElement('text', { class: 'reference-label', x: right, y: y(value) - 7, 'text-anchor': 'end' }, label),
-  );
+/**
+ * Where to write a reference line's label, at the right end of the line: just above
+ * or just below both the line and the data there, whichever is closer to the line.
+ */
+export function referenceLabelY(lineY, labelLeft, points) {
+  const heights = [lineY, ...points.filter(([x]) => x >= labelLeft).map(([, y]) => y)];
+  const above = Math.min(...heights) - 7;
+  const below = Math.max(...heights) + 17;
+  return lineY - above <= below - lineY ? above : below;
 }
 
 // ---- The three charts -----------------------------------------------------
@@ -383,9 +387,21 @@ export function createRunningMeanChart(host) {
       indexAt: (fraction) => Math.max(0, Math.min(count - 1, Math.round(fraction * count) - 1)),
       marks(frame) {
         const { svg, x, y } = frame;
-        if (steadyMeanWait !== null) referenceLine(frame, steadyMeanWait, `Erlang C ${formatQuantity(steadyMeanWait)}`);
         const points = Array.from(runningMeanWait, (mean, i) => [x(customersAt(i)), y(mean)]);
-        svg.append(svgElement('path', { class: 'line waiting', d: linePath(points) }), dot(...points.at(-1), 'waiting'));
+        const line = [svgElement('path', { class: 'line waiting', d: linePath(points) }), dot(...points.at(-1), 'waiting')];
+        if (steadyMeanWait === null) {
+          svg.append(...line);
+          return;
+        }
+        const level = y(steadyMeanWait);
+        const label = `Erlang C ${formatQuantity(steadyMeanWait)}`;
+        const labelRight = frame.right - 10;
+        const labelY = referenceLabelY(level, labelRight - label.length * TICK_CHARACTER, points);
+        svg.append(
+          svgElement('line', { class: 'reference', x1: frame.left, x2: frame.right, y1: level, y2: level }),
+          ...line,
+          svgElement('text', { class: 'reference-label', x: labelRight, y: labelY, 'text-anchor': 'end' }, label),
+        );
       },
       highlight(frame, i) {
         const x = frame.x(customersAt(i));
