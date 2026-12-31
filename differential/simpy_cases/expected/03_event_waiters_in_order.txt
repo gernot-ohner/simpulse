@@ -1,0 +1,25 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[w1]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[w2]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[w3]
+0.0 env schedule at=0.0 prio=1 eid=3 Event[ev]
+0.0 env process prio=0 eid=0 Initialize[w1]
+0.0 env process prio=0 eid=1 Initialize[w2]
+0.0 env process prio=0 eid=2 Initialize[w3]
+0.0 env process prio=1 eid=3 Event[ev]
+0.0 w1 resumed
+0.0 env schedule at=0.0 prio=0 eid=4 Initialize[child]
+0.0 env schedule at=0.0 prio=1 eid=5 Process[w1]
+0.0 w2 resumed
+0.0 env schedule at=0.0 prio=1 eid=6 Process[w2]
+0.0 w3 resumed
+0.0 env schedule at=0.0 prio=1 eid=7 Process[w3]
+0.0 env process prio=0 eid=4 Initialize[child]
+0.0 child starts
+0.0 env schedule at=0.0 prio=1 eid=8 Timeout[child]
+0.0 env process prio=1 eid=5 Process[w1]
+0.0 env process prio=1 eid=6 Process[w2]
+0.0 env process prio=1 eid=7 Process[w3]
+0.0 env process prio=1 eid=8 Timeout[child]
+0.0 env schedule at=0.0 prio=1 eid=9 Process[child]
+0.0 env process prio=1 eid=9 Process[child]
+0.0 main run-returned None

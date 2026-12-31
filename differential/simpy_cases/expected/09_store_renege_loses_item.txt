@@ -1,0 +1,23 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[producer]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[consumer]
+0.0 env process prio=0 eid=0 Initialize[producer]
+0.0 env schedule at=5.0 prio=1 eid=2 Timeout[producer]
+0.0 env process prio=0 eid=1 Initialize[consumer]
+0.0 env schedule at=1.0 prio=1 eid=3 Timeout[consumer]
+1.0 env process prio=1 eid=3 Timeout[consumer]
+1.0 env schedule at=5.0 prio=1 eid=4 Timeout[limit]
+5.0 env process prio=1 eid=2 Timeout[producer]
+5.0 env schedule at=5.0 prio=1 eid=5 StorePut[producer]
+5.0 env schedule at=5.0 prio=1 eid=6 Process[producer]
+5.0 env process prio=1 eid=4 Timeout[limit]
+5.0 env schedule at=5.0 prio=1 eid=7 Condition[get|limit]
+5.0 env process prio=1 eid=5 StorePut[producer]
+5.0 env schedule at=5.0 prio=1 eid=8 StoreGet[consumer]
+5.0 env process prio=1 eid=6 Process[producer]
+5.0 env process prio=1 eid=7 Condition[get|limit]
+5.0 consumer resumed {limit=None} in-result=False triggered=True
+5.0 consumer left items=0 lost=x
+5.0 env schedule at=5.0 prio=1 eid=9 Process[consumer]
+5.0 env process prio=1 eid=8 StoreGet[consumer]
+5.0 env process prio=1 eid=9 Process[consumer]
+5.0 main run-returned None

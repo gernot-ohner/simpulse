@@ -1,0 +1,7 @@
+0.0 env schedule at=3.0 prio=1 eid=0 Timeout[-]
+3.0 env process prio=1 eid=0 Timeout[-]
+3.0 main run-returned None
+3.0 main run-until-now ValueError(until (3) must be greater than the current simulation time)
+3.0 main run-until-past ValueError(until (1) must be greater than the current simulation time)
+3.0 main negative-timeout ValueError(Negative delay -1)
+3.0 main peek inf

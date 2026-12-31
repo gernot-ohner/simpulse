@@ -1,0 +1,19 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[boss]
+0.0 env process prio=0 eid=0 Initialize[victim]
+0.0 env schedule at=5.0 prio=1 eid=2 Timeout[victim]
+0.0 env process prio=0 eid=1 Initialize[boss]
+0.0 env schedule at=5.0 prio=1 eid=3 Timeout[boss]
+5.0 env process prio=1 eid=2 Timeout[victim]
+5.0 victim timeout-ended
+5.0 env schedule at=8.0 prio=1 eid=4 Timeout[victim]
+5.0 env process prio=1 eid=3 Timeout[boss]
+5.0 env schedule at=5.0 prio=0 eid=5 Interruption[victim]
+5.0 env schedule at=5.0 prio=1 eid=6 Process[boss]
+5.0 env process prio=0 eid=5 Interruption[victim]
+5.0 victim interrupted-in-next-wait
+5.0 env schedule at=5.0 prio=1 eid=7 Process[victim]
+5.0 env process prio=1 eid=6 Process[boss]
+5.0 env process prio=1 eid=7 Process[victim]
+8.0 env process prio=1 eid=4 Timeout[victim]
+8.0 main run-returned None

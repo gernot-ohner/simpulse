@@ -1,0 +1,22 @@
+0.0 env schedule at=0.0 prio=0 eid=0 Initialize[parent]
+0.0 main active None
+0.0 env process prio=0 eid=0 Initialize[parent]
+0.0 env schedule at=0.0 prio=0 eid=1 Initialize[child]
+0.0 env schedule at=0.0 prio=1 eid=2 Event[parent]
+0.0 parent active Process[parent]
+0.0 env schedule at=0.0 prio=1 eid=3 Request[parent]
+0.0 parent request-proc Process[parent]
+0.0 env process prio=0 eid=1 Initialize[child]
+0.0 child active Process[child]
+0.0 env schedule at=0.0 prio=1 eid=4 Timeout[child]
+0.0 env process prio=1 eid=2 Event[parent]
+0.0 callback active None
+0.0 env schedule at=0.0 prio=1 eid=5 Process[parent]
+0.0 env process prio=1 eid=3 Request[parent]
+0.0 env process prio=1 eid=4 Timeout[child]
+0.0 env schedule at=0.0 prio=1 eid=6 Process[child]
+0.0 env process prio=1 eid=5 Process[parent]
+0.0 env process prio=1 eid=6 Process[child]
+0.0 main run-returned None
+0.0 main active None
+0.0 main request-proc None

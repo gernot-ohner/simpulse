@@ -1,0 +1,17 @@
+0.0 env schedule at=1.0 prio=1 eid=0 Timeout[a]
+0.0 env schedule at=2.0 prio=1 eid=1 Timeout[b]
+0.0 env schedule at=0.0 prio=0 eid=2 Initialize[either]
+0.0 env schedule at=0.0 prio=0 eid=3 Initialize[direct]
+0.0 env process prio=0 eid=2 Initialize[either]
+0.0 env process prio=0 eid=3 Initialize[direct]
+1.0 env process prio=1 eid=0 Timeout[a]
+1.0 env schedule at=1.0 prio=1 eid=4 Condition[a|b]
+1.0 direct resumed
+1.0 env schedule at=1.0 prio=1 eid=5 Process[direct]
+1.0 env process prio=1 eid=4 Condition[a|b]
+1.0 either resumed {a=None}
+1.0 env schedule at=1.0 prio=1 eid=6 Process[either]
+1.0 env process prio=1 eid=5 Process[direct]
+1.0 env process prio=1 eid=6 Process[either]
+2.0 env process prio=1 eid=1 Timeout[b]
+2.0 main run-returned None

@@ -1,0 +1,4 @@
+0.0 main put triggered=False
+0.0 main room 0.09999999999999998
+0.0 main sum 1.0
+0.0 main run-returned None

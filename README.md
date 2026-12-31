@@ -74,6 +74,18 @@ blood run queue.main -- 100000
 
 It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.py). For 1,000,000 customers the event loop took 184 to 199 ms in a release build on an Apple M1 Pro, and 5,547 ms in SimPy 4.1.2, with identical results (30 December 2026, Blood 0.0.28). This is one model on one machine; [section 3.3 of the spec](docs/spec.md#33-kernel-in-two-layers) has the details.
 
+## Live queue lab
+
+`web/` is a one-page demonstration that runs the library in a browser. `web/lab` is a model of an M/M/c queue on the library; compiled to WebAssembly it is `web/site/lab.wasm`, 44 KB. The page in `web/site` runs it in a Web Worker for the servers, rates, number of customers and seed a visitor chooses, charts the result beside the Erlang C steady state, and reports how many waiting times differ from the Kiefer-Wolfowitz recursion, which is none for a correct run. The page has no dependencies and makes no requests to other hosts.
+
+```
+python3 -m http.server --directory web/site 8765
+```
+
+Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 300 to 350 ms in Chrome on an Apple M1 Pro. The page was checked in Chrome only.
+
+`web/build.sh` rebuilds `lab.wasm`; it needs `wasm-ld` from LLVM 21 or later (`BLOOD_WASM_LD` names it), which CI does not have. The file is therefore committed, with a fingerprint of its sources in `web/site/lab.wasm.sources`. CI runs `web/sources.sh --check`, which fails when the library or the model has changed without a rebuild, then `node web/site/engine.test.mjs` and `node web/site/page.test.mjs`. The second also drives the page in headless Chrome.
+
 ## Contents
 
 - [docs/spec.md](docs/spec.md): the specification, draft 0.4 (30 December 2026). It covers purpose and scope, the oracles used as ground truth, the design, the verification plan, milestones, open questions and risks.
@@ -85,8 +97,9 @@ It is the same model on the same inputs as [spike/simpy/gg1.py](spike/simpy/gg1.
   - `oracle_tests.blood` has the two queueing recursions, and `relations_tests.blood` has the oracle check and the metamorphic relations.
   - `queue_tests.blood` has the queueing cases they share, and `queue_mutant_tests.blood` a second queue with eleven seeded faults. `queue_faults_tests.blood` requires every fault to be caught.
 - [examples/queue/](examples/queue/): the example above, with its tests.
+- [web/](web/): the live queue lab above. `web/lab` is its model, `web/site` the page, the engine and their tests.
 - [differential/](differential/): random models with several resources, run in simpulse and in SimPy and compared event by event. `differential/run.sh` runs 5,000 of them.
-- [workspace.blood](workspace.blood): groups the library with the example, the differential package and the spike packages, and pins the Blood version.
+- [workspace.blood](workspace.blood): groups the library with the example, the lab's model, the differential package and the spike packages, and pins the Blood version.
 - [blood-lint.json](blood-lint.json): switches on the linter's naming rules.
 - [spike/](spike/README.md): the M0 experiments, with a script that reproduces them.
 - [ci/](ci/) and [.github/workflows/ci.yml](.github/workflows/ci.yml): the CI pipeline and the script that installs the pinned Blood toolchain.

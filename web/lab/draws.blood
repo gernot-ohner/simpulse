@@ -1,0 +1,64 @@
+namespace lab
+
+/// Every time in the lab is a multiple of this step, 2^-20.
+///
+/// Multiples of 2^-20 below 2^33 are exact in a double, and so are their sums and
+/// differences. `draw_inputs` refuses inputs that could take the clock past `MAX_CLOCK`, so
+/// no time in a run is ever rounded: the simulated waits have to EQUAL the waits of the
+/// Kiefer-Wolfowitz recursion, and they are compared with `==`.
+priv const STEP: f64 = 1.0 / 1048576.0
+
+// 2^33. The clock of a run cannot pass the sum of all gaps and services.
+priv const MAX_CLOCK: f64 = 8589934592.0
+
+/// The customers of a run: customer i arrives gaps[i] after the one before it and needs
+/// services[i] of a server's time.
+pub struct Inputs {
+    pub gaps: Vec<f64>,
+    pub services: Vec<f64>,
+}
+
+/// The inputs would let the clock grow past the range in which times are exact.
+@derive(Copy, Eq, Show)
+pub struct TooLong {}
+
+// SplitMix64: the state advances by a fixed odd number, and `mix` turns it into the output.
+@overflow(wrap)
+priv fn advance(state: u64) -> u64 { state + 0x9E3779B97F4A7C15 }
+
+@overflow(wrap)
+priv fn mix(state: u64) -> u64 {
+    let a = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9
+    let b = (a ^ (a >> 27)) * 0x94D049BB133111EB
+    b ^ (b >> 31)
+}
+
+// An exponential variate by inversion, rounded to a multiple of STEP and at least one STEP.
+priv fn exponential(bits: u64, rate: f64) -> f64 {
+    // 1 - u is in (0, 1], so the logarithm is finite.
+    let u = (bits >> 11).to_f64() / 9007199254740992.0
+    let steps = std.f64.round(-std.f64.ln(1.0 - u) / rate / STEP)
+    if steps < 1.0 { STEP } else { steps * STEP }
+}
+
+/// Draws `customers` customers. Arrivals and services come from separate streams, and the
+/// number of servers plays no part, so runs that differ only in the servers get the same
+/// customers.
+pub fn draw_inputs(arrival_rate: f64, service_rate: f64, customers: u64, seed: u64) -> Inputs fails { TooLong } {
+    let gaps = Vec.with_capacity<f64>(customers)
+    let services = Vec.with_capacity<f64>(customers)
+    let arrival_state = mix(seed)
+    let service_state = mix(seed ^ 0x5E21CE5E21CE5E21)
+    let total: f64 = 0.0
+    for _ in 0..customers {
+        arrival_state = advance(arrival_state)
+        service_state = advance(service_state)
+        let gap = exponential(mix(arrival_state), arrival_rate)
+        let service = exponential(mix(service_state), service_rate)
+        total = total + gap + service
+        gaps.push(gap)
+        services.push(service)
+    }
+    if !(total < MAX_CLOCK) { fail TooLong {} }
+    Inputs { gaps, services }
+}
