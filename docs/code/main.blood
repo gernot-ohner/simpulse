@@ -65,26 +65,35 @@ impl simpulse.Process for Actor {
 }
 
 // One replication: 10,000 customers. Returns their mean wait in minutes.
-fn mean_wait(clerks: u64, replication: u64) -> f64 fails { simpulse.DistError, simpulse.ModelError } {
-    let gap = simpulse.Dist.exponential(4.0)?
-    let service = simpulse.Dist.exponential(6.0)?
+fn mean_wait(clerks: u64, gap: simpulse.Dist, service: simpulse.Dist, replication: u64) -> f64 fails { simpulse.ModelError } {
     let gaps = simpulse.RngStream.nth(simpulse.RngState.default(), 0)
     let services = simpulse.RngStream.nth(simpulse.RngState.default(), 1)
     gaps.reset_to_substream(replication)
     services.reset_to_substream(replication)
     let m = simpulse.Model.new<Actor>()
     let desk = m.sim.add_resource(clerks)
-    m.spawn(Actor.Source { left: 10000, gaps, services, gap, service, clerks: desk })
+    m.spawn(Actor.Source { left: 10000, gaps, services, gap: gap.clone(), service: service.clone(), clerks: desk })
     m.run()
+    // Fails if the model has made a mistake, such as a negative hold.
     let report = simpulse.Model.finish(move m)?
     report.tally(WAIT, 0.0).mean() ?? 0.0
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.ModelError, simpulse.EstimateError } {
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.EstimateError } {
+    let gap = simpulse.Dist.exponential(4.0)?
+    let service = simpulse.Dist.exponential(6.0)?
     for clerks in 2..=3 {
-        let e = simpulse.replicate(20) { r => mean_wait(clerks, r)? }?.estimate(0.95)?
+        let waits = simpulse.replicate(20) { r => mean_wait(clerks, gap, service, r)? } catch {
+            // Says which mistake and in which process. Uncaught, it would only print its type.
+            mistake => {
+                std.sys.Stdio.eprintln("the model is wrong: $mistake")
+                return 1
+            }
+        }
+        let e = waits.estimate(0.95)?
         let mean = std.text.fmt_f64_fixed(e.mean, 2)
         let half_width = std.text.fmt_f64_fixed(e.half_width, 2)
         std.sys.Stdio.write_out("$clerks clerks: mean wait $mean min, 95% interval +/- $half_width\n")?
     }
+    0
 }

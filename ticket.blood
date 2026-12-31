@@ -87,11 +87,14 @@ pub fn Sim.leave(mut sim: Sim, t: Ticket) -> bool {
 }
 
 /// Waits again for something the process was taken away from by an interrupt, as a SimPy process
-/// does that yields the same event once more. Returns `false` if it is over; the process will not
-/// be woken for it and can go on in this step, as in SimPy with an event that has been processed.
-/// It then collects the units and items (`sim.collect_for`, `sim.collect_item`) in this step. A
-/// wait that the process was not taken away from simply goes on. The ticket of another process is
-/// a model error, and so is waiting after the end.
+/// does that yields the same event once more. After an interrupt during `sim.get`, this call or
+/// `sim.cancel` is what keeps the next item from being lost; `sim.interrupt` says more.
+///
+/// Returns `false` if it is over; the process will not be woken for it and can go on in this step, as
+/// in SimPy with an event that has been processed. It then collects the units and items
+/// (`sim.collect_for`, `sim.collect_item`) in this step. A wait that the process was not taken away
+/// from simply goes on. The ticket of another process is a model error, and so is waiting after the
+/// end.
 ///
 /// Going back to a signal means going to the end of the line. A process can go back to one member
 /// of a condition alone, and to the condition after that.

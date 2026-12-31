@@ -4,10 +4,12 @@ namespace shop
 // 54/7 = 7.714 minutes with two clerks and 18/19 = 0.947 with three. The level is high because the
 // seed is fixed: the test should fail for a wrong model and not for an unlucky one.
 test "the README's model gives the waits of queueing theory" {
-    let two = simpulse.replicate(20) { r => mean_wait(2, r)? }?.estimate(0.9999)?
+    let gap = simpulse.Dist.exponential(4.0)?
+    let service = simpulse.Dist.exponential(6.0)?
+    let two = simpulse.replicate(20) { r => mean_wait(2, gap, service, r)? }?.estimate(0.9999)?
     assert two.contains(54.0 / 7.0)
     assert two.half_width < 1.0
-    let three = simpulse.replicate(20) { r => mean_wait(3, r)? }?.estimate(0.9999)?
+    let three = simpulse.replicate(20) { r => mean_wait(3, gap, service, r)? }?.estimate(0.9999)?
     assert three.contains(18.0 / 19.0)
     assert three.half_width < 0.1
 }
