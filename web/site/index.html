@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>simpulse | Discrete-event simulation in Blood</title>
-<meta name="description" content="simpulse is a discrete-event simulation library written in Blood. Keep SimPy’s event order, run 42 times faster, and try the WebAssembly queue lab in your browser.">
+<meta name="description" content="simpulse is a discrete-event simulation library written in Blood. Keep SimPy’s event order, run 40× faster, and try the WebAssembly queue lab in your browser.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f9f9fc" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#131322" media="(prefers-color-scheme: dark)">
@@ -24,7 +24,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
 <p class="visually-hidden" id="announce" role="status"></p>
 
 <header class="first wrap">
-  <h1>Same events. Faster runs.</h1>
+  <h1>Discrete-event simulation, 40×&nbsp;faster than SimPy.</h1>
   <div class="bar">
     <p class="brand"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</p>
     <nav aria-label="Primary">
@@ -34,7 +34,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
     </nav>
   </div>
   <div class="overview">
-    <p class="what">simpulse is a discrete-event simulation library written in Blood. It keeps SimPy’s event order and runs a million-customer queue <strong>42&nbsp;times faster.</strong></p>
+    <p class="what">simpulse is written in Blood. It keeps SimPy’s event order and all seven resource types, with random streams, statistics and parallel experiments built in.</p>
     <div class="actions">
       <a class="try" href="lab.html">Run the queue lab</a>
       <a href="#port">Port a model</a>
@@ -127,7 +127,7 @@ for o in report.observations {
   <section class="evidence" aria-labelledby="fast-heading">
     <div>
       <h2 id="fast-heading">A million customers in 0.13&nbsp;s.</h2>
-      <p>Both libraries ran the same single-server queue and gave identical results. The simpulse event loop was 42&nbsp;times faster.</p>
+      <p>Both libraries ran the same single-server queue and gave identical results. The simpulse event loop was over 40×&nbsp;faster.</p>
       <dl class="race">
         <div><dt>simpulse</dt><dd>0.13&nbsp;s</dd></div>
         <div><dt>SimPy</dt><dd>5.5&nbsp;s</dd></div>
