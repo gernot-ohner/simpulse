@@ -287,6 +287,17 @@ test "tape: each list is a substream" {
     assert t.next() == 1.0
 }
 
+test "tape: the end of a list does not lead into the next one" {
+    let t = RngStream.from_variates([[1.0], [2.0, 3.0]])
+    assert t.next() == 1.0
+    assert std.f64.is_nan(t.next())
+    assert std.f64.is_nan(t.next())
+    assert t.overrun() == 2
+    t.reset_next_substream()
+    assert t.overrun() == 0
+    assert t.next() == 2.0
+}
+
 test "tape: a tape of uniforms can be antithetic, one of variates cannot" {
     let t = RngStream.from_uniforms([[0.25, 0.75]])?
     t.set_antithetic(true)
