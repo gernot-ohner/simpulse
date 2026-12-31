@@ -135,6 +135,13 @@ test('the other chart summaries name what they count', () => {
   assert.match(inSystemSummary({ inSystem: [0, 5, 0], endTime: 10 }, 'min', 'min'), /^The most customers seen at once was 5, waiting or being served, after 5\.00 min\. The chart looks at 3 evenly spaced moments, /);
 });
 
+test('a scenario says whose time its service time is', () => {
+  for (const { id, about } of SCENARIOS) {
+    assert.doesNotMatch(about, /\beach\b/, id);
+    assert.match(about, /, \d+\u00a0(s|min|h) per (patient|shopper|call|visitor)$/, id);
+  }
+});
+
 test('a link carries the settings exactly', () => {
   assert.equal(toQuery(DEFAULTS), '?scenario=clinic&servers=3&arrivals=10&served=4&per=hour&customers=10000&seed=1');
   const own = { servers: 4, arrivalRate: everyToRate(35, 's', 'min'), serviceRate: everyToRate(7, 'min', 'min'), unit: 'min', customers: 1000, seed: 42 };
@@ -640,7 +647,7 @@ const SHOWN = `(() => {
   const all = (selector, read) => [...document.querySelectorAll(selector)].map(read);
   return {
     fields: all('#controls input, #controls select, #moment', (e) => [e.id || e.name + e.value, e.type === 'radio' ? e.checked : e.value]),
-    texts: all('#scenario-about, #mean-wait, #waited, #utilisation, .change, #compared, #checked, #load, #sentence, #difference, #verdict, #staffing, #numbers, #moment-caption, #moment-time, .about-figure, #running-mean-baseline', (e) => e.id + ': ' + e.textContent),
+    texts: all('#scenario-about, #mean-wait, #waited, #utilisation, .change, #compared, #checked, #load, #sentence, #difference, #verdict, #staffing, #numbers, #moment-caption, #moment-time, .about-figure, #waits-earlier, #running-mean-earlier, #numbers-about, #numbers-earlier', (e) => e.id + ': ' + e.textContent),
     pressed: all('#presets [aria-pressed="true"] strong', (e) => e.textContent),
     buttons: [document.getElementById('pin').disabled, document.getElementById('clear-baseline').hidden, document.getElementById('play').textContent],
     curves: all('.plot path', (e) => e.getAttribute('d')),
@@ -1037,7 +1044,7 @@ browserTest('a link with garbage still gives a working page, and says so', () =>
     assert.equal(await page.value('servers'), '30');
     assert.equal(await page.value('arrivalRate'), '10');
     assert.match(await page.text('verdict'), /^All 1,000 /);
-    assert.match(await page.text('link-note'), /scenario, servers, arrivals, served, per, customers, seed/);
+    assert.match(await page.text('link-note'), /scenario, servers, arrivals, service time, time unit, customers, seed/);
     assert.deepEqual(page.problems, []);
   }));
 
@@ -1177,7 +1184,7 @@ browserTest('a reload brings back the settings and the pinned run', () =>
     await page.settled();
     await sleep(ADDRESS_RESTS);
     const shown = await page.evaluate(SHOWN);
-    assert.match(await page.text('difference'), /with 3 servers, the run you pinned\.$/);
+    assert.match(await page.text('difference'), / than in the pinned run \(3 servers\)\.$/);
     await page.evaluate('window.old = true');
     await page.send('Page.reload');
     await page.until(`!window.old && ${SETTLED}`);

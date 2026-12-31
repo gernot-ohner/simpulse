@@ -865,7 +865,9 @@ function dropLinkedBaseline() {
 const isBaseline = (name) => name === 'pinned' || name === 'before';
 const replaced = link.problems.filter((name) => !isBaseline(name));
 if (replaced.length > 0) {
-  noteOnLink(`This link had settings the page cannot use (${replaced.join(', ')}). They were replaced; check the settings below.`);
+  // The link's own parameter names mean nothing to a visitor.
+  const plain = { served: 'service time', per: 'time unit' };
+  noteOnLink(`This link had settings the page cannot use (${replaced.map((name) => plain[name] ?? name).join(', ')}). They were replaced; check the settings below.`);
 }
 if (link.problems.some(isBaseline)) noteNoBaseline();
 showSettings();
