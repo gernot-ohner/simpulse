@@ -14,6 +14,17 @@ priv fn new_fifo<T: std.Copy + std.Storable>() -> Fifo<T> { Fifo { list: [], hea
 
 priv fn fifo_len<T: std.Copy + std.Storable>(q: Fifo<T>) -> u64 { q.list.len() - q.head }
 
+// Value number `i`, counted from the first.
+priv fn fifo_get<T: std.Copy + std.Storable>(q: Fifo<T>, i: u64) -> Option<T> {
+    if i < fifo_len(q) { .Some(q.list[q.head + i].clone()) } else { .None }
+}
+
+// After the values that stay have been moved to the front of `list`, `n` of them.
+priv fn fifo_keep<T: std.Copy + std.Storable>(mut q: Fifo<T>, n: u64) {
+    q.list.truncate(n)
+    q.head = 0
+}
+
 // Removes and returns the first value. There must be one.
 @inline(always)
 priv fn take_first<T: std.Copy + std.Storable>(mut q: Fifo<T>) -> T {
