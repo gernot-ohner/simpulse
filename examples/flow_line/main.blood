@@ -1,0 +1,100 @@
+namespace flow_line
+
+/// A shop that the answer is about.
+pub struct Case {
+    pub name: str,
+    pub shop: Shop,
+}
+
+/// The shop as it is, two ways to improve it, and what sales would like to promise.
+pub fn cases() -> Vec<Case> fails { simpulse.DistError } {
+    [
+        Case { name: "as it is", shop: customers_shop(1, 3, 12.0)? },
+        Case { name: "rack of 6", shop: customers_shop(1, 6, 12.0)? },
+        Case { name: "second setter", shop: customers_shop(2, 3, 12.0)? },
+        Case { name: "a fifth more", shop: customers_shop(1, 3, 10.0)? },
+    ]
+}
+
+priv fn number(x: f64, digits: u64) -> str { std.text.fmt_f64_fixed(x, digits) }
+
+// "74.5 +/- 0.4". `scale` turns the estimate into the unit in which it is shown.
+priv fn shown(e: simpulse.Estimate, scale: f64, digits: u64) -> str { "${number(e.mean * scale, digits)} +/- ${number(e.half_width * scale, digits)}" }
+
+priv fn line(label: str, cells: [str]) -> str {
+    let space = std.text.Char(' ')
+    let out = ""
+    std.text.push_pad_end(mut out, label, 34, space)
+    for cell in cells { std.text.push_pad_start(mut out, cell, 17, space) }
+    out.push("\n")
+    out
+}
+
+// Every shop runs through the same weeks: the same blanks come, and need the same work.
+priv fn simulated(shop: Shop, e: simpulse.Experiment) -> simpulse.Results<Figures> needs { std.tasks.Tasks } fails { simpulse.ExperimentError } {
+    e.run_parallel(std.tasks.Tasks.width()) { r => try run_line(shop, r) }?
+}
+
+/// The answer to the customer's questions. First it finds out which of the shops can keep up. Only those
+/// have a mean time from arrival to done; of the others it tells how fast they fall behind.
+pub fn answer(replications: u64) -> str needs { std.tasks.Tasks } fails { simpulse.DistError, simpulse.ExperimentError, simpulse.EstimateError } {
+    // The shop opens empty, which no customer meets, so four weeks go by before the twenty that count.
+    let warm_up = 4.0 * WEEK
+    let experiment = simpulse.Experiment { replications, warm_up, stop_time: warm_up + 20.0 * WEEK, seed: simpulse.RngState.default() }
+    let all = cases()?
+    // The most that each shop can make, and what it is asked for, in brackets per shift.
+    let most = [simulated(never_short(c.shop, experiment.stop_time)?, experiment)?.estimate("made")? for c in all]
+    let asked = [SHIFT / c.shop.gap.mean for c in all]
+    // Even the lower end of the interval has to be enough.
+    let steady = [i for i in 0..all.len() if asked[i] < most[i].low()]
+    let behind = [i for i in 0..all.len() if asked[i] >= most[i].low()]
+
+    let out = "Can the line keep up?\n\n"
+    out.push(line("", [c.name.clone() for c in all]))
+    let work = [loads(c.shop) for c in all]
+    out.push(line("load of the lathes", [number(w.lathes, 2) for w in work]))
+    out.push(line("load of the grinder", [number(w.grinder, 2) for w in work]))
+    out.push(line("load of the setters", [number(w.setters, 2) for w in work]))
+    out.push(line("brackets asked for per shift", [number(x, 1) for x in asked]))
+    out.push(line("most it can make per shift", [shown(e, 1.0, 2) for e in most]))
+    out.push(line("keeps up", [if asked[i] < most[i].low() { "yes" } else { "no" } for i in 0..all.len()]))
+
+    out.push("\nThe shops that keep up. Means over $replications runs of 20 weeks, with 95% intervals.\n\n")
+    out.push(line("", [all[i].name.clone() for i in steady]))
+    let found = [simulated(all[i].shop, experiment)? for i in steady]
+    out.push(line("arrival to done (min)", [shown(f.estimate("to done")?, 1.0, 1) for f in found]))
+    out.push(line("lathes blocked (% of time)", [shown(f.estimate("blocked")?, 100.0, 3) for f in found]))
+    out.push(line("lathes wait for setter (% of time)", [shown(f.estimate("unset")?, 100.0, 3) for f in found]))
+    // Compared run by run. What the runs have in common cancels, so the interval is short.
+    let now = [f.to_done for f in found[0].records]
+    let saved = [simpulse.compare_paired(now, [f.to_done for f in then.records], experiment.level)? for then in found]
+    out.push(line("minutes saved per bracket", [if i == 0 { "" } else { shown(saved[i], 1.0, 1) } for i in 0..saved.len()]))
+
+    let start = simpulse.Experiment { replications, stop_time: 20.0 * WEEK, seed: simpulse.RngState.default() }
+    for i in behind {
+        let shop = all[i].shop
+        out.push("\n\"${all[i].name}\" does not keep up, so it has no mean time to done. After it opens empty:\n\n")
+        let weeks = start.run_parallel(std.tasks.Tasks.width()) { r => try run_weeks(shop, r) }?
+        out.push(line("", ["week $w" for w in WEEKS]))
+        out.push(line("arrival to done that week (min)", [shown(weeks.estimate("to done, week $w")?, 1.0, 0) for w in WEEKS]))
+        out.push(line("blanks waiting when it ends", [shown(weeks.estimate("pile, week $w")?, 1.0, 0) for w in WEEKS]))
+        let excess = asked[i] - most[i].mean
+        out.push("\nIt is asked for ${number(excess, 1)} brackets a shift more than it can make, so the pile grows by about ${number(excess * WEEK / SHIFT, 0)} blanks a week.\n")
+    }
+    out
+}
+
+/// blood run flow_line.main
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, simpulse.DistError, simpulse.ExperimentError, simpulse.EstimateError } {
+    let text = try { provide { std.tasks.PoolTasks } { answer(100)? } } catch {
+        // A failure that leaves `main` prints the name of its type and nothing else. Caught here, a
+        // mistake in the model says what it is, in which process and in which replication.
+        simpulse.ExperimentError.Failed { replication, reason } => {
+            std.sys.Stdio.eprintln("replication $replication failed: $reason")
+            return 1
+        }
+        _ => ?
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}

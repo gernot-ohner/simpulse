@@ -1,0 +1,126 @@
+namespace flow_line
+
+// The line against queueing theory. The formulas are written out here and use nothing of simpulse. The
+// level is high because the seed is fixed: a test should fail for a wrong model and not for an unlucky
+// one.
+
+// A shop with exponential times, no setup and no dressing, which theory knows.
+priv fn plain(rack: u64, gap: f64, grind: f64, fail_share: f64) -> Shop fails { simpulse.DistError } {
+    Shop {
+        gap: random(gap)?,
+        setup: always(0.0)?,
+        turn: random(16.0)?,
+        grind: random(grind)?,
+        dress: always(0.0)?,
+        dress_every: 1000000000,
+        fail_share,
+        ..customers_shop(1000, rack, gap)?
+    }
+}
+
+priv fn strict(warm_up: f64, stop_time: f64) -> simpulse.Experiment {
+    simpulse.Experiment { replications: 40, warm_up, stop_time, seed: simpulse.RngState.default(), level: 0.999 }
+}
+
+// `want` lies in the interval, and the interval is narrow enough for that to mean something.
+priv fn agrees(e: simpulse.Estimate, want: f64) -> bool { e.contains(want) && e.half_width < 0.1 * want }
+
+@tag("slow")
+@timeout(ms: 120000)
+test "a rack without end: two queues in a row, with rework (Erlang C, Burke, Jackson)" {
+    let gap = 12.0
+    let grind = 7.0
+    let fail_share = 0.1
+    let shop = plain(1000000, gap, grind, fail_share)?
+    let results = strict(5000.0, 65000.0).run() { r => try run_line(shop, r) }?
+    // The lathes are an M/M/2 queue with load a = 16/12. Erlang C for two servers gives the wait.
+    let a = 16.0 / gap
+    let busy = a * a / (2.0 - a)
+    let wait = busy / (1.0 + a + busy) * 16.0 / (2.0 - a)
+    // They hand on parts at random (Burke). The grinder is a queue with load u, which has u / (1 - u)
+    // parts on average, also when some come back (Jackson). By Little's law that is a time.
+    let u = grind / gap / (1.0 - fail_share)
+    assert agrees(results.estimate("to done")?, wait + 16.0 + u / (1.0 - u) * gap)
+    assert agrees(results.estimate("made")?, SHIFT / gap)
+    assert results.estimate("blocked")?.mean == 0.0
+}
+
+// Two lathes that never lack blanks, a rack, and the grinder, all exponential. Count the parts from the
+// grinder back to the blocked lathes. The count goes up at the rate of the lathes that are not blocked,
+// and down at the rate of good parts, so it is a birth and death process with rack + 4 states. Returns
+// the brackets per shift and the share of lathe time that is blocked.
+priv fn chain(rack: u64, grind: f64, fail_share: f64) -> (f64, f64) {
+    let good = (1.0 - fail_share) / grind
+    let weight: f64 = 1.0
+    let sum: f64 = 1.0
+    let blocked: f64 = 0.0
+    for n in 1..=rack + 3 {
+        // One part on the grinder, `rack` on the rack; any more are in blocked lathes.
+        let turning = if n <= rack + 2 { 2.0 } else { 1.0 }
+        weight *= turning / 16.0 / good
+        sum += weight
+        if n > rack + 1 { blocked += (n - rack - 1).to_f64() * weight }
+    }
+    (good * (1.0 - 1.0 / sum) * SHIFT, blocked / sum / 2.0)
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "a line that never lacks blanks: the exact Markov chain of blocking after service" {
+    let sizes: Vec<(u64, f64, f64)> = [(5, 7.0, 0.06), (1, 9.0, 0.2), (3, 8.0, 0.1)]
+    for (rack, grind, fail_share) in sizes {
+        let e = strict(2000.0, 40000.0)
+        let shop = never_short(plain(rack, 10.0, grind, fail_share)?, e.stop_time)?
+        let results = e.run() { r => try run_line(shop, r) }?
+        let (made, blocked) = chain(rack, grind, fail_share)
+        assert agrees(results.estimate("made")?, made)
+        assert agrees(results.estimate("blocked")?, blocked)
+    }
+}
+
+test "the loads by hand" {
+    let l = loads(customers_shop(1, 3, 12.0)?)
+    // 18 minutes a part on two lathes.
+    assert std.f64.abs(l.lathes - 0.75) < 1.0e-12
+    // 0.94 parts are good after one pass, and each pass brings 30 / 25 minutes of dressing with it.
+    assert std.f64.abs(l.grinder - 9.2 / 0.94 / 12.0) < 1.0e-12
+    assert std.f64.abs(l.setters - (4.0 + 1.2 / 0.94) / 12.0) < 1.0e-12
+}
+
+test "a time given by its mean and its spread has them" {
+    // The quantiles in the middle of 100,000 slices of equal probability.
+    let times = simpulse.Tally.new()
+    let time = about(8.0, 0.5)?
+    for i in 0..100000u64 { times.add(time.dist.quantile((i.to_f64() + 0.5) / 100000.0)) }
+    assert std.f64.abs((times.mean() ?? 0.0) - time.mean) < 1.0e-3
+    assert std.f64.abs((times.std_dev() ?? 0.0) - 4.0) < 1.0e-2
+}
+
+priv fn change(then: simpulse.Results<Figures>, now: simpulse.Results<Figures>, value: fn(Figures) -> f64) -> simpulse.Estimate fails { simpulse.EstimateError } {
+    simpulse.compare_paired([value(f) for f in then.records], [value(f) for f in now.records], then.level)?
+}
+
+@tag("slow")
+@timeout(ms: 120000)
+test "what README.md says about the answer is true" {
+    provide { std.tasks.PoolTasks } {
+        let e = strict(4.0 * WEEK, 24.0 * WEEK)
+        let most = [simulated(never_short(c.shop, e.stop_time)?, e)?.estimate("made")? for c in cases()?]
+        // 40 brackets a shift are asked for, and 48 of the last shop.
+        for i in 0..3 { assert most[i].low() > 40.0 }
+        // No shop reaches 48, although no step of the last one has a load of 1.
+        for m in most { assert m.high() < 48.0 }
+        let l = loads(cases()?[3].shop)
+        assert l.lathes < 1.0 && l.grinder < 1.0 && l.setters < 1.0
+
+        let found = [simulated(cases()?[i].shop, e)? for i in 0..3]
+        // Both changes help, and the second setter more than twice as much as the rack.
+        let rack = change(found[1], found[0], { f => f.to_done })?
+        let setter = change(found[2], found[0], { f => f.to_done })?
+        assert rack.high() < 0.0
+        assert setter.high() < 2.0 * rack.low()
+        // The rack ends most of the blocking. The setter brings more of it.
+        assert change(found[1], found[0], { f => f.blocked })?.high() < 0.0
+        assert change(found[2], found[0], { f => f.blocked })?.low() > 0.0
+    }
+}
