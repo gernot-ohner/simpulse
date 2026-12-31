@@ -368,7 +368,8 @@ test('the numbers of the introduction are the ones stated at the end of the page
 });
 
 test('the speed, the comparison and the experiments are as the README has them', async () => {
-  const readme = await readFile(join(SITE, '../../README.md'), 'utf8');
+  // What has been built, by milestone, moved from the README to docs/status.md.
+  const readme = (await readFile(join(SITE, '../../README.md'), 'utf8')) + (await readFile(join(SITE, '../../docs/status.md'), 'utf8'));
   const story = textOf('<div class="wrap story"', '<section class="band" id="lab"');
   const [, fastest, slowest] = /the event loop took (\d+) to (\d+) ms/.exec(readme);
   const simpy = Number(/([\d,]+) ms in SimPy/.exec(readme)[1].replace(',', ''));
@@ -385,7 +386,7 @@ test('the speed, the comparison and the experiments are as the README has them',
   const css = await readFile(join(SITE, 'lab.css'), 'utf8');
   assert.ok(css.includes(`calc(100% * ${own} / ${other})`), 'the bars are not to scale');
 
-  assert.ok(readme.includes(`runs ${/([\d,]+) random models/.exec(story)[1]} random models on both sides, and none differs`));
+  assert.match(readme, new RegExp(`runs ${/([\d,]+) random models/.exec(story)[1]} random models on both sides[^.]*none differs`));
   assert.ok(readme.includes(`has ${/(\d+) recorded SimPy programs/.exec(story)[1]} small SimPy programs with their recorded logs, which the design follows`));
   assert.match(story, /all seven of its resource types/);
   assert.match(readme, /SimPy's seven resource types/);
