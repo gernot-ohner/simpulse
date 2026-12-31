@@ -1,0 +1,100 @@
+namespace lab
+
+/// The processes of the queue. The states carry only small values: a state is taken apart on
+/// every wake, and Blood 0.0.28 may then copy the lists in it.
+pub linear enum Actor {
+    /// Waiting for the arrival of customer `next`.
+    Source { next: u64, gaps: simpulse.SeriesId, services: simpulse.SeriesId, servers: simpulse.ResourceId },
+    Arriving { id: u64, service: f64, servers: simpulse.ResourceId },
+    Queued { id: u64, arrived: f64, service: f64 },
+    /// Being served. The unit is linear, so this state cannot be left without releasing it.
+    Serving { id: u64, arrived: f64, unit: simpulse.Unit },
+    Done,
+}
+
+// Customer `id` notes two numbers: its wait, when its service starts, and its time in the
+// system, when it leaves.
+priv fn wait_key(id: u64) -> u64 { 2 * id }
+priv fn system_key(id: u64) -> u64 { 2 * id + 1 }
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { next, gaps, services, servers } => {
+                let i = next
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Actor.Arriving { id: i, service: sim.series_value(services, i), servers })
+                    i += 1
+                }
+                if i == sim.series_len(gaps) { return Actor.Done }
+                sim.hold(pid, sim.series_value(gaps, i))
+                Actor.Source { next: i, gaps, services, servers }
+            }
+            .Arriving { id, service, servers } => {
+                sim.request(servers, pid)
+                Actor.Queued { id, arrived: sim.now(), service }
+            }
+            .Queued { id, arrived, service } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(wait_key(id), sim.now() - arrived)
+                    sim.hold(pid, service)
+                    Actor.Serving { id, arrived, unit }
+                }
+                .None => Actor.Queued { id, arrived, service }
+            },
+            .Serving { id, arrived, unit } => {
+                sim.observe(system_key(id), sim.now() - arrived)
+                sim.release(move unit)
+                Actor.Done
+            }
+            .Done => Actor.Done
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Serving { id: _, arrived: _, unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Queued { .. } => {}
+            .Done => {}
+        }
+    }
+}
+
+/// What the simulation noted, by customer in order of arrival. A customer the run did not
+/// serve has -1 in both lists and is not counted in `customers`.
+pub struct Served {
+    pub customers: u64,
+    pub waits: Vec<f64>,
+    /// Wait plus service.
+    pub system_times: Vec<f64>,
+    /// The time at which the last customer left.
+    pub end_time: f64,
+    pub wakes: u64,
+}
+
+/// Runs every customer of `inputs` through a first-come-first-served queue with `servers`
+/// servers, until the last one has left.
+pub fn simulate(servers: u64, inputs: Inputs) -> Served fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Actor>()
+    let pool = m.sim.add_resource(servers)
+    let gaps = m.sim.add_series(inputs.gaps.clone())
+    let services = m.sim.add_series(inputs.services.clone())
+    m.spawn(Actor.Source { next: 0, gaps, services, servers: pool })
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    let n = inputs.gaps.len()
+    let waits: Vec<f64> = Vec.filled(n, -1.0)
+    let system_times: Vec<f64> = Vec.filled(n, -1.0)
+    let customers: u64 = 0
+    for o in report.observations {
+        if o.key % 2 == 0 {
+            waits[o.key / 2] = o.value
+        } else {
+            system_times[o.key / 2] = o.value
+            customers += 1
+        }
+    }
+    Served { customers, waits, system_times, end_time: report.now, wakes: report.events }
+}
