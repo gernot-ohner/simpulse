@@ -108,9 +108,10 @@ pub fn Sim.end(mut sim: Sim, pid: u64, value: f64) {
     check_parked(mut sim, pid)
 }
 
-/// The value with which process `pid` ended, or `.None` if it has not ended.
-pub fn Sim.end_value(sim: Sim, pid: u64) -> Option<f64> {
-    if !sim.lives[pid].ended { return .None }
+/// The value with which process `pid` ended, or `.None` if it has not ended. A pid that does not
+/// exist is a model error.
+pub fn Sim.end_value(mut sim: Sim, pid: u64) -> Option<f64> {
+    if !sim.has_ended(pid) { return .None }
     .Some(sim.ends[sim.lives[pid].end].value)
 }
 
@@ -119,8 +120,14 @@ priv fn announce_end(mut sim: Sim, pid: u64) {
     let _ = sim.cal.schedule_now(.Normal, pid, KIND_ENDED)
 }
 
-/// Whether process `pid` has ended.
-pub fn Sim.has_ended(sim: Sim, pid: u64) -> bool { sim.lives[pid].ended }
+/// Whether process `pid` has ended. A pid that does not exist is a model error.
+pub fn Sim.has_ended(mut sim: Sim, pid: u64) -> bool {
+    if pid >= sim.lives.len() {
+        fault(mut sim, .UnknownProcess { pid })
+        return false
+    }
+    sim.lives[pid].ended
+}
 
 // Takes the process away from everything it waits for, except requests.
 priv fn detach(mut sim: Sim, pid: u64) { sim.lives[pid].epoch += 1 }

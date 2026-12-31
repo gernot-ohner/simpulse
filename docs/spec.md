@@ -137,9 +137,10 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `BadCapacity`: a resource was created with no units, or a store without room.
 - `RunIntoPast`: `run_until` was given a time earlier than the clock, or one that is not a number.
 - `OutOfSeries { series, index }`: a process read past the end of an input series.
-- `UnknownProcess { pid }`: a hold or a request named a process that does not exist, or a process was spawned through the simulation state outside a step.
+- `UnknownProcess { pid }`: a hold, a request or a question about its end named a process that does not exist, or a process was spawned through the simulation state outside a step.
 - `ActsForOther { pid, other }`: the step of a process asked for a hold or a request in the name of another process.
 - `NotYourTicket { pid, owner }`: the step of a process used the ticket of another process.
+- `UnknownTicket { pid }`: a ticket was used that names nothing in this model. It is from another one.
 - `EndedProcess { pid }`: a process that has ended was interrupted, or asked for a wait or its end in its last step after it had ended.
 - `SelfInterrupt { pid }`: a process interrupted itself.
 - `FiredTwice { signal }`: a signal was fired for the second time.

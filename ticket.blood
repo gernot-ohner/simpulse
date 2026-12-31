@@ -112,8 +112,20 @@ priv fn tell_over(mut sim: Sim, t: Ticket) {
     recall_kept(mut sim, t.owner)
 }
 
+// Whether the ticket names a place that the model has. That of a hold is looked up in the calendar,
+// which knows its own.
+priv fn has_place(sim: Sim, t: Ticket) -> bool {
+    match t.kind {
+        ON_ASK => t.slot < sim.asks.len(),
+        ON_SIGNAL => t.slot < sim.listeners.len(),
+        ON_GROUP => t.slot < sim.groups.len(),
+        _ => true
+    }
+}
+
 // Whether the wait has happened or has been given up.
 priv fn is_over(sim: Sim, t: Ticket) -> bool {
+    if !has_place(sim, t) { return true }
     match t.kind {
         ON_ASK => {
             let ask = sim.asks[t.slot]
@@ -171,8 +183,14 @@ priv fn set_link(mut sim: Sim, t: Ticket, link: u64) {
     }
 }
 
-// Whether the running process may use the ticket. Outside a step anyone may.
+// Whether the running process may use the ticket. Outside a step anyone may. The ticket of another
+// model is refused only if this one has no place for it; otherwise its number is not the one
+// at that place, and it is over, unless both models have been built alike.
 priv fn owns(mut sim: Sim, t: Ticket) -> bool {
+    if !has_place(sim, t) {
+        fault(mut sim, .UnknownTicket { pid: t.owner })
+        return false
+    }
     if sim.running == NOBODY || sim.running == t.owner { return true }
     fault(mut sim, .NotYourTicket { pid: sim.running, owner: t.owner })
     false

@@ -55,12 +55,14 @@ pub enum ModelError {
     RunIntoPast,
     /// `Sim.series_value` was asked for a position past the end of a series.
     OutOfSeries { series: u64, index: u64 },
-    /// A hold, a request or a wake named process `pid`, and the model has no such process.
+    /// A hold, a request, a wake or a question about its end named process `pid`, and the model has no such process.
     UnknownProcess { pid: u64 },
     /// The step of process `pid` asked for a wait in the name of process `other`.
     ActsForOther { pid: u64, other: u64 },
     /// The step of process `pid` used a ticket of process `owner`.
     NotYourTicket { pid: u64, owner: u64 },
+    /// A ticket of process `pid` was used that is for nothing in this model: it is from another one.
+    UnknownTicket { pid: u64 },
     /// Something was asked of process `pid`, which has ended: to wait, to end again, or to
     /// be interrupted.
     EndedProcess { pid: u64 },

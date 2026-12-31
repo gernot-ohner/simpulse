@@ -76,6 +76,7 @@ priv fn new_group(mut sim: Sim, pid: u64, tickets: Vec<Ticket>, any: bool) -> Ti
             fault(mut sim, .NotYourTicket { pid, owner: t.owner })
             return void_ticket(pid)
         }
+        if !owns(mut sim, t) { return void_ticket(pid) }
         if is_over(sim, t) { over += 1 }
         if enlist(mut sim, t, slot) { to_come += 1 }
     }
