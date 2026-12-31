@@ -23,6 +23,18 @@ pub enum Wake {
     /// A condition it waits for is met. The ticket is the one that `sim.any_of` or
     /// `sim.all_of` returned.
     Met { ticket: Ticket },
+    /// Process `by` has taken away its unit of `resource`, which it was granted at time
+    /// `since`. Otherwise like `Interrupted`. The process still has the `Unit` in its state
+    /// and gives it to `sim.release`, which frees nothing then.
+    Preempted { resource: ResourceId, by: u64, since: f64 },
+    /// The amount it wanted to put in is in the container (`sim.fill`).
+    Filled { container: ContainerId, ticket: Ticket },
+    /// It has the amount it wanted from the container (`sim.draw`).
+    Drawn { container: ContainerId, ticket: Ticket },
+    /// Its item is in the store (`sim.put`).
+    Stored { store: StoreId, ticket: Ticket },
+    /// It has got an item from the store (`sim.get`, `sim.get_where`).
+    Got { store: StoreId, item: Item, ticket: Ticket },
 }
 
 /// A mistake in a model. Nothing on a `Model` or a `Sim` fails: the first mistake is kept,
@@ -34,7 +46,7 @@ pub enum ModelError {
     /// Process `pid` was granted a unit of `resource` and did not collect it. The unit went
     /// back to the resource.
     UncollectedGrant { pid: u64, resource: u64 },
-    /// `Sim.add_resource` was asked for a resource with no units.
+    /// A resource with no units or a store without room was asked for.
     BadCapacity,
     /// `Model.run_until` was given a time earlier than the clock, or one that is not a number.
     RunIntoPast,
@@ -58,6 +70,15 @@ pub enum ModelError {
     /// Process `pid` put a wait into a condition while it was waiting for another condition
     /// with it, or went back to a condition whose members it had used for another one.
     TicketInUse { pid: u64 },
+    /// Something was asked of a type that is only a skeleton so far.
+    NotBuilt,
+    /// `Sim.request_with` named a resource without priorities.
+    NoPriorities { resource: u64 },
+    /// `Sim.add_container` was given a capacity that is not positive, or a level that is
+    /// negative or above the capacity.
+    BadContainer,
+    /// Process `pid` wanted to put or get an amount that is not positive.
+    BadAmount { pid: u64 },
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
     BadSpawn { pid: u64 },
@@ -88,6 +109,13 @@ priv const KIND_INTERRUPTED: u64 = 4
 priv const KIND_SIGNALLED: u64 = 5
 priv const KIND_ENDED: u64 = 6
 priv const KIND_MET: u64 = 7
+// Kinds of trace lines only. The event of a preemption is a KIND_INTERRUPTED, and that of an
+// operation on a container or a store is a KIND_GRANTED.
+priv const KIND_PREEMPTED: u64 = 8
+priv const KIND_FILLED: u64 = 9
+priv const KIND_DRAWN: u64 = 10
+priv const KIND_STORED: u64 = 11
+priv const KIND_GOT: u64 = 12
 
 // `Sim.running` when no step is being executed.
 priv const NOBODY: u64 = std.u64.MAX
@@ -115,7 +143,13 @@ pub linear struct Sim {
     priv executed: u64,
     priv resources: Vec<Resource>,
     priv series: Vec<Vec<f64>>,
-    // The requests that have not been collected or cancelled. free_asks are unused slots.
+    // The queues of the resources with priorities; see `Resource.ranked`.
+    priv ranked: Vec<Ranked>,
+    priv containers: Vec<Container>,
+    priv stores: Vec<Store>,
+    // By the slot of an ask: the item that a get has been given.
+    priv goods: Vec<Item>,
+    // The asks that have not been collected or cancelled. free_asks are unused slots.
     priv asks: Vec<Ask>,
     priv free_asks: Vec<u64>,
     // The serial number of the next ask, listener or condition.
@@ -140,7 +174,7 @@ pub linear struct Sim {
 }
 
 priv fn new_sim() -> Sim {
-    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], closing: false, reclaimed: 0 }
+    Sim { trace: Trace.new(), observations: [], cal: Calendar.new(), spawned: 0, lives: [], hold_links: [], blows: std.VecDeque.new(), running: NOBODY, error: .None, executed: 0, resources: [], series: [], ranked: [], containers: [], stores: [], goods: [], asks: [], free_asks: [], serials: 0, delivered: NOTHING, signals: [], ends: [], ending: false, listeners: [], free_listeners: [], ready: std.VecDeque.new(), groups: [], free_groups: [], closing: false, reclaimed: 0 }
 }
 
 /// The current simulated time.

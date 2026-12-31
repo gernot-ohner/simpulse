@@ -1,0 +1,143 @@
+namespace simpulse
+
+// What a process asks for.
+@derive(Copy, Eq)
+priv enum AskKind {
+    // A unit of a resource.
+    Unit,
+    // To put an amount into a container, and to take one out.
+    Fill,
+    Draw,
+    // To put an item into a store, and to take one out.
+    Store,
+    Get,
+}
+
+// Where an ask stands.
+@derive(Copy, Eq)
+priv enum AskState {
+    // Its slot is free.
+    Over,
+    Queued,
+    // It has been served, and the event that tells the process is on the event list.
+    Granted,
+    // That event has been executed, and the unit or the item has not been collected yet.
+    Parked,
+    // Given up, while a queue or an event still names its slot.
+    Cancelled,
+}
+
+// Something a process has asked a resource, a container or a store for. It exists until the
+// process has what it asked for. What only one kind needs, such as an amount, is in the queue
+// of that kind.
+@derive(Copy)
+priv struct Ask {
+    serial: u64,
+    pid: u64,
+    kind: AskKind,
+    // The index of the resource, the container or the store.
+    object: u64,
+    state: AskState,
+    // Who hears of it; see `link_to`.
+    link: u64,
+    // The next ask of the process that is Parked, or NOTHING.
+    next: u64,
+}
+
+// Makes a queued ask for process `pid`.
+priv fn new_ask(mut sim: Sim, kind: AskKind, object: u64, pid: u64) -> Ticket {
+    let serial = next_serial(mut sim)
+    let ask = Ask { serial, pid, kind, object, state: .Queued, link: link_to(sim, pid), next: NOTHING }
+    let slot = sim.free_asks.pop() catch {
+        NotFound { .. } => {
+            sim.asks.push(ask)
+            sim.asks.len() - 1
+        }
+    }
+    sim.asks[slot] = ask
+    Ticket { kind: ON_ASK, owner: pid, serial, slot }
+}
+
+// The ask in `slot` gets what it wants. An event tells its process.
+priv fn serve(mut sim: Sim, slot: u64) {
+    sim.asks[slot].state = .Granted
+    let _ = sim.cal.schedule_now(.Normal, sim.asks[slot].pid, KIND_GRANTED + KINDS * slot)
+}
+
+priv fn free_ask(mut sim: Sim, slot: u64) {
+    sim.asks[slot].state = .Over
+    sim.free_asks.push(slot)
+    let link = sim.asks[slot].link
+    if link % 2 == 1 { drop_member(mut sim, link / 2) }
+}
+
+// The event of the ask has been executed: the unit or the item waits at the ask.
+priv fn park(mut sim: Sim, slot: u64) {
+    let pid = sim.asks[slot].pid
+    sim.asks[slot].state = .Parked
+    sim.asks[slot].next = sim.lives[pid].parked
+    sim.lives[pid].parked = slot
+}
+
+// The unit or the item of a parked ask has gone, and with it the ask.
+priv fn unpark(mut sim: Sim, slot: u64) {
+    if sim.delivered == slot { sim.delivered = NOTHING }
+    let next = sim.asks[slot].next
+    let pid = sim.asks[slot].pid
+    if sim.lives[pid].parked == slot {
+        sim.lives[pid].parked = next
+    } else {
+        let at = sim.lives[pid].parked
+        while sim.asks[at].next != slot { at = sim.asks[at].next }
+        sim.asks[at].next = next
+    }
+    free_ask(mut sim, slot)
+}
+
+// See `Sim.cancel`. As in SimPy, no event is made and nobody else is served. The queue that
+// names the slot frees it when it comes across it.
+priv fn cancel_ask(mut sim: Sim, t: Ticket) -> bool {
+    let ask = sim.asks[t.slot]
+    if ask.serial != t.serial || ask.state != AskState.Queued { return false }
+    sim.asks[t.slot].state = .Cancelled
+    if ask.kind == AskKind.Unit { sim.resources[ask.object].waiting -= 1 }
+    true
+}
+
+// See `Sim.leave`.
+priv fn leave_ask(mut sim: Sim, t: Ticket) -> bool {
+    let ask = sim.asks[t.slot]
+    if ask.serial != t.serial { return false }
+    if ask.kind != AskKind.Unit { return cancel_ask(mut sim, t) }
+    match ask.state {
+        .Queued => {
+            cancel_ask(mut sim, t)
+            announce_release(mut sim, ask.object)
+            true
+        }
+        .Granted => {
+            // The event of the grant still names the slot, and frees it.
+            sim.asks[t.slot].state = .Cancelled
+            give_back(mut sim, ask.object, ask.serial)
+            true
+        }
+        .Parked => {
+            unpark(mut sim, t.slot)
+            give_back(mut sim, ask.object, ask.serial)
+            true
+        }
+        .Over => false,
+        .Cancelled => false
+    }
+}
+
+// The wake for a served ask, except one for a unit.
+priv fn result_of(sim: Sim, ask: Ask, ticket: Ticket) -> Wake {
+    match ask.kind {
+        .Fill => Wake.Filled { container: ContainerId { index: ask.object }, ticket },
+        .Draw => Wake.Drawn { container: ContainerId { index: ask.object }, ticket },
+        .Store => Wake.Stored { store: StoreId { index: ask.object }, ticket },
+        .Get => Wake.Got { store: StoreId { index: ask.object }, item: sim.goods[ticket.slot], ticket },
+        .Unit => Wake.Granted { resource: ResourceId { index: ask.object }, ticket }
+    }
+}

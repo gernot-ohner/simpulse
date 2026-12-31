@@ -1,0 +1,51 @@
+namespace simpulse
+
+// Container: NOT BUILT. This file is a skeleton. Every public function records
+// `ModelError.NotBuilt`; docs/m3-design.md, section 5, says what each one has to do. The rules
+// are those of section 8 of docs/simpy-semantics.md.
+
+/// Names a container of a model.
+@derive(Copy, Eq, Show)
+pub struct ContainerId { pub index: u64 }
+
+priv struct Container {
+    capacity: f64,
+    level: f64,
+    // Those who wait to fill and those who wait to draw, in the order in which they came.
+    fills: std.VecDeque<Portion>,
+    draws: std.VecDeque<Portion>,
+}
+
+// The slot of an ask and its amount.
+@derive(Copy)
+priv struct Portion { slot: u64, amount: f64 }
+
+/// Adds a container that holds at most `capacity` and starts with `level`. The capacity can
+/// be infinite. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.add_container(mut sim: Sim, capacity: f64, level: f64) -> ContainerId {
+    fault(mut sim, .NotBuilt)
+    sim.containers.push(Container { capacity, level, fills: std.VecDeque.new(), draws: std.VecDeque.new() })
+    ContainerId { index: sim.containers.len() - 1 }
+}
+
+/// Puts `amount` into container `c` as soon as there is room, SimPy's `container.put`. The
+/// process is woken with `Wake.Filled`. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.fill(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
+    fault(mut sim, .NotBuilt)
+    void_ticket(pid)
+}
+
+/// Takes `amount` out of container `c` as soon as there is that much, SimPy's
+/// `container.get`. The process is woken with `Wake.Drawn`. Not built: records
+/// `ModelError.NotBuilt`.
+pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
+    fault(mut sim, .NotBuilt)
+    void_ticket(pid)
+}
+
+/// What container `c` holds.
+pub fn Sim.level(sim: Sim, c: ContainerId) -> f64 { sim.containers[c.index].level }
+
+// Called when the event of a served operation is executed, before its process hears of it:
+// serves the queue on the other side as far as possible (8.2, 8.5).
+priv fn after_container_ask(mut sim: Sim, ask: Ask) {}

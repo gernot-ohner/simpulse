@@ -1,0 +1,66 @@
+namespace simpulse
+
+// PriorityResource and PreemptiveResource: NOT BUILT. This file is a skeleton. Every public
+// function records `ModelError.NotBuilt`; docs/m3-design.md, section 5, says what each one
+// has to do. The rules are those of sections 6 and 7 of docs/simpy-semantics.md.
+
+// What a resource with priorities has beside its `Resource`, which names it in `ranked`.
+priv struct Ranked {
+    preemptive: bool,
+    // The requests in line, best key first.
+    line: Vec<Rank>,
+    // Those who have a unit, in the order of their grants.
+    users: Vec<Rank>,
+}
+
+// The key of a request (rule 6.1), and the request.
+@derive(Copy)
+priv struct Rank {
+    priority: i64,
+    // When it was made.
+    time: f64,
+    preempt: bool,
+    // Its ask: the slot, and the serial number, which a `Unit` has too. The slot is used
+    // again once the unit has been collected.
+    slot: u64,
+    serial: u64,
+    pid: u64,
+    // When it got its unit (rule 7.7).
+    since: f64,
+}
+
+/// Adds a resource whose queue is ordered by priority, SimPy's `PriorityResource`. Not built:
+/// records `ModelError.NotBuilt`.
+pub fn Sim.add_priority_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, false) }
+
+/// Adds a resource whose better requests take units away from worse users, SimPy's
+/// `PreemptiveResource`. Not built: records `ModelError.NotBuilt`.
+pub fn Sim.add_preemptive_resource(mut sim: Sim, capacity: u64) -> ResourceId { add_ranked(mut sim, capacity, true) }
+
+/// Asks for a unit of a resource with priorities. A smaller number is a better priority.
+/// `Sim.request` is the same with priority 0 and `preempt`. Not built: records
+/// `ModelError.NotBuilt`.
+pub fn Sim.request_with(mut sim: Sim, r: ResourceId, pid: u64, priority: i64, preempt: bool) -> Ticket {
+    fault(mut sim, .NotBuilt)
+    void_ticket(pid)
+}
+
+priv fn add_ranked(mut sim: Sim, capacity: u64, preemptive: bool) -> ResourceId {
+    fault(mut sim, .NotBuilt)
+    let r = sim.add_resource(capacity)
+    sim.ranked.push(Ranked { preemptive, line: [], users: [] })
+    sim.resources[r.index].ranked = sim.ranked.len() - 1
+    r
+}
+
+// Called by the event of a release in place of `grant_next`: one scan of the queue of
+// resource `index`, which grants at most one request (6.5) and may preempt a user (7.1).
+priv fn scan_ranked(mut sim: Sim, index: u64) { fault(mut sim, .NotBuilt) }
+
+// Called when the unit of ask `serial` goes back: strikes the ask off the users of resource
+// `index`. Returns `false` if it is no user any more, because it was preempted; its unit
+// then has a new user, and only the release event is made (7.8).
+priv fn strike_user(mut sim: Sim, index: u64, serial: u64) -> bool {
+    fault(mut sim, .NotBuilt)
+    true
+}

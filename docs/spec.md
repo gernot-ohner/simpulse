@@ -104,7 +104,7 @@ Services remain the right tool for what is called rarely and where a model shoul
 | `Container` | A continuous or discrete level with put and get of amounts |
 | `Store`, `FilterStore`, `PriorityStore` | Queues of items with optional predicates or ordering |
 
-`Resource` is built (M2). The other constructs belong to M3.
+`Resource` is built (M2). The other constructs belong to M3. Their place in the library is prepared: `priority.blood`, `container.blood` and `store.blood` declare the public functions, which record the model error `NotBuilt` for now, and section 5 of `docs/m3-design.md` says what each has to do.
 
 **Units.** A unit of a resource is a linear value of type `Unit` that must be released exactly once. It is stored in the state of the process that holds it. A transition that leaves the holding state without releasing the unit, as a process might when it balks, reneges or is interrupted, is rejected by the compiler (verified: `linear_not_consumed`). Blood lets only the package and namespace that declare a linear type construct it or take it apart (documented), so a model can neither forge a unit nor drop one. It can keep the unit in a state or hand it to `Sim.release`, and nothing else.
 
@@ -130,7 +130,7 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 
 - `BadDelay { pid }`: a process asked to hold for a negative or non-finite time.
 - `UncollectedGrant { pid, resource }`: a process was granted a unit and did not collect it. The unit goes back to the resource.
-- `BadCapacity`: a resource was created with no units.
+- `BadCapacity`: a resource was created with no units, or a store without room.
 - `RunIntoPast`: `run_until` was given a time earlier than the clock, or one that is not a number.
 - `OutOfSeries { series, index }`: a process read past the end of an input series.
 - `UnknownProcess { pid }`: a hold or a request named a process that does not exist, or a process was spawned through the simulation state outside a step.
@@ -141,6 +141,8 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `FiredTwice { signal }`: a signal was fired for the second time.
 - `UnknownSignal { signal }`: a signal was named that the model does not have.
 - `TicketInUse { pid }`: a process put a ticket into two conditions at once, or went back to a condition after using its members for another.
+- `NotBuilt`: a function of a type was called that is only a skeleton so far.
+- `NoPriorities`, `BadContainer`, `BadAmount`: reserved for the types of M3 that are not built.
 - `BadSpawn { pid }`: the step of a process put a child into its `born` list by hand.
 
 `Sim.failure` tells a model whether it has failed before it is finished. Two differences from SimPy are deliberate. `run_until(now)` is allowed and runs the urgent events of the current instant, where SimPy raises an error for any time not after the clock. And a second `run_until` stops at exactly its time, where SimPy computes `now + (at - now)` and can stop one unit in the last place later (for 0.3 and then 0.9 it stops at 0.9000000000000001); a run made in segments at times that are not exact in binary will therefore not match SimPy bit for bit in M3's differential tests, and those tests have to allow for it.
@@ -391,9 +393,10 @@ Status on 30 December 2026:
 - M0 is complete. Every question it was given has a written answer in section 6, and the experiments behind the answers, with the SimPy checks of sections 3.2 and 3.3, are compiled examples under `spike/` that `spike/run.sh` reproduces.
 - M1 is complete and merged into `main`. The kernel invariants of 4.1 pass on random scripts for the calendar and for the reference kernel, the two agree on every script, and the nine seeded kernel faults of 4.8 are caught.
 - M2 is complete and merged into `main`. It meets its exit criterion: the Lindley and Kiefer-Wolfowitz oracles pass, and so do the exact metamorphic relations that 4.3 marks as built. It also has `examples/queue`, a package of its own that depends on the library by name, so it checks that the public API is usable from another package. An independent review of the M2 code found that a release granted the next in line one event earlier than SimPy does; that is corrected (section 3.5), a random comparison with SimPy on models with several resources now runs in CI (section 4.4), and the review's mutations of the library that no test noticed (a grant that forgets its resource, an error that names the wrong process, a report with the wrong time, among others) are each caught by a test now. One is not: an uncollected unit that goes back without waking the next in line cannot be observed, because the error ends the run.
-- M3 to M5 have not been started.
+- M3 is under way. Built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, and conditions, each compared with SimPy by the random models of section 4.4. Prepared but not built: `PriorityResource`, `PreemptiveResource`, `Container` and the three stores.
+- M4 and M5 have not been started.
 
-The library has 164 tests, the example 4 and the differential package 4.
+The library has 264 tests, the example 4, the differential package 9 and `web/lab` 12.
 
 ## 6. Open questions
 
@@ -421,6 +424,7 @@ Open, found while building M2 and M3:
 - OPEN-16, on `run(until=event)`: `Model.run_until` takes a time. A run that ends when a signal is over or a process has ended would need `Model.run_until_signal` or the like, with the rules of section 10 of `docs/simpy-semantics.md`. Raised in M3.
 - OPEN-17, on a ticket in two conditions, as in `(a & b) | (a & c)`: a ticket reports to one condition. A list of links for each ticket would allow more, at the price of an allocation. Raised in M3.
 - OPEN-18, on records that are kept: the record of a condition that can never be met is not used again, and a cancelled request keeps its record until it reaches the head of its queue. A long run that makes many of either grows by them. Raised in M3.
+- OPEN-19, on the items of a store: an item is a number and a handle, and a filter is one of four values, because `Sim` is not generic and Blood does not store a predicate with captures. A predicate over several attributes has no counterpart (`docs/m3-design.md`, section 4). Raised in M3.
 
 The conditions under which `match move` copies the buffers of a process state are known (section 3.5). Whether Blood's developers regard the copy as a defect is not: it has not been reported to them. New questions found while building are added here with the next free number.
 

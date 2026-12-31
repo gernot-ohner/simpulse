@@ -126,8 +126,8 @@ test "a unit says which resource it belongs to" {
     let m = Model.new<Walker>()
     let first = m.sim.add_resource(1)
     let second = m.sim.add_resource(1)
-    let from_first = Unit { resource: first.index }
-    let from_second = Unit { resource: second.index }
+    let from_first = Unit { resource: first.index, serial: 0 }
+    let from_second = Unit { resource: second.index, serial: 0 }
     assert from_first.resource() == first
     assert from_second.resource() == second
     let Unit { resource: a } = move from_first

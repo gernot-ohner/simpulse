@@ -380,6 +380,8 @@ impl simpulse.Process for Runner {
                     _ => { assert false }
                 }
             }
+            // No program uses the types these belong to.
+            _ => { assert false }
         }
         if unwanted { return Runner { program, next, pending: .Unwanted, hands } }
         while next < sim.series_len(program) {
