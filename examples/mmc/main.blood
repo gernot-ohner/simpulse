@@ -1,0 +1,44 @@
+namespace mmc
+
+/// blood run mmc.main
+/// Thirty replications of the clinic, on all processors. In theory a patient waits 9/7 = 1.286
+/// hours, 1.929 patients are waiting and 1.5 doctors are busy.
+///
+/// blood run mmc.main -- WORKERS REPLICATIONS PATIENTS
+/// Runs the clinic for a number of patients and prints how long that took. With 0 workers the
+/// replications run in turn, without tasks.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow, simpulse.DistError, simpulse.ExperimentError } {
+    let args = std.os.args()
+    let clinic = Clinic { doctors: 2, gap: simpulse.Dist.exponential(1.0 / 1.5)?, service: simpulse.Dist.exponential(1.0)?, patients: std.u64.MAX }
+    if args.len() < 3 {
+        let experiment = simpulse.Experiment { replications: 30, warm_up: 200.0, stop_time: 5200.0, seed: simpulse.RngState.default() }
+        let results = provide { std.tasks.PoolTasks } {
+            experiment.run_parallel(std.tasks.Tasks.width()) { r => try one_day(clinic, r) }?
+        }
+        std.sys.Stdio.write_out(results.table())?
+        return
+    }
+    let workers = std.num.parse_u64(args[0])?
+    let replications = std.num.parse_u64(args[1])?
+    clinic.patients = std.num.parse_u64(args[2])?
+    let experiment = simpulse.Experiment { replications, warm_up: 200.0, seed: simpulse.RngState.default() }
+    let begin = std.perf.now_ns()
+    let results = if workers == 0 {
+        experiment.run() { r => try one_day(clinic, r) }?
+    } else {
+        provide { std.tasks.PoolTasks } { experiment.run_parallel(workers) { r => try one_day(clinic, r) }? }
+    }
+    let ms = (std.perf.now_ns() - begin) / 1000000
+    let sum = bit_sum(results)
+    std.sys.Stdio.write_out("workers=$workers ms=$ms bits=$sum\n")?
+}
+
+// A sum over the bits of all records, so that two runs can be compared.
+@overflow(wrap)
+priv fn bit_sum(r: simpulse.Results<Day>) -> u64 {
+    let h: u64 = 0
+    for d in r.records {
+        for x in [d.wait, d.waiting, d.busy] { h = h * 6364136223846793005 + std.f64.to_bits(x) }
+    }
+    h
+}

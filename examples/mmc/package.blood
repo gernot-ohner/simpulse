@@ -1,0 +1,6 @@
+Package {
+    name: "mmc"
+    version: "0.1.0"
+    entry: "mmc.main"
+    deps: [Dep { name: "simpulse" }]
+}

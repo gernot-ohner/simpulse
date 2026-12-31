@@ -1,0 +1,108 @@
+/// An experiment with simpulse: a walk-in clinic with two doctors. Patients arrive at random,
+/// 1.5 an hour, and a consultation takes a random time of one hour on average. How long do they
+/// wait? With exponential times this is the M/M/2 queue, whose answer is known.
+namespace mmc
+
+/// The processes of the model.
+pub linear enum Actor {
+    /// Waiting for the next patient. The source owns the two streams of random numbers.
+    Source { left: u64, arrivals: simpulse.RngStream, services: simpulse.RngStream, gap: simpulse.Dist, service: simpulse.Dist, doctors: simpulse.ResourceId },
+    Arriving { service: f64, doctors: simpulse.ResourceId },
+    Waiting { arrived: f64, service: f64, doctors: simpulse.ResourceId },
+    Seen { doctors: simpulse.ResourceId, unit: simpulse.Unit },
+    Gone,
+}
+
+// What the model notes: the wait of each patient, and the numbers of patients waiting and of
+// doctors busy whenever they may have changed.
+priv const WAIT: u64 = 0
+priv const WAITING: u64 = 1
+priv const BUSY: u64 = 2
+
+priv fn note_levels(mut sim: simpulse.Sim, doctors: simpulse.ResourceId) {
+    sim.observe(WAITING, sim.queue_len(doctors).to_f64())
+    sim.observe(BUSY, sim.in_use(doctors).to_f64())
+}
+
+impl simpulse.Process for Actor {
+    fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
+        match move a {
+            .Source { left, arrivals, services, gap, service, doctors } => {
+                if wake != simpulse.Wake.Start {
+                    sim.spawn(mut born, Actor.Arriving { service: services.draw(service), doctors })
+                    left -= 1
+                }
+                if left == 0 { return Actor.Gone }
+                sim.hold(pid, arrivals.draw(gap))
+                Actor.Source { left, arrivals, services, gap, service, doctors }
+            }
+            .Arriving { service, doctors } => {
+                sim.request(doctors, pid)
+                note_levels(mut sim, doctors)
+                Actor.Waiting { arrived: sim.now(), service, doctors }
+            }
+            .Waiting { arrived, service, doctors } => match sim.collect() {
+                .Some(unit) => {
+                    sim.observe(WAIT, sim.now() - arrived)
+                    note_levels(mut sim, doctors)
+                    sim.hold(pid, service)
+                    Actor.Seen { doctors, unit }
+                }
+                .None => Actor.Waiting { arrived, service, doctors }
+            },
+            .Seen { doctors, unit } => {
+                sim.release(move unit)
+                note_levels(mut sim, doctors)
+                Actor.Gone
+            }
+            .Gone => Actor.Gone
+        }
+    }
+
+    fn close(move a: Actor, pid: u64, mut sim: simpulse.Sim) {
+        match move a {
+            .Seen { doctors: _, unit } => sim.release(move unit),
+            .Source { .. } => {}
+            .Arriving { .. } => {}
+            .Waiting { .. } => {}
+            .Gone => {}
+        }
+    }
+}
+
+/// The clinic: what the replications have in common.
+pub struct Clinic {
+    pub doctors: u64,
+    pub gap: simpulse.Dist,
+    pub service: simpulse.Dist,
+    /// How many patients come before the source stops.
+    pub patients: u64,
+}
+
+/// What one replication measures.
+@derive(Copy, Eq, Show)
+pub struct Day {
+    pub wait: f64,
+    pub waiting: f64,
+    pub busy: f64,
+}
+
+impl simpulse.Measures for Day {
+    fn list(d: Day) -> Vec<simpulse.Measure> {
+        [
+            simpulse.Measure { name: "mean wait", value: d.wait },
+            simpulse.Measure { name: "patients waiting", value: d.waiting },
+            simpulse.Measure { name: "doctors busy", value: d.busy },
+        ]
+    }
+}
+
+/// One replication: builds the model, runs it, returns the measures.
+pub fn one_day(c: Clinic, r: simpulse.Replication) -> Day fails { simpulse.ModelError } {
+    let m = simpulse.Model.new<Actor>()
+    let doctors = m.sim.add_resource(c.doctors)
+    m.spawn(Actor.Source { left: c.patients, arrivals: r.stream(0), services: r.stream(1), gap: c.gap.clone(), service: c.service.clone(), doctors })
+    r.run(mut m)
+    let report = simpulse.Model.finish(move m)?
+    Day { wait: r.mean(report, WAIT), waiting: r.time_mean(report, WAITING, 0.0), busy: r.time_mean(report, BUSY, 0.0) }
+}
