@@ -22,7 +22,7 @@ from pathlib import Path
 
 getcontext().prec = 60
 D = Decimal
-TARGET = Path(__file__).resolve().parents[2] / "t_quantile_table_tests.blood"
+TARGET = Path(__file__).resolve().parents[2] / "src" / "t_quantile_table_tests.blood"
 
 LEVELS = [0.01, 0.5, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995, 0.999, 0.9999, 0.999999, 0.999999999999]
 DFS = list(range(1, 41)) + [49, 50, 60, 63, 64, 65, 80, 98, 99, 100, 101, 102, 120, 199, 200, 499, 999, 1000, 9999, 10000, 100001, 1000000]

@@ -21,7 +21,7 @@ from mpmath import mp, mpf
 
 mp.dps = 40
 
-TESTS = pathlib.Path(__file__).resolve().parent.parent / "variates_vectors_tests.blood"
+TESTS = pathlib.Path(__file__).resolve().parent.parent / "src" / "variates_vectors_tests.blood"
 
 STEP = 1.0 / 4294967088.0  # The least number that the generator gives.
 MASK = (1 << 64) - 1

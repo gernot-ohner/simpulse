@@ -91,7 +91,7 @@ Private vulnerability reporting must stay on in the repository's settings, becau
 - [docs/later.md](later.md): ideas that were looked at and set aside, with what is known about each. The first is calling simpulse from Rust.
 - [docs/performance.md](performance.md): where the kernel's time goes, what each optimisation gained, and the ideas that did not work.
 - [bench/](../bench/): three benchmarks (a queue, customers who give up, a signal with many listeners) and the per-operation costs, with a test that their traces do not change.
-- [package.blood](../package.blood): the library package `simpulse`.
+- [package.blood](../package.blood): the library package `simpulse`. Its `src` field names [src/](../src/), which holds every file of the library and its tests; the files in the next lines are there. Blood's own layout puts them beside `package.blood`; they are in a folder so that the repository's first page shows the README and not ninety files.
 - `time.blood`, `calendar.blood`, `trace.blood` and `reference.blood`: the kernel.
 - `sim.blood`, `model.blood` and `resource.blood`: the process layer and `Resource`.
 - `ticket.blood`, `interrupt.blood`, `signal.blood` and `condition.blood`: giving up waits, interrupts and the end of a process, signals, and conditions. `link.blood` and `ask.blood` are the internal parts they share with the resource types.

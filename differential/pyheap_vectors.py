@@ -34,7 +34,7 @@ LEVELS = [1.0, 2.0, 0.0, -0.0, -1.5, 0.1, 1e300, struct.unpack("<d", struct.pack
 # Goes into the checksum for a pop from an empty heap.
 EMPTY = MASK
 
-TESTS = pathlib.Path(__file__).resolve().parent.parent / "pyheap_tests.blood"
+TESTS = pathlib.Path(__file__).resolve().parent.parent / "src" / "pyheap_tests.blood"
 
 
 class Gen:

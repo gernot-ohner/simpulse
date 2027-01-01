@@ -43,8 +43,8 @@ MASK = (1 << 64) - 1
 FAST, BLOCKS, BLOCK = 128, 20, 100
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TESTS = ROOT / "rng_tests.blood"
-LIBRARY = ROOT / "rng.blood"
+TESTS = ROOT / "src" / "rng_tests.blood"
+LIBRARY = ROOT / "src" / "rng.blood"
 
 
 def times(a, b, p, m):

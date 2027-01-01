@@ -20,11 +20,12 @@ build() { "$BLOOD" build differential.churn.main -o "$1" >"$TMP/build" 2>&1 || {
 
 build "$TMP/churn"
 mkdir "$TMP/copy"
-cp ./*.blood package.lock "$TMP/copy"
-rm "$TMP/copy/"*_tests.blood
+cp package.blood package.lock "$TMP/copy"
+cp -R src "$TMP/copy"
+rm "$TMP/copy/src/"*_tests.blood
 cp -R differential "$TMP/copy"
-sed 's/^priv const PER_PAGE: u64 = 256$/priv const PER_PAGE: u64 = 2/' pages.blood > "$TMP/copy/pages.blood"
-grep -q '^priv const PER_PAGE: u64 = 2$' "$TMP/copy/pages.blood" || fail "pages.blood has no line 'priv const PER_PAGE: u64 = 256'"
+sed 's/^priv const PER_PAGE: u64 = 256$/priv const PER_PAGE: u64 = 2/' src/pages.blood > "$TMP/copy/src/pages.blood"
+grep -q '^priv const PER_PAGE: u64 = 2$' "$TMP/copy/src/pages.blood" || fail "src/pages.blood has no line 'priv const PER_PAGE: u64 = 256'"
 printf 'Workspace {\n    members: [".", "differential"]\n    toolchain: "0.0.30"\n}\n' > "$TMP/copy/workspace.blood"
 (cd "$TMP/copy" && build "$TMP/churn_small")
 

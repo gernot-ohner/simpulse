@@ -17,13 +17,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = [
-    "stats_tests.blood", "estimate_tests.blood", "replications_tests.blood", "queueing_tests.blood",
-    "stream_relations_tests.blood", "experiment_tests.blood", "parallel_tests.blood",
+    "src/stats_tests.blood", "src/estimate_tests.blood", "src/replications_tests.blood", "src/queueing_tests.blood",
+    "src/stream_relations_tests.blood", "src/experiment_tests.blood", "src/parallel_tests.blood",
 ]
 TIME_LIMIT = 600
 
-S, E, R = "stats.blood", "estimate.blood", "replications.blood"
-X, P, G = "experiment.blood", "parallel.blood", "rng.blood"
+S, E, R = "src/stats.blood", "src/estimate.blood", "src/replications.blood"
+X, P, G = "src/experiment.blood", "src/parallel.blood", "src/rng.blood"
 FAULTS = [
     ("variance divides by n", S, [("t.spread / (t.n - 1).to_f64()", "t.spread / t.n.to_f64()")]),
     ("tally does not subtract the first number", S, [("origin: x, offset: 0.0, spread", "origin: 0.0, offset: x, spread")]),

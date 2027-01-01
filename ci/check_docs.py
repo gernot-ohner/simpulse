@@ -59,8 +59,10 @@ REQUIRED = {
     EXPERIMENTS: ['part of: examples/mmc/clinic.blood', 'output of: mmc.main', 'part of: examples/flow_line/figures.blood', 'part of: examples/flow_line/shop.blood',
                   'part of output of: flow_line.main'],
 }
+# The folder of the library's own files, which package.blood names in `src`.
+SRC = 'src'
 # The file whose doc comment has the README's first model.
-STARTER = 'model.blood'
+STARTER = 'src/model.blood'
 # Indented lines of doc comments that show text and not Blood.
 NOT_CODE = ['time priority sequence kind process resource detail']
 
@@ -374,9 +376,9 @@ def main():
     table = read(TABLE)
     problems += name_problems(TABLE, table, library, own)
     problems += compiled_problems(TABLE, table, sources)
-    for path in sorted(ROOT.glob('*.blood')):
+    for path in sorted((ROOT / SRC).glob('*.blood')):
         if not path.name.endswith('_tests.blood'):
-            problems += doc_problems(path.name, path.read_text(), sources)
+            problems += doc_problems(f'{SRC}/{path.name}', path.read_text(), sources)
     for path in [*sorted((ROOT / 'examples').glob('*/*.blood')), *sorted((ROOT / CODE).glob('*.blood'))]:
         problems += ending_problems(path.relative_to(ROOT), path.read_text())
     problems += starter_problems(STARTER, read(STARTER), read(f'{CODE}/main.blood'))
