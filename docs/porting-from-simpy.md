@@ -2,7 +2,7 @@
 
 For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) The rows of the table on random numbers, results and replications come from `examples/mmc`, which is not a port. What was not tried is not described, or is marked as such.
 
-simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.29). Names can change.
+simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.30). Names can change.
 
 ## The shift
 
@@ -149,7 +149,7 @@ priv struct Mill {
 
 // The processes: one source and the mills. No state holds a `simpulse.Unit`, so this is not a `linear
 // enum`; a `Mill` owns random streams, so it cannot be `@derive(Copy)` either. It is a plain enum,
-// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.29 moves only
+// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.30 moves only
 // the last owned field of a pattern and copies the others.
 enum Actor {
     // Waits for the arrival of job `next`.
@@ -353,7 +353,7 @@ A store starts empty, so a process puts the item in when the run begins. [exampl
 
 ### States hold small values only
 
-In Blood 0.0.29, `match move` moves only the last binding of a pattern and copies the other owned ones. A list or a text in a state is therefore copied each time the process is woken. The ports avoid this: their states hold numbers, ids, tickets and units, and lists are given to `sim.add_series`. For the measurement see `spike/copies`.
+In Blood 0.0.30, `match move` moves only the last binding of a pattern and copies the other owned ones. A list or a text in a state is therefore copied each time the process is woken. The ports avoid this: their states hold numbers, ids, tickets and units, and lists are given to `sim.add_series`. For the measurement see `spike/copies`.
 
 ### Printing
 

@@ -27,7 +27,7 @@ pub fn Experiment.run_parallel<R: Measures + std.Portable, E: std.Show + std.Por
 
 // Hands the replications out in the order of the list `order`, which has each index once.
 //
-// The tasks are forked here and not in `std.tasks.for_n_bounded`: Blood 0.0.29 lets a fork
+// The tasks are forked here and not in `std.tasks.for_n_bounded`: Blood 0.0.30 lets a fork
 // capture `one`, but refuses a closure that captures `one` as the argument of a function that
 // forks (docs/experiments.md).
 priv fn run_in_order<R: Measures + std.Portable, E: std.Show + std.Portable>(e: Experiment, workers: u64, order: Vec<u64>, one: |Replication| -> Result<R, E> from {}) -> Results<R> needs { std.tasks.Tasks } fails { ExperimentError } {

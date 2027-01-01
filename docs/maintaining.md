@@ -4,7 +4,7 @@ For people who work on simpulse itself. How to use it is in the [README](../READ
 
 ## Development
 
-The Blood version is pinned to 0.0.29 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
+The Blood version is pinned to 0.0.30 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
 
 ```
 blood check
@@ -52,6 +52,16 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 
 The library's home page and the live queue lab at <https://simpulse.ohner.dev> are not in this repository, and neither is the paper about the library. They were here until the first release and can be found in the history before the tag `v0.1.0`. They left so that `blood pkg add`, which copies the whole tree at the tag, gives people the library and what checks it, and so that work on the page does not meet work on the library in the same files. The lab's model is a package that depends on simpulse as any other does. Since it left, nothing in this repository builds the library for WebAssembly: the page's repository does, and its tests run the engine. [spike/README.md](../spike/README.md) has what the build needs.
 
+## Moving to a new Blood release
+
+Blood is pre-alpha and a release can come every day. The [Newest Blood](../.github/workflows/newest-blood.yml) workflow fails on the day one appears, at the latest because `package.lock` still takes the `verify` package of the old release. Blood's own sheet for the move is `share/migrations/UPGRADE.md` in the new toolchain; for this repository the steps are:
+
+1. `blood toolchain install <version>`, then with `BLOOD_TOOLCHAIN=local` and the new compiler: `blood pkg update` and `blood rewrite --to <version> --from <old> --apply --allow-dirty`. They change `package.lock` and the pin in `workspace.blood`.
+2. Add the three archive hashes of the release's `SHA256SUMS.txt` to [ci/blood-toolchain.sha256](../ci/blood-toolchain.sha256).
+3. Write the new version where the pages name the version Blood is at: the README's "You need Blood ...", the first paragraph of this page and of the spec, [status.md](status.md), [porting-from-simpy.md](porting-from-simpy.md), [simpy-to-simpulse.md](simpy-to-simpulse.md) and the workspace file that `differential/churn.sh` writes. Where a page or a comment says what a Blood version does, change the version only after trying it again: `spike/run.sh` shows the copies of `match move`, and the function in [experiments.md](experiments.md) must still be refused. Dated measurements keep their version.
+4. Run what CI runs (the list is above), then merge.
+5. Run step 4 of Releasing against the newest tag with the new compiler. If the tag no longer builds, a new release is due.
+
 ## Releasing
 
 A release is a tag: Blood has no central registry, and `blood pkg add` reads the package straight from this repository at the tag. Version 0.1.0 was the first; the repository became public on 31 December 2026.
@@ -61,7 +71,7 @@ The order matters: the tag must point at a tree that already describes itself as
 1. Make the release commit. Set `version` in `package.blood`. Write the new version in the install command of the README, in the sentence "simpulse is at version ..." of the README, [SECURITY.md](../SECURITY.md), [porting-from-simpy.md](porting-from-simpy.md) and [simpy-to-simpulse.md](simpy-to-simpulse.md), and in the tag command of step 3 here. `ci/check_docs.py` fails when one of them disagrees with `package.blood`, or when the README does not ask for the Blood version that `workspace.blood` pins; the Blood version in the other pages is changed by hand. Merge to `main`.
 2. Wait until CI is green on the commit that `main` now points to. After a merge that is the merge commit.
 3. Tag that commit of `main`, the one CI checked, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. Try the command of [Install](../README.md#install) in a new package, without your own access to GitHub: with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, so that Git has no credential helper, and with `BLOOD_PKG_CACHE` set to an empty directory. Then `blood check` and `blood run` with the README's first model. This was done on 31 December 2026 for 0.1.0, on Blood 0.0.29, against the commit that was then tagged, and the program printed what the README shows.
+4. Try the command of [Install](../README.md#install) in a new package, without your own access to GitHub: with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, so that Git has no credential helper, and with `BLOOD_PKG_CACHE` set to an empty directory. Then `blood check` and `blood run` with the README's first model. This was done on 31 December 2026 for 0.1.0, on Blood 0.0.29, against the commit that was then tagged, and the program printed what the README shows. It was done again on 1 January 2027 with Blood 0.0.30, against the tag, with the same output: a release does not need a new tag for each Blood release.
 5. Write the new version into the page's install command, in the page's repository, and republish the page.
 
 Private vulnerability reporting must stay on in the repository's settings, because [SECURITY.md](../SECURITY.md) points to it.

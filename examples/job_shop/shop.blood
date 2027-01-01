@@ -96,7 +96,7 @@ priv struct Mill {
 
 // The processes: one source and the mills. No state holds a `simpulse.Unit`, so this is not a `linear
 // enum`; a `Mill` owns random streams, so it cannot be `@derive(Copy)` either. It is a plain enum,
-// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.29 moves only
+// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.30 moves only
 // the last owned field of a pattern and copies the others.
 enum Actor {
     // Waits for the arrival of job `next`.

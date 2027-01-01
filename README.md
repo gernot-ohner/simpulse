@@ -4,7 +4,7 @@ simpulse is a discrete-event simulation library for the Blood language: processe
 
 ## Install
 
-You need Blood 0.0.29. Blood has no central registry: a package is added straight from its Git repository. In a new package:
+You need Blood 0.0.30. Blood has no central registry: a package is added straight from its Git repository. In a new package:
 
 ```sh
 blood new shop

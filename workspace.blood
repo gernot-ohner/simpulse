@@ -1,4 +1,4 @@
 Workspace {
     members: [".", "docs/code", "examples/queue", "examples/mmc", "examples/job_shop", "examples/flow_line", "examples/porting", "examples/bank_renege", "examples/carwash", "examples/gas_station", "examples/movie_renege", "examples/machine_shop", "examples/process_communication", "examples/event_latency", "bench", "differential", "spike/tasks", "spike/process", "spike/services", "spike/copies"]
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
 }
