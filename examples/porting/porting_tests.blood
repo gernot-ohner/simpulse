@@ -19,16 +19,12 @@ test "a tape gives its draws in order and knows what is left" {
     let draws = parse_tape("0.5\n2.0\n")?
     let m = simpulse.Model.new<Idle>()
     let tape = Tape.add(mut m.sim, move draws)
-    let board = Board.add(mut m.sim, [7.0, 8.0])
     assert tape.draw(mut m.sim) == 0.5
-    let early: Result<(), DrawsLeft> = try tape.expect_empty(m.sim)
+    let early: Result<(), DrawsLeft> = try tape.expect_empty(mut m.sim)
     assert early == .Err(DrawsLeft { count: 1 })
     assert tape.draw(mut m.sim) == 2.0
-    let done: Result<(), DrawsLeft> = try tape.expect_empty(m.sim)
+    let done: Result<(), DrawsLeft> = try tape.expect_empty(mut m.sim)
     assert done.is_ok()
-    board.set(mut m.sim, 1, 9.0)
-    assert board.get(m.sim, 0) == 7.0
-    assert board.get(m.sim, 1) == 9.0
     // One draw too many.
     tape.draw(mut m.sim)
     assert m.sim.failure() == .Some(simpulse.ModelError.OutOfSeries { series: 0, index: 2 })

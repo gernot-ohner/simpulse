@@ -13,7 +13,7 @@ pub struct Theater {
     /// The signal of movie 0. Those of the others follow it.
     first_sold_out: simpulse.SignalId,
     /// What changes: AVAILABLE, WHEN_SOLD_OUT and RENEGERS, each plus the number of the movie.
-    board: porting.Board,
+    board: simpulse.SeriesId,
     tape: porting.Tape,
 }
 
@@ -41,7 +41,7 @@ impl simpulse.Process for Actor {
                 if wake != simpulse.Wake.Start {
                     let movie = theater.tape.draw(mut sim).to_u64()
                     let tickets = theater.tape.draw(mut sim)
-                    if theater.board.get(sim, AVAILABLE + movie) > 0.0 {
+                    if sim.series_value(theater.board, AVAILABLE + movie) > 0.0 {
                         sim.spawn(mut born, Actor.Arriving { theater, movie, tickets })
                     }
                 }
@@ -57,21 +57,21 @@ impl simpulse.Process for Actor {
             .InLine { theater, movie, tickets, my_turn } => {
                 let board = theater.board
                 let .Some(counter) = sim.collect_for(my_turn) else {
-                    board.set(mut sim, RENEGERS + movie, board.get(sim, RENEGERS + movie) + 1.0)
+                    sim.set_series_value(board, RENEGERS + movie, sim.series_value(board, RENEGERS + movie) + 1.0)
                     sim.leave(my_turn)
                     sim.end(pid, 0.0)
                     return Actor.Gone
                 }
-                let left = board.get(sim, AVAILABLE + movie) - tickets
+                let left = sim.series_value(board, AVAILABLE + movie) - tickets
                 if left < 0.0 {
                     sim.hold(pid, 0.5)
                     return Actor.AtCounter { counter }
                 }
-                board.set(mut sim, AVAILABLE + movie, left)
+                sim.set_series_value(board, AVAILABLE + movie, left)
                 if left < SELLOUT_THRESHOLD {
                     sim.fire(sold_out(theater, movie), 0.0)
-                    board.set(mut sim, WHEN_SOLD_OUT + movie, sim.now())
-                    board.set(mut sim, AVAILABLE + movie, 0.0)
+                    sim.set_series_value(board, WHEN_SOLD_OUT + movie, sim.now())
+                    sim.set_series_value(board, AVAILABLE + movie, 0.0)
                 }
                 sim.hold(pid, 1.0)
                 Actor.AtCounter { counter }
@@ -106,7 +106,7 @@ impl simpulse.Process for Actor {
 pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
     let m = simpulse.Model.new<Actor>()
     let tape = porting.Tape.add(mut m.sim, move draws)
-    let board = porting.Board.add(mut m.sim, [TICKETS, TICKETS, TICKETS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let board = m.sim.add_series([TICKETS, TICKETS, TICKETS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     let counter = m.sim.add_resource(1)
     let first_sold_out = m.sim.add_signal()
     for _ in 1..MOVIES {
@@ -117,13 +117,13 @@ pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError,
     let out = "Movie renege\n"
     let titles = ["Python Unchained", "Kill Process", "Pulp Implementation"]
     for movie in 0..MOVIES {
-        if board.get(m.sim, AVAILABLE + movie) > 0.0 { continue }
+        if m.sim.series_value(board, AVAILABLE + movie) > 0.0 { continue }
         let title = titles[movie]
-        let time = porting.fixed(board.get(m.sim, WHEN_SOLD_OUT + movie), 0, 1)
-        let renegers = porting.fixed(board.get(m.sim, RENEGERS + movie), 0, 0)
+        let time = porting.fixed(m.sim.series_value(board, WHEN_SOLD_OUT + movie), 0, 1)
+        let renegers = porting.fixed(m.sim.series_value(board, RENEGERS + movie), 0, 0)
         out.push("Movie \"$title\" sold out $time minutes after ticket counter opening.\n  Number of people leaving queue when film sold out: $renegers\n")
     }
-    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(mut m.sim)
     let _ = simpulse.Model.finish(move m)?
     used?
     out

@@ -1,0 +1,113 @@
+namespace simpulse
+
+// `Model.run_until_ended` and `Model.run_until_fired`, where SimPy has `run(until=event)`
+// (section 10 of docs/simpy-semantics.md). The processes are those of signal_tests.blood.
+
+test "a run to the end of a process stops when all who waited for it have been told" {
+    let m = Model.new<Ear>()
+    let worker = m.spawn(Ear.Mortal { at: 3.0 })
+    m.spawn(Ear.Mourner { at: 1.0, target: worker })
+    m.spawn(Ear.Bystander { at: 5.0 })
+    // Three starts, three holds that run out by then, and the end.
+    assert m.run_until_ended(worker) == 6
+    assert m.sim.now() == 3.0
+    assert m.sim.end_value(worker) == .Some(42.0)
+    // The mourner asked at 1 and has heard of the end. The bystander has not had its turn.
+    assert m.sim.observations.len() == 2
+    assert m.sim.observations[1].key == OUTLIVED + 1
+    assert m.run() == 1
+    assert moments(Model.finish(move m)?) == "301@1.0 501@3.0 602@5.0 "
+}
+
+test "a run to an end that has been told executes nothing" {
+    let m = Model.new<Ear>()
+    let worker = m.spawn(Ear.Mortal { at: 3.0 })
+    m.spawn(Ear.Bystander { at: 3.0 })
+    m.spawn(Ear.Bystander { at: 5.0 })
+    m.run_until_ended(worker)
+    assert m.run_until_ended(worker) == 0
+    assert m.sim.now() == 3.0
+    m.run()
+    assert moments(Model.finish(move m)?) == "601@3.0 602@5.0 "
+}
+
+// SimPy raises a RuntimeError here (rule 10.6).
+test "a run to an end that never comes stops when nothing is left to happen" {
+    let m = Model.new<Ear>()
+    let idler = m.spawn(Ear.Bystander { at: 2.0 })
+    assert m.run_until_ended(idler) == 2
+    assert m.sim.now() == 2.0
+    assert !m.sim.has_ended(idler)
+    let _ = Model.finish(move m)?
+}
+
+// What happens after the end at the same time is left for the next run: the child that the
+// first listener creates when it hears the signal has not started.
+test "a run to a signal stops when all who waited for it have been told" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Late { at: 1.0, signal: bell, spawns: true })
+    m.spawn(Ear.Late { at: 2.0, signal: bell, spawns: false })
+    m.spawn(Ear.Ringer { at: 3.0, signal: bell, times: 1 })
+    m.spawn(Ear.Bystander { at: 5.0 })
+    m.run_until_fired(bell)
+    assert m.sim.now() == 3.0
+    assert m.sim.signal_value(bell) == .Some(7.0)
+    let heard: u64 = 0
+    let born: u64 = 0
+    for o in m.sim.observations {
+        if o.key == HEARD || o.key == HEARD + 1 { heard += 1 }
+        if o.key >= BORN && o.key < ASKED { born += 1 }
+    }
+    assert heard == 2
+    assert born == 1
+    m.run()
+    let _ = Model.finish(move m)?
+}
+
+// A run made in two parts is the same as one run. In SimPy it is not (rules 10.1 and 10.2).
+test "a run to a signal and the rest of the run give what one run gives" {
+    let whole = ""
+    for parts in [false, true] {
+        let m = Model.new<Ear>()
+        let bell = m.sim.add_signal()
+        m.spawn(Ear.Late { at: 1.0, signal: bell, spawns: true })
+        m.spawn(Ear.LastWords { at: 3.0, signal: bell })
+        m.spawn(Ear.Late { at: 3.0, signal: bell, spawns: true })
+        m.spawn(Ear.Bystander { at: 3.0 })
+        m.spawn(Ear.Mourner { at: 3.0, target: 1 })
+        let first = if parts { m.run_until_fired(bell) } else { 0 }
+        let wakes = first + m.run()
+        let r = Model.finish(move m)?
+        let found = "$wakes ${r.events} ${moments(r)}"
+        if parts { assert found == whole } else { whole = found }
+    }
+    assert whole.len() > 20
+}
+
+test "a run to a signal that was fired before the run stops after its event" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    m.spawn(Ear.Late { at: 0.0, signal: bell, spawns: false })
+    m.spawn(Ear.Bystander { at: 1.0 })
+    m.run()
+    m.sim.fire(bell, 9.0)
+    assert m.run_until_fired(bell) == 1
+    assert m.run_until_fired(bell) == 0
+    assert moments(Model.finish(move m)?) == "300@0.0 601@1.0 100@1.0 "
+}
+
+test "a run to the end of a process that the model does not have is a model error" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Bystander { at: 1.0 })
+    assert m.run_until_ended(4) == 0
+    assert m.sim.now() == 0.0
+    assert fault_of(move m) == .Some(ModelError.UnknownProcess { pid: 4 })
+}
+
+test "a run to a signal that the model does not have is a model error" {
+    let m = Model.new<Ear>()
+    m.spawn(Ear.Bystander { at: 1.0 })
+    assert m.run_until_fired(SignalId { index: 2 }) == 0
+    assert fault_of(move m) == .Some(ModelError.UnknownSignal { signal: 2 })
+}

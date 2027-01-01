@@ -92,12 +92,12 @@ pub fn run(move draws: Vec<f64>, customers: u64) -> str fails { simpulse.ModelEr
     let counter = m.sim.add_resource(1)
     m.spawn(Actor.Source { bank: Bank { counter, tape, customers }, next: 0 })
     m.run()
-    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(mut m.sim)
     let report = simpulse.Model.finish(move m)?
     used?
     let out = "Bank renege\n"
     for o in report.observations {
-        if o.key != porting.BOARD_KEY { print(mut out, o) }
+        print(mut out, o)
     }
     out
 }

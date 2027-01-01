@@ -13,7 +13,7 @@ priv const JOB_PRIORITY: i64 = 2
 pub struct Shop {
     repairman: simpulse.ResourceId,
     /// What changes: BROKEN and PARTS_MADE, each plus the number of the machine.
-    board: porting.Board,
+    board: simpulse.SeriesId,
     tape: porting.Tape,
 }
 
@@ -48,7 +48,7 @@ priv fn start_part(shop: Shop, machine: u64, pid: u64, mut sim: simpulse.Sim) ->
 }
 
 priv fn finish_part(shop: Shop, machine: u64, pid: u64, mut sim: simpulse.Sim) -> Actor {
-    shop.board.set(mut sim, PARTS_MADE + machine, shop.board.get(sim, PARTS_MADE + machine) + 1.0)
+    sim.set_series_value(shop.board, PARTS_MADE + machine, sim.series_value(shop.board, PARTS_MADE + machine) + 1.0)
     start_part(shop, machine, pid, mut sim)
 }
 
@@ -64,7 +64,7 @@ impl simpulse.Process for Actor {
             .Idle { shop, machine } => start_part(shop, machine, pid, mut sim),
             .Working { shop, machine, start, left } => {
                 if wake is .Interrupted { .. } {
-                    shop.board.set(mut sim, BROKEN + machine, 1.0)
+                    sim.set_series_value(shop.board, BROKEN + machine, 1.0)
                     sim.request_with(shop.repairman, pid, REPAIR_PRIORITY, true)
                     return Actor.AwaitingRepair { shop, machine, left: left - (sim.now() - start) }
                 }
@@ -79,13 +79,13 @@ impl simpulse.Process for Actor {
             },
             .InRepair { shop, machine, left, repairman } => {
                 sim.release(move repairman)
-                shop.board.set(mut sim, BROKEN + machine, 0.0)
+                sim.set_series_value(shop.board, BROKEN + machine, 0.0)
                 // `while done_in:` in the original: a part that needs nothing more is done.
                 if left == 0.0 { finish_part(shop, machine, pid, mut sim) } else { work_on(shop, machine, left, pid, mut sim) }
             }
             .Breaker { shop, machine, target } => {
                 let due = wake != simpulse.Wake.Start
-                if due && shop.board.get(sim, BROKEN + machine) == 0.0 { sim.interrupt(target, 0.0) }
+                if due && sim.series_value(shop.board, BROKEN + machine) == 0.0 { sim.interrupt(target, 0.0) }
                 sim.hold(pid, shop.tape.draw(mut sim))
                 Actor.Breaker { shop, machine, target }
             }
@@ -129,7 +129,7 @@ impl simpulse.Process for Actor {
 pub fn run(move draws: Vec<f64>, weeks: u64) -> str fails { simpulse.ModelError, porting.DrawsLeft } {
     let m = simpulse.Model.new<Actor>()
     let tape = porting.Tape.add(mut m.sim, move draws)
-    let board = porting.Board.add(mut m.sim, Vec.filled(2 * MACHINES, 0.0))
+    let board = m.sim.add_series(Vec.filled(2 * MACHINES, 0.0))
     let repairman = m.sim.add_preemptive_resource(1)
     let shop = Shop { repairman, board, tape }
     for machine in 0..MACHINES {
@@ -140,10 +140,10 @@ pub fn run(move draws: Vec<f64>, weeks: u64) -> str fails { simpulse.ModelError,
     m.run_until(weeks.to_f64() * MINUTES_PER_WEEK)
     let out = "Machine shop\nMachine shop results after $weeks weeks\n"
     for machine in 0..MACHINES {
-        let parts = board.get(m.sim, PARTS_MADE + machine).to_u64()
+        let parts = m.sim.series_value(board, PARTS_MADE + machine).to_u64()
         out.push("Machine $machine made $parts parts.\n")
     }
-    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(mut m.sim)
     let _ = simpulse.Model.finish(move m)?
     used?
     out

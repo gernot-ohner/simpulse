@@ -71,7 +71,7 @@ Both note a pause at 5, 11 and 17.
 - **A process ends with `sim.end`.** Call it in the step that returns the last state. The results are the same without it, but whoever waits for the end waits for ever, nothing reports it, and the memory of the process is not used again during the run.
 - **Mistakes come out at the end.** No call on `sim` fails. The first mistake stops the run, `m.sim.failure()` shows it, and `simpulse.Model.finish` fails with it. Catch that and print it, as [the README's first model](../README.md#a-first-model) does: a failure that leaves `main` prints only the name of its type. A `Model` is linear too and has to be finished, so make everything that can fail with `?`, such as a distribution, before the model.
 - **Numbers, not objects.** Times are `f64`. Causes of interrupts and values of signals and ends are `f64` too; an item is a key and a number.
-- **No output and no shared variables in `step`.** Note what happens with `sim.observe(key, value)` and print it after the run.
+- **No output in `step`, and no variables outside the model.** Note what happens with `sim.observe(key, value)` and print it after the run. A number that all processes read and change is a value of a series: `sim.series_value` reads it, `sim.set_series_value` changes it.
 
 ## How to read the tables
 
@@ -87,7 +87,8 @@ Both note a pause at 5, 11 and 17.
 | `env.process(gen(env))`, `simpy.Process(env, gen(env))` | `m.spawn(Guest.Parent)`, `sim.spawn(mut born, Guest.Arriving { d: 2.0 })` | The first one before the run, the second one in a `step`. Both return the pid. As in SimPy, the new process does not run before the current step is over. Wakes with `Wake.Start`. |
 | `env.run()` | `m.run()` | Then `let report = simpulse.Model.finish(move m)?`, which closes the processes and returns what was observed. |
 | `env.run(until=20)` | `m.run_until(20.0)` | Events at exactly 20 do not happen, as in SimPy. It can be called again with a later time. |
-| `env.run(until=proc)`, `env.run(until=event)` | `while m.sim.failure() is .None && !m.sim.has_ended(p) { m.run_until(m.sim.now() + 1.0) }` | No counterpart. This looks once per time unit, so the run stops up to one unit late, and it never stops if `p` does not end. For a signal, look at `m.sim.signal_value(s)`. |
+| `env.run(until=proc)` | `m.run_until_ended(p)` | Stops when `p` has ended and all who waited for its end have been told; `m.sim.end_value(p)` has the value. SimPy stops before it tells those who began to wait after `run` was called. If `p` never ends the run stops when nothing is left, where SimPy raises a `RuntimeError`: ask `m.sim.has_ended(p)`. |
+| `env.run(until=event)` | `m.run_until_fired(s)` | The same for a signal; `m.sim.signal_value(s)` has the value. |
 | `env.step()` | | No counterpart for a model. `Calendar`, the event list without processes, has `Calendar.step`. |
 | `env.peek()` | | No counterpart for a model. `Calendar.peek` returns the next event or `.None`. |
 | `env.schedule(event, priority, delay)` | `c.schedule(3.0, .Normal, 7, 0)?` | Only on a `Calendar` (`simpulse.Calendar.new<f64>()`): delay, priority, and two numbers of your own. |
@@ -151,7 +152,8 @@ Both note a pause at 5, 11 and 17.
 | The end of a `with` block without the unit | `sim.leave(ask)` | Right in every state before the unit is collected. |
 | `r.count` | `sim.in_use(r)` | |
 | `len(r.queue)` | `sim.queue_len(r)` | |
-| `r.users`, `r.queue` as lists, `r.capacity` | | No counterpart. Keep the capacity in a constant or in the state. |
+| `r.capacity` | `sim.capacity(r)` | |
+| `r.users`, `r.queue` as lists | | No counterpart. `sim.in_use(r)` and `sim.queue_len(r)` count them. |
 | `simpy.PriorityResource(env, 1)` | `m.sim.add_priority_resource(1)` | Requests of equal priority are served in the order in which they were made. |
 | `r.request(priority=2)` | `sim.request_with(r, pid, priority, preempt)` | Priorities are `i64`, smaller first, as in SimPy. `preempt` has to be given; SimPy's default is `true`. |
 | `simpy.PreemptiveResource(env, 1)` | `m.sim.add_preemptive_resource(1)` | |
@@ -165,6 +167,7 @@ Both note a pause at 5, 11 and 17.
 | `yield c.put(45)` | `sim.fill(c, 45.0, pid)` | Wakes with `Wake.Filled`. |
 | `yield c.get(30)` | `sim.draw(c, 30.0, pid)` | Wakes with `Wake.Drawn`. |
 | `c.level` | `sim.level(c)` | |
+| `c.capacity` | `sim.container_capacity(c)` | |
 | `simpy.Store(env, capacity=5)` | `m.sim.add_store(5)`, `m.sim.add_store(std.u64.MAX)` | The second one is SimPy's default, no limit. |
 | `yield s.put(item)` | `sim.put(s, first, pid)` | Wakes with `Wake.Stored`. An item is `simpulse.Item { key: 9.0, handle: 1 }`: `handle` is for you, for example an index into a table. |
 | `yield s.put(item)` into a full store | `sim.put(rack, simpulse.Item { key, handle: pid }, pid)` | The same call. The process waits for room and keeps each `Unit` that it has, so a machine stands blocked. Puts that wait enter in the order of the calls, in a priority store too, as in SimPy. [The porting guide](porting-from-simpy.md#a-buffer-that-blocks-the-machine-before-it) has the whole pattern. |
@@ -172,7 +175,9 @@ Both note a pause at 5, 11 and 17.
 | `item = yield s.get()` | `sim.get(s, pid)`, `.Got { item, .. }` | Wakes with `Wake.Got`. |
 | `put.cancel()`, `get.cancel()`, or the end of a `with` block | `sim.cancel(got)` | `false` if it has been served. |
 | `len(s.items)` | `sim.stored(s)` | |
-| `s.items` as a list, `put_queue`, `get_queue`, `capacity` | | No counterpart. |
+| `s.capacity` | `sim.store_capacity(s)` | `std.u64.MAX` for a store without a limit. |
+| `s.items.append(item)` before the run | `m.sim.stock(s, item)` | Puts the item in without a process. A priority store puts it in its order. A full store is `ModelError.FullStore`. |
+| `s.items` as a list, `put_queue`, `get_queue` | | No counterpart. |
 | `simpy.FilterStore(env, 5)` | `m.sim.add_filter_store(5)` | |
 | `s.get(lambda item: ...)` | `sim.get_where(s, filter, pid)` | The filter is `simpulse.Filter.KeyIs { key: 4.0 }`, `simpulse.Filter.KeyBetween { low: 3.0, high: 5.0 }`, `simpulse.Filter.HandleIs { handle: 2 }` or `simpulse.Filter.Any`. There are no functions as filters. |
 | `simpy.PriorityStore(env, 5)` | `m.sim.add_priority_store(5)` | The smallest `key` leaves first. Equal keys leave in SimPy's order, which is not that of arrival. |
@@ -206,7 +211,7 @@ Both note a pause at 5, 11 and 17.
 | `print` in a process | | No counterpart. Observe, and print after the run. |
 | A list that all processes read | `m.sim.add_series([2.5, 1.5])`, `sim.series_value(s, i)` | |
 | A counter that belongs to one machine | `sim.put(press, simpulse.Item { key: 0.0, handle: strokes }, pid)` | The machine is a store with one item, which carries the counter. See [Model data](porting-from-simpy.md#model-data). |
-| A variable that all processes change | | No counterpart. [Model data](porting-from-simpy.md#model-data) has a workaround. |
+| A variable that all processes change | `m.sim.add_series([50.0])`, `sim.series_value(s, 0)`, `sim.set_series_value(s, 0, left)` | A series of one number, or of one number for each movie or machine. The values are `f64`. See [Model data](porting-from-simpy.md#model-data). |
 | A subclass of `Resource` or `Store`, a patched `request` | | No counterpart. |
 
 ## A longer example: customers who give up

@@ -1,0 +1,111 @@
+namespace simpulse
+
+// `Sim.stock`, where a SimPy model writes `store.items.append(x)` before the run, and the three
+// capacities. The processes are those of store_tests.blood.
+
+test "an item that is stocked is in the store before the run" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(2)
+    m.sim.stock(s, Item { key: 5.0, handle: 1 })
+    m.sim.stock(s, Item { key: 3.0, handle: 2 })
+    assert m.sim.stored(s) == 2
+    trade(mut m, s, [.Take, .Rest, .Take])
+    assert trades(move m)? == "0.0: p0.got1/5.0 p0.got2/3.0 "
+}
+
+test "a priority store puts what is stocked in its order" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_priority_store(9)
+    m.sim.stock(s, Item { key: 5.0, handle: 1 })
+    m.sim.stock(s, Item { key: 3.0, handle: 2 })
+    m.sim.stock(s, Item { key: 4.0, handle: 3 })
+    trade(mut m, s, [.Take, .Rest, .Take, .Rest, .Take])
+    assert trades(move m)? == "0.0: p0.got2/3.0 p0.got3/4.0 p0.got1/5.0 "
+}
+
+test "stocking a store that is full is a model error and adds nothing" {
+    let m = Model.new<Trader>()
+    let _ = m.sim.add_store(5)
+    let s = m.sim.add_store(1)
+    m.sim.stock(s, Item { key: 0.0, handle: 1 })
+    m.sim.stock(s, Item { key: 0.0, handle: 2 })
+    assert m.sim.stored(s) == 1
+    assert fault_of(move m) == .Some(ModelError.FullStore { store: 1 })
+}
+
+test "an item that is stocked goes to a process that waits for one" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_store(1)
+    trade(mut m, s, [.Pause { delay: 2.0 }, .Rest, .Take, .Rest, .Look])
+    m.run()
+    m.sim.stock(s, Item { key: 1.5, handle: 7 })
+    assert m.sim.stored(s) == 0
+    assert trades(move m)? == "2.0: p0.held p0.got7/1.5 p0.has0 "
+}
+
+test "a stocked item goes to the first get of a filter store that admits it" {
+    let m = Model.new<Trader>()
+    let s = m.sim.add_filter_store(9)
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 1.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .KeyIs { key: 2.0 } }])
+    trade(mut m, s, [.TakeWhere { filter: .Any }])
+    m.run()
+    m.sim.stock(s, Item { key: 2.0, handle: 4 })
+    assert trades(move m)? == "0.0: p1.got4/2.0 "
+}
+
+test "stocking a store that the model does not have is a model error" {
+    let other = Model.new<Trader>()
+    let _ = other.sim.add_store(1)
+    let far = other.sim.add_store(1)
+    let _ = Model.finish(move other)?
+    let m = Model.new<Trader>()
+    let _ = m.sim.add_store(1)
+    m.sim.stock(far, Item { key: 0.0, handle: 1 })
+    assert fault_of(move m) == .Some(ModelError.UnknownStore { store: 1 })
+}
+
+test "a resource, a store and a container say what they were made to hold" {
+    let m = Model.new<Trader>()
+    let plain = m.sim.add_resource(3)
+    let ranked = m.sim.add_priority_resource(2)
+    let taking = m.sim.add_preemptive_resource(4)
+    let shelf = m.sim.add_store(7)
+    let heap = m.sim.add_priority_store(std.u64.MAX)
+    let tank = m.sim.add_container(100.0, 50.0)
+    let sea = m.sim.add_container(std.f64.INFINITY, 0.0)
+    assert m.sim.capacity(plain) == 3
+    assert m.sim.capacity(ranked) == 2
+    assert m.sim.capacity(taking) == 4
+    assert m.sim.store_capacity(shelf) == 7
+    assert m.sim.store_capacity(heap) == std.u64.MAX
+    assert m.sim.container_capacity(tank) == 100.0
+    assert m.sim.container_capacity(sea) == std.f64.INFINITY
+    let _ = Model.finish(move m)?
+}
+
+test "the capacity of something that the model does not have is a model error and zero" {
+    for what in 0..3 {
+        let other = Model.new<Trader>()
+        let resource = other.sim.add_resource(1)
+        let store = other.sim.add_store(1)
+        let container = other.sim.add_container(1.0, 0.0)
+        let _ = Model.finish(move other)?
+        let m = Model.new<Trader>()
+        let expected = match what {
+            0 => {
+                assert m.sim.capacity(resource) == 0
+                ModelError.UnknownResource { resource: 0 }
+            }
+            1 => {
+                assert m.sim.store_capacity(store) == 0
+                ModelError.UnknownStore { store: 0 }
+            }
+            _ => {
+                assert m.sim.container_capacity(container) == 0.0
+                ModelError.UnknownContainer { container: 0 }
+            }
+        }
+        assert fault_of(move m) == .Some(expected)
+    }
+}

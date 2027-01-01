@@ -71,6 +71,9 @@ pub fn Sim.draw(mut sim: Sim, c: ContainerId, amount: f64, pid: u64) -> Ticket {
 /// `Wake.Filled` or `Wake.Drawn`, and use `Report.time_weighted`.
 pub fn Sim.level(mut sim: Sim, c: ContainerId) -> f64 { if has_container(mut sim, c.index) { sim.containers[c.index].level } else { 0.0 } }
 
+/// The most that container `c` holds, SimPy's `container.capacity`. It can be infinite.
+pub fn Sim.container_capacity(mut sim: Sim, c: ContainerId) -> f64 { if has_container(mut sim, c.index) { sim.containers[c.index].capacity } else { 0.0 } }
+
 /// The number of this container: how many the model had when it was added. For tables of a model, such
 /// as a series that says where each customer goes; `Sim.container_at` is the way back.
 pub fn ContainerId.number(c: ContainerId) -> u64 { c.index }

@@ -205,7 +205,7 @@ Constructs of SimPy that simpulse does not have:
 
 - **Events that fail** (3.7 to 3.11, 4.4 to 4.6, 5.12, 5.13) and processes that raise. A Blood function type cannot carry a failure into a process, and `step` declares none. A model fires a signal, or ends a process, with a value that means failure.
 - **Waiting for one's own release** (6.6), as in `yield res.release(req)`. `sim.release` returns nothing, so there is no ticket for the release event. A hold of 0 right after the release resumes the process after that event, but as one event more.
-- **`run(until=event)`** (10.1 to 10.6). `Model.run_until` takes a time only.
+- **`run(until=event)`** (10.1 to 10.6) as SimPy has it. `Model.run_until_ended` and `Model.run_until_fired`, added on 1 January 2027, stop when the end or the signal is over, that is, when everybody who waited for it has been told. SimPy stops in the middle of that (10.1) and puts the event back with priority -1 (10.2), so that a run in two parts is not the same as one run; here it is. A run whose event never comes ends when nothing is left, without an error (10.6).
 - `cause` and the values of signals and ends are numbers, not objects. A model that needs more passes an index into a table of its own.
 
 Places where a model that has the same calls can still behave differently:

@@ -45,6 +45,8 @@ linear enum Guest {
     Hurried { s: simpulse.StoreId, limit: f64 },
     Hurrying { got: simpulse.Ticket, limit: simpulse.Ticket },
     Reader { s: simpulse.SeriesId },
+    // Buys two of the tickets that are left.
+    Buyer { s: simpulse.SeriesId },
     Done,
 }
 
@@ -257,6 +259,13 @@ impl simpulse.Process for Guest {
                 sim.end(pid, 0.0)
                 Guest.Done
             }
+            .Buyer { s } => {
+                let left = sim.series_value(s, 0) - 2.0
+                sim.set_series_value(s, 0, left)
+                sim.observe(pid, left)
+                sim.end(pid, 0.0)
+                Guest.Done
+            }
             .Done => Guest.Done
         }
     }
@@ -293,6 +302,7 @@ impl simpulse.Process for Guest {
             .Hurried { .. } => {}
             .Hurrying { .. } => {}
             .Reader { .. } => {}
+            .Buyer { .. } => {}
             .Done => {}
         }
     }
@@ -305,19 +315,36 @@ fn notes(report: simpulse.Report) -> str {
     out
 }
 
-test "environment: a clock that starts at 5, and a run in steps until a process ends" {
+test "environment: a clock that starts at 5, and a run until a process ends" {
     let m = simpulse.Model.new<Guest>()
     m.run_until(5.0)
     assert m.sim.now() == 5.0
     let p = m.spawn(Guest.Arriving { d: 2.0 })
     m.spawn(Guest.Arriving { d: 50.0 })
-    while m.sim.failure() is .None && !m.sim.has_ended(p) { m.run_until(m.sim.now() + 1.0) }
-    // The guest leaves at 7, and a run until 7 stops before the events of that time.
-    assert m.sim.now() == 8.0
+    m.run_until_ended(p)
+    // The guest leaves at 7. The other one has 48 to go.
+    assert m.sim.now() == 7.0
     assert m.sim.end_value(p) == .Some(7.0)
     m.run()
     let report = simpulse.Model.finish(move m)?
     assert report.now == 55.0
+}
+
+test "environment: a run until a signal is fired" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_signal()
+    m.spawn(Guest.Listener { s, after: 0.0 })
+    m.spawn(Guest.Bell { s })
+    m.spawn(Guest.Arriving { d: 50.0 })
+    m.run_until_fired(s)
+    // The listener has heard the bell, and the guest is still on the way.
+    assert m.sim.now() == 4.0
+    assert m.sim.signal_value(s) == .Some(3.0)
+    assert m.sim.observations.len() == 1
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    assert notes(report) == "0:43.0 "
+    assert report.now == 50.0
 }
 
 test "environment: an event at the time of the stop does not happen" {
@@ -393,6 +420,7 @@ test "resources: a customer who gives up, and a request withdrawn" {
     m.spawn(Guest.Fickle { r })
     m.run()
     assert m.sim.in_use(r) == 0
+    assert m.sim.capacity(r) == 1
     let report = simpulse.Model.finish(move m)?
     assert notes(report) == "1:4.0 200:1.0 "
     // Both time limits are over or cancelled, so the last event is the release at 10.
@@ -425,6 +453,7 @@ test "containers: a draw and a fill" {
     let m = simpulse.Model.new<Guest>()
     let c = m.sim.add_container(100.0, 50.0)
     m.spawn(Guest.Tanker { c })
+    assert m.sim.container_capacity(c) == 100.0
     m.run()
     assert notes(simpulse.Model.finish(move m)?) == "0:20.0 1:65.0 "
     let unlimited = simpulse.Model.new<Guest>()
@@ -456,6 +485,18 @@ test "stores: first in, chosen by a filter, or smallest key" {
     assert first_out(2, .Any)? == "2:4.0 "
 }
 
+test "stores: items that are there before the run, and the room" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_priority_store(5)
+    let item = simpulse.Item { key: 9.0, handle: 1 }
+    m.sim.stock(s, item)
+    m.sim.stock(s, simpulse.Item { key: 4.0, handle: 2 })
+    assert m.sim.store_capacity(s) == 5
+    m.spawn(Guest.Consumer { s, filter: .Any })
+    m.run()
+    assert notes(simpulse.Model.finish(move m)?) == "2:4.0 "
+}
+
 test "stores: a get with a time limit" {
     let m = simpulse.Model.new<Guest>()
     let s = m.sim.add_store(5)
@@ -473,6 +514,16 @@ test "patterns: a table of numbers for all processes" {
     m.spawn(Guest.Reader { s })
     m.run()
     assert notes(simpulse.Model.finish(move m)?) == "0:2.5 1:1.5 "
+}
+
+test "patterns: a number that all processes change" {
+    let m = simpulse.Model.new<Guest>()
+    let s = m.sim.add_series([50.0])
+    m.spawn(Guest.Buyer { s })
+    m.spawn(Guest.Buyer { s })
+    m.run()
+    assert m.sim.series_value(s, 0) == 46.0
+    assert notes(simpulse.Model.finish(move m)?) == "0:48.0 1:46.0 "
 }
 
 test "patterns: random numbers" {

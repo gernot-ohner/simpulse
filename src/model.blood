@@ -210,8 +210,8 @@ pub fn Model.spawn<P: ?Discard>(mut m: Model<P>, move p: P) -> u64 {
 /// Runs until nothing is left to happen, SimPy's `env.run()`, or until the model makes an error.
 /// Returns how many wakes it executed.
 ///
-/// A model whose source never stops needs `Model.run_until`. SimPy's `run(until=event)` has no
-/// counterpart.
+/// A model whose source never stops needs `Model.run_until`, `Model.run_until_ended` or
+/// `Model.run_until_fired`.
 pub fn Model.run<P: Process + std.Storable + ?Discard>(mut m: Model<P>) -> u64 {
     if !m.born.is_empty_linear() { m.adopt() }
     // `sim.wait` may have been called for a signal that is over, outside a step.
@@ -237,6 +237,53 @@ pub fn Model.run_until<P: Process + std.Storable + ?Discard>(mut m: Model<P>, ti
     let n = m.run()
     m.sim.cal.cancel(stop)
     n
+}
+
+/// Runs until process `pid` has ended and all who waited for its end have been told, SimPy's
+/// `env.run(until=process)`. Returns how many wakes it executed. The clock is at the time of the
+/// end, `m.sim.end_value(pid)` has the value, and what was to happen after it at the same time is
+/// still to come: a later call of `Model.run` goes on as if there had been no stop. If the
+/// process has ended and been heard of before the call, nothing is executed.
+///
+/// The run also stops when nothing is left to happen or the model makes an error, so ask
+/// `m.sim.has_ended(pid)` if that can be; SimPy raises a `RuntimeError` then. A pid that does not
+/// exist is a model error.
+///
+/// SimPy stops earlier: it does not tell the processes that began to wait for the end after
+/// `run` was called, and resumes them first of all in the next run.
+pub fn Model.run_until_ended<P: Process + std.Storable + ?Discard>(mut m: Model<P>, pid: u64) -> u64 {
+    if pid >= m.sim.spawned {
+        fault(mut m.sim, .UnknownProcess { pid })
+        return 0
+    }
+    m.run_to(2 * pid + 1)
+}
+
+/// Runs until signal `s` has been fired and all who waited for it have been told, SimPy's
+/// `env.run(until=event)`. Returns how many wakes it executed. The clock is at the time of the
+/// signal and `m.sim.signal_value(s)` has its value. The rest is as for `Model.run_until_ended`:
+/// what comes after the signal at the same time is still to come, and a run in which the signal
+/// is never fired ends when nothing is left to happen. A signal that the model does not have is
+/// a model error.
+pub fn Model.run_until_fired<P: Process + std.Storable + ?Discard>(mut m: Model<P>, s: SignalId) -> u64 {
+    if s.index >= m.sim.signal_count {
+        fault(mut m.sim, .UnknownSignal { signal: s.index })
+        return 0
+    }
+    m.run_to(2 * s.index)
+}
+
+// `Model.run` with one more reason to stop: the signal or the end that `line` names is over.
+// It is a loop of its own so that `Model.run` does not pay for the question.
+priv fn Model.run_to<P: Process + std.Storable + ?Discard>(mut m: Model<P>, line: u64) -> u64 {
+    if !m.born.is_empty_linear() { m.adopt() }
+    let early = m.wake_ready(Event { time: m.sim.cal.now, priority: .Normal, seq: 0, target: 0, tag: 0 })
+    loop (n: u64 = early) {
+        if m.sim.error.is_some() || is_told(m.sim, line) { break n }
+        let .Some(e) = next_entry(mut m.sim.cal) else { break n }
+        if e.stop { break n }
+        continue(n + m.execute(e))
+    }
 }
 
 // Executes one event and returns how many processes it woke: none for a returned unit, which

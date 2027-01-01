@@ -116,14 +116,14 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 | `PreemptiveResource(env, n)`, `request(priority=1)` | `m.sim.add_preemptive_resource(n)`, `sim.request_with(r, pid, 1, true)` | [shop.blood:133](../examples/machine_shop/shop.blood#L133), [shop.blood:68](../examples/machine_shop/shop.blood#L68) |
 | `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | [station.blood:130](../examples/gas_station/station.blood#L130) |
 | `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | [station.blood:60](../examples/gas_station/station.blood#L60), [station.blood:96](../examples/gas_station/station.blood#L96) |
-| `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | [station.blood:76](../examples/gas_station/station.blood#L76) |
+| `c.level`, `c.capacity` | `sim.level(c)`, `sim.container_capacity(c)` | [station.blood:76](../examples/gas_station/station.blood#L76) |
 | `Store(env, capacity=n)` in front of a machine | `m.sim.add_store(n)`; see "A buffer that blocks the machine before it" | [buffer_tests.blood](code/buffer_tests.blood) |
 | `Store(env)` | `m.sim.add_store(std.u64.MAX)` | [cable.blood:56](../examples/event_latency/cable.blood#L56) |
 | `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | [cable.blood:33](../examples/event_latency/cable.blood#L33), [cable.blood:38](../examples/event_latency/cable.blood#L38) |
 | `env.now` | `sim.now()` | [bank.blood:48](../examples/bank_renege/bank.blood#L48) |
 | `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:94](../examples/bank_renege/bank.blood#L94), [carwash.blood:99](../examples/carwash/carwash.blood#L99) |
 | constants of the module | `const`, or a struct that each state carries | [bank.blood:7](../examples/bank_renege/bank.blood#L7) |
-| variables of the module, attributes of shared objects | no direct form; see "Model data" | [theater.blood:70](../examples/movie_renege/theater.blood#L70) |
+| variables of the module, attributes of shared objects | a series: `sim.series_value(s, i)`, `sim.set_series_value(s, i, x)`; see "Model data" | [theater.blood:70](../examples/movie_renege/theater.blood#L70) |
 | `random.expovariate(1 / mean)` | `stream.draw(dist)` with `simpulse.Dist.exponential(mean)?`, made before the model; the process owns the `RngStream`. See "When random draws happen" | [clinic.blood:39](../examples/mmc/clinic.blood#L39) |
 | `waits.append(x)` and a mean at the end | `sim.observe(KEY, x)`; after the run `report.tally(KEY, 0.0).mean()`, or `r.mean(report, KEY)` in a replication | [clinic.blood:114](../examples/mmc/clinic.blood#L114) |
 | a loop over seeds | `simpulse.Experiment`, which also gives confidence intervals; see [experiments.md](experiments.md) | [main.blood:14](../examples/mmc/main.blood#L14) |
@@ -317,9 +317,9 @@ The two `sim.observe` lines measure how long the lathes stand blocked; see [How 
 
 ### Model data
 
-A SimPy model keeps its data in module-level variables, dictionaries or objects, and every process can change them. simpulse has no place for such data. A process state belongs to one process. `sim.add_series` holds numbers that all processes can read, but nobody can change them.
+A SimPy model keeps its data in module-level variables, dictionaries or objects, and every process can change them. In simpulse a process state belongs to one process, so what several processes share is kept by the simulation state.
 
-Two of the seven examples need shared variables: the number of tickets left in Movie Renege and the flag `broken` in Machine Shop. Reading random draws from a tape needs one too. The ports use a workaround, [board.blood](../examples/porting/board.blood): the first entries of `sim.observations`, a list that a model can write to, serve as variables. This works, but the list was not made for it, the values are all doubles, and code that reads the observations has to skip those entries. Look first whether the variable belongs to somebody.
+**A number that many processes read and change** is a value of a series. `m.sim.add_series([50.0, 50.0, 50.0])` adds the numbers before the run, `sim.series_value(s, i)` reads one, and `sim.set_series_value(s, i, x)` changes it; a change wakes nobody. Two of the seven examples need this: the number of tickets left in Movie Renege ([theater.blood:70](../examples/movie_renege/theater.blood#L70)) and the flag `broken` in Machine Shop. The tape of random draws counts its place in one too. The values are all `f64`, and a series keeps the length it was added with. Look first whether the variable belongs to somebody.
 
 **A variable that belongs to one process** is a field of its states. A machine that is a process counts its own parts there.
 
@@ -342,7 +342,7 @@ Two of the seven examples need shared variables: the number of tickets left in M
 }
 ```
 
-A store starts empty, so a process puts the item in when the run begins. [examples/flow_line](../examples/flow_line/) has its grinder serviced after every 25 parts in this way. Two things to know: the machine has to be got before its counter can be read, so nobody else can look at it; and `sim.get` is a wait, even if it ends at the same time, so a port that must repeat the order of the original's events may not be able to use it.
+Put the item in before the run, with `m.sim.stock(press, simpulse.Item { key: 0.0, handle: 0 })`. [examples/flow_line](../examples/flow_line/) has its grinder serviced after every 25 parts in this way. Two things to know: the machine has to be got before its counter can be read, so nobody else can look at it; and `sim.get` is a wait, even if it ends at the same time, so a port that must repeat the order of the original's events may not be able to use it. A counter that others read at any time is a value of a series.
 
 **Data that never changes** belongs in constants or in a small struct of ids that each state carries, such as `Bank` or `Shop`. Each id and each number takes 8 bytes, and `blood lint` reports a `@derive(Copy)` struct of more than 64 (`large_copy_struct`), so there is room for eight. If yours is larger:
 
@@ -485,7 +485,6 @@ In Carwash the three are the setup process, the last car and its washing process
 
 Met while porting:
 
-- **Variables that many processes read and change at any time**, except through the workaround above. A counter that belongs to one process or one machine needs none; see "Model data".
 - **Output during the run.**
 - **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Text cannot be sent. Several numbers could go into a series that the sender adds with `sim.add_series`, with its index as the item; this was not tried.
 - **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one. For stores, containers and resources `sim.store_at`, `sim.container_at` and `sim.resource_at` do this; for a signal the port writes `simpulse.SignalId { index: .. }`.
@@ -494,7 +493,6 @@ From section 6 of [m3-design.md](m3-design.md), not met in the examples:
 
 - events that fail, and processes that raise an exception;
 - waiting for one's own release, as in `yield res.release(req)`;
-- `run(until=event)`;
 - causes of interrupts, values of signals and return values of processes that are not numbers.
 
 A filter of a `FilterStore` is one of four fixed kinds and cannot look at several attributes ([section 4](m3-design.md#4-what-the-later-types-stand-on)).
@@ -515,7 +513,7 @@ Two of the originals can stop with a Python exception where the port goes on. Mo
 | Process Communication | 100 and 2000 time units | `seeds=200 differ=0` | 159574 |
 | Event Latency | horizons 1 to 200, and ten times each; there are no seeds, as it draws nothing | `seeds=200 differ=0` | 43516 |
 
-Lines of code, without blank lines, comments and docstrings. The original is counted as published. The port is the file with the model and `main.blood`. The ports share another 50 lines in `examples/porting`: the tape, the board and the number formats.
+Lines of code, without blank lines, comments and docstrings. The original is counted as published. The port is the file with the model and `main.blood`. The ports share another 38 lines in `examples/porting`: the tape and the number formats.
 
 | Example | SimPy | simpulse |
 | --- | --- | --- |

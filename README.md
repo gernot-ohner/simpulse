@@ -14,6 +14,8 @@ blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
 
 The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library.
 
+These pages describe `main`, which is ahead of version 0.1.0: `Model.run_until_ended`, `Model.run_until_fired`, `Sim.set_series_value`, `Sim.stock` and the three capacities come with the next version. To use them now, replace `@v0.1.0` with `--branch main`.
+
 ## A first model
 
 A shop: a customer comes every 4 minutes on average and needs a clerk for 6 minutes on average, both at random. How long do customers wait with two clerks, and with three? Put this into `main.blood` and call `blood run`:
@@ -162,7 +164,6 @@ A single-server queue with 1,000,000 customers, [examples/queue](examples/queue/
 Some differences from SimPy are deliberate:
 
 - **Events and processes cannot fail.** Fire a signal, or end a process, with a value that means failure.
-- **There is no `run(until=event)`.** `Model.run_until` takes a time. [The SimPy table](docs/simpy-to-simpulse.md#environment) has a loop that does nearly the same.
 - **Messages are numbers.** So are the causes of interrupts and the values of signals and ends. An item in a store is a key and a number, for example an index into lists that you add with `sim.add_series`. A filter is one of four fixed kinds, not a function.
 - **Giving a unit back is not something to wait for.** In SimPy a process can write `yield res.release(req)` and pause until the unit has been handed back. `sim.release(unit)` returns nothing to wait on: leave the `yield` out and let the process carry on with its next line.
 - **A request stays in its queue** when its process no longer wants it, and still wakes the process when it is granted. Give it up with `sim.leave`; ignoring the unit is the model error `UncollectedGrant`. In SimPy such a unit is lost without a word.

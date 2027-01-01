@@ -61,7 +61,7 @@ pub enum ModelError {
     BadCapacity,
     /// `Model.run_until` was given a time earlier than the clock, or one that is not a number.
     RunIntoPast,
-    /// `Sim.series_value` was asked for a position past the end of a series.
+    /// `Sim.series_value` or `Sim.set_series_value` was given a position past the end of a series.
     OutOfSeries { series: u64, index: u64 },
     /// A hold, a request, a wake or a question about its end named process `pid`, and the model has no such process.
     UnknownProcess { pid: u64 },
@@ -98,6 +98,8 @@ pub enum ModelError {
     /// The step of process `pid` left its `born` list with other processes than the ones it
     /// spawned with `Sim.spawn`.
     BadSpawn { pid: u64 },
+    /// `Sim.stock` was given an item for store `store`, which has no room for it.
+    FullStore { store: u64 },
 }
 
 /// Names a list of numbers that the simulation state keeps, as `sim.add_series` returns it.
@@ -338,6 +340,10 @@ priv fn fault(mut sim: Sim, e: ModelError) {
 /// times, a routing table. Lists belong here and not in the state of a process: a state is taken
 /// apart with `match move` on every wake, and Blood 0.0.30 then copies every owned field except
 /// the one bound last in the pattern.
+///
+/// Every process can also change a value, with `sim.set_series_value`. So a series is the place
+/// for what a SimPy model keeps in a variable of the module: the tickets that are left, a flag
+/// that says whether a machine is broken, a count of the parts made.
 pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
     sim.series.push(values)
     SeriesId { index: sim.series.len() - 1 }
@@ -354,6 +360,17 @@ pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
         return 0.0
     }
     sim.series[s.index][i]
+}
+
+/// Changes value number `i` of series `s`, counted from 0, to `value`. Whoever reads it from now
+/// on gets the new value; nobody is woken. A position past the end is a model error and changes
+/// nothing: a series keeps the length it was added with.
+pub fn Sim.set_series_value(mut sim: Sim, s: SeriesId, i: u64, value: f64) {
+    if i >= sim.series[s.index].len() {
+        fault(mut sim, .OutOfSeries { series: s.index, index: i })
+        return
+    }
+    sim.series[s.index][i] = value
 }
 
 /// The model error that ended the run, if there is one. `Model.finish` fails with it.

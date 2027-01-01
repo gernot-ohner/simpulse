@@ -185,6 +185,14 @@ priv fn need_end(mut sim: Sim, pid: u64) {
     put_life(mut sim, pid, life)
 }
 
+// Whether the signal or the end that `line` names has happened and all who waited for it have
+// been told.
+priv fn is_told(sim: Sim, line: u64) -> bool {
+    // An end that nobody has waited for has no record before the process ends.
+    if line % 2 == 1 && !is_ended(sim, line / 2) { return false }
+    signal_at(sim, line).state == SignalState.Over
+}
+
 // The signal that `Listener.line` names.
 priv fn signal_at(sim: Sim, line: u64) -> Signal {
     let at = place_of_line(sim, line)

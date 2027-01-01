@@ -6,6 +6,8 @@ priv enum Reader {
     At { series: SeriesId, next: u64 },
     // Reads one value past the end.
     Overreach { series: SeriesId },
+    // Notes the first value and makes it one more.
+    Counting { series: SeriesId },
     Done,
 }
 
@@ -20,6 +22,12 @@ impl Process for Reader {
             }
             .Overreach { series } => {
                 sim.observe(pid, sim.series_value(series, sim.series_len(series)))
+                Reader.Done
+            }
+            .Counting { series } => {
+                let seen = sim.series_value(series, 0)
+                sim.observe(pid, seen)
+                sim.set_series_value(series, 0, seen + 1.0)
                 Reader.Done
             }
             .Done => Reader.Done
@@ -63,4 +71,37 @@ test "reading past the end of a series is a model error and gives zero" {
     m.run()
     assert m.sim.observations[0].value == 0.0
     assert fault_of(move m) == .Some(ModelError.OutOfSeries { series: 0, index: 2 })
+}
+
+// SimPy models keep such a number in a variable of the module.
+test "a process changes a value of a series, and the next one reads what it left" {
+    let m = Model.new<Reader>()
+    let _ = m.sim.add_series([9.0])
+    let count = m.sim.add_series([0.0, 8.0])
+    for _ in 0..3 { m.spawn(Reader.Counting { series: count }) }
+    m.run()
+    assert m.sim.series_value(count, 0) == 3.0
+    assert m.sim.series_value(count, 1) == 8.0
+    assert notes(Model.finish(move m)?) == "0@0.0 1@1.0 2@2.0 "
+}
+
+test "a value of a series can be changed outside a step" {
+    let m = Model.new<Reader>()
+    let s = m.sim.add_series([2.0, 0.5, 4.0])
+    m.sim.set_series_value(s, 1, 7.5)
+    assert m.sim.series_value(s, 0) == 2.0
+    assert m.sim.series_value(s, 1) == 7.5
+    assert m.sim.series_value(s, 2) == 4.0
+    assert m.sim.series_len(s) == 3
+    let _ = Model.finish(move m)?
+}
+
+test "changing a value past the end of a series is a model error and changes nothing" {
+    let m = Model.new<Reader>()
+    let _ = m.sim.add_series([1.0])
+    let s = m.sim.add_series([2.0, 0.5])
+    m.sim.set_series_value(s, 2, 7.5)
+    assert m.sim.series_len(s) == 2
+    assert m.sim.series_value(s, 1) == 0.5
+    assert fault_of(move m) == .Some(ModelError.OutOfSeries { series: 1, index: 2 })
 }

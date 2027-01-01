@@ -60,5 +60,3 @@ Set aside on 31 December 2026. Another agent, again with the public material alo
 **Levels from changes.** A process that notes +1 when something begins and -1 when it ends needs to know nothing of the others. `Report.time_weighted` wants the level itself, so such a model adds up its own integral ([experiments.md](experiments.md#how-long-a-machine-stands-still) has the six lines). Add `Report.time_weighted_changes(key, initial, warm_up)`, or a counter that `Sim` keeps, `sim.change(key, 1.0)`, which observes the new level.
 
 **A mean over a window.** `Report.tally(key, warm_up)` counts from a time to the end of the run. Whoever wants to see week by week whether a queue grows has to go through `Report.observations`, as `run_weeks` in `examples/flow_line` does. Add an end: `tally_between(key, from, to)`.
-
-**A store that is not empty at the start.** SimPy users write `store.items.append(x)` before the run. Here a process has to put the item, so a machine that is a store with one item needs a process for its first step. Add `sim.stock(store, item)`, for use before the run.

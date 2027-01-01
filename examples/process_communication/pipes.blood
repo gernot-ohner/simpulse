@@ -76,10 +76,10 @@ priv fn talk(draws: Vec<f64>, consumers: u64, until: f64, mut out: str) -> u64 f
         m.spawn(Actor.Consumer { pipes, id })
     }
     m.run_until(until)
-    let used = tape.taken(m.sim)
+    let used = tape.taken(mut m.sim)
     let report = simpulse.Model.finish(move m)?
     for o in report.observations {
-        if o.key != porting.BOARD_KEY { print(mut out, o) }
+        print(mut out, o)
     }
     used
 }

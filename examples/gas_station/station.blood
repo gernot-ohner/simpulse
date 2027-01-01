@@ -132,12 +132,12 @@ pub fn run(move draws: Vec<f64>, until: f64) -> str fails { simpulse.ModelError,
     m.spawn(Actor.Control { station })
     m.spawn(Actor.Road { station, next: 0 })
     m.run_until(until)
-    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(m.sim)
+    let used: Result<(), porting.DrawsLeft> = try tape.expect_empty(mut m.sim)
     let report = simpulse.Model.finish(move m)?
     used?
     let out = "Gas Station refuelling\n"
     for o in report.observations {
-        if o.key != porting.BOARD_KEY { print(mut out, o) }
+        print(mut out, o)
     }
     out
 }

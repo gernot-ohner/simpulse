@@ -136,7 +136,7 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `UncollectedGrant { pid, resource }`: a process was granted a unit and did not collect it. The unit goes back to the resource.
 - `BadCapacity`: a resource was created with no units, or a store without room.
 - `RunIntoPast`: `run_until` was given a time earlier than the clock, or one that is not a number.
-- `OutOfSeries { series, index }`: a process read past the end of an input series.
+- `OutOfSeries { series, index }`: a process read or changed a value past the end of a series.
 - `UnknownProcess { pid }`: a hold, a request or a question about its end named a process that does not exist, or a process was spawned through the simulation state outside a step.
 - `ActsForOther { pid, other }`: the step of a process asked for a hold or a request in the name of another process.
 - `NotYourTicket { pid, owner }`: the step of a process used the ticket of another process.
@@ -150,6 +150,7 @@ Every state that holds a unit names it, so the code that handles an interrupt in
 - `BadAmount { pid }`: a process wanted to fill or draw an amount that is not greater than 0, or is infinite.
 - `NoPriorities { resource }`: `sim.request_with` named a resource made with `sim.add_resource`, which has no priorities.
 - `NoFilters { store }`: `sim.get_where` was given a filter other than `Any` for a store that is not a filter store.
+- `FullStore { store }`: `sim.stock` was given an item for a store without room for it.
 - `BadSpawn { pid }`: the step of a process put a child into its `born` list by hand.
 
 `Sim.failure` tells a model whether it has failed before it is finished. Two differences from SimPy are deliberate. `run_until(now)` is allowed and runs the urgent events of the current instant, where SimPy raises an error for any time not after the clock. And a second `run_until` stops at exactly its time, where SimPy computes `now + (at - now)` and can stop one unit in the last place later (for 0.3 and then 0.9 it stops at 0.9000000000000001); a run made in segments at times that are not exact in binary will therefore not match SimPy bit for bit in M3's differential tests, and those tests have to allow for it.
@@ -511,7 +512,7 @@ Open, found while building M2 and M3:
 - OPEN-13 (answered in M3: the parameter stays, and a step that names another process than its own is a model error), on who names the process in `sim.hold(pid, ..)` and `sim.request(r, pid)`: the model passes the pid by hand, although the kernel knows which process is running. A wrong pid that does not exist is a model error; a wrong pid that does exist silently wakes another process. The candidates are to drop the parameter and have the kernel fill it in, or to keep it for processes that act on behalf of others. Raised by the review of M2.
 - OPEN-14, on what a failed model returns: `Model.finish` fails with the error and the report is lost with it, trace and observations included, and the error does not carry the time at which it happened. A model can read `m.sim.trace` and `m.sim.observations` before finishing, but has to know to. The candidates are an error that carries the report, or a report that carries the error. Raised by the review of M2.
 - OPEN-15, on events that fail: SimPy's events and processes can fail, and the failure is raised in whoever waits. simpulse has no counterpart; a value stands for failure (`docs/m3-design.md`, section 6). Raised in M3.
-- OPEN-16, on `run(until=event)`: `Model.run_until` takes a time. A run that ends when a signal is over or a process has ended would need `Model.run_until_signal` or the like, with the rules of section 10 of `docs/simpy-semantics.md`. Raised in M3.
+- OPEN-16 (answered on 1 January 2027: `Model.run_until_ended` and `Model.run_until_fired` stop when the end or the signal is over; they do not repeat rules 10.1 and 10.2, see section 6 of `docs/m3-design.md`), on `run(until=event)`: `Model.run_until` takes a time. A run that ends when a signal is over or a process has ended would need `Model.run_until_signal` or the like, with the rules of section 10 of `docs/simpy-semantics.md`. Raised in M3.
 - OPEN-17 (answered in M3: a ticket can be in any number of conditions, and one that is in a single condition costs nothing extra), on a ticket in two conditions, as in `(a & b) | (a & c)`.
 - OPEN-18, on records that are kept: some records are never used again, and a long run that makes many of them grows. The cases are:
   - Answered: the records of processes, ends, signals, conditions, waits, holds and cancelled operations. They are used again when nothing can come of them any more (`docs/m3-design.md`, section 7; the numbers are in `docs/performance.md`). Signal numbers and pids are still given out only once.
