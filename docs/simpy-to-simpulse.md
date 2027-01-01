@@ -146,7 +146,7 @@ Both note a pause at 5, 11 and 17.
 | `simpy.Resource(env, capacity=1)` | `m.sim.add_resource(1)` | The capacity has to be given. |
 | `req = r.request()`, `yield req` | `sim.request(r, pid)`, `match sim.collect()` | Wakes with `Wake.Granted`, also if a unit is free at once. Then `sim.collect` hands over the `Unit`. |
 | `r.release(req)`, or the end of a `with` block | `sim.release(move unit)` | |
-| `yield r.release(req)` | `sim.release(move unit)` | A release cannot be waited for. Go on in the same step. |
+| `yield r.release(req)` | `sim.release(move unit)` | `sim.release` returns nothing to wait on. Leave the `yield` out and carry on with the next line of the same `step` call. |
 | `req.cancel()` | `sim.cancel(ask)` | `false` if the unit has been granted by then; it still comes and has to be collected. |
 | The end of a `with` block without the unit | `sim.leave(ask)` | Right in every state before the unit is collected. |
 | `r.count` | `sim.in_use(r)` | |

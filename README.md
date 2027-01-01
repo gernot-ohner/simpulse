@@ -164,7 +164,7 @@ Some differences from SimPy are deliberate:
 - **Events and processes cannot fail.** Fire a signal, or end a process, with a value that means failure.
 - **There is no `run(until=event)`.** `Model.run_until` takes a time. [The SimPy table](docs/simpy-to-simpulse.md#environment) has a loop that does nearly the same.
 - **Messages are numbers.** So are the causes of interrupts and the values of signals and ends. An item in a store is a key and a number, for example an index into lists that you add with `sim.add_series`. A filter is one of four fixed kinds, not a function.
-- **A process cannot wait for its own release.** Go on in the same step.
+- **Giving a unit back is not something to wait for.** In SimPy a process can write `yield res.release(req)` and pause until the unit has been handed back. `sim.release(unit)` returns nothing to wait on: leave the `yield` out and let the process carry on with its next line.
 - **A request stays in its queue** when its process no longer wants it, and still wakes the process when it is granted. Give it up with `sim.leave`; ignoring the unit is the model error `UncollectedGrant`. In SimPy such a unit is lost without a word.
 - **An item can still be lost without a word.** That happens when a process is interrupted during `sim.get` and does not go back to it, and when a condition has collected an item and the process does not take it in the step in which it hears of that.
 - A container refuses an amount that is infinite or not a number.
