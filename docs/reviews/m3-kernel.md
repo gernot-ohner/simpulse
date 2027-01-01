@@ -1,6 +1,6 @@
 # Review of the M3 kernel
 
-30 December 2026. Independent review; the reviewer did not write the code. Reviewed at f66a18c. The findings, the memory figures, the misuse cases, the surviving faults and the claims were checked again at 6b158b9, after the stores were merged; the long comparisons and the profile were not. SimPy 4.1.2, Blood 0.0.28. No library code was changed.
+30 December 2026. Independent review; the reviewer did not write the code. Reviewed at 081eecc. The findings, the memory figures, the misuse cases, the surviving faults and the claims were checked again at 885fb15, after the stores were merged; the long comparisons and the profile were not. SimPy 4.1.2, Blood 0.0.28. No library code was changed.
 
 The cases are in `differential/review_cases/`: a SimPy script for each, and `review_cases_tests.blood` with the same model and SimPy's result. The tests are skipped because they fail; remove the `@skip` to see it.
 
@@ -27,13 +27,13 @@ The comment at `model.blood:255`, "Items are dropped, as in SimPy", is wrong her
 
 **5. A process that is ended before its start is started all the same.** Low. `m.sim.end(p, v)` after `m.spawn(..)` and before `run`: `execute` does not look at `ended` for `KIND_START`, so the step is executed. This contradicts "It is never woken again" (`interrupt.blood:79`, spec 3.5). No case file.
 
-**6. `collect_for` takes quadratic time for one process with many units.** Low. `unlink_parked` walks a list with the newest first, so collecting in the order of the requests is the worst case. One `all_of` over n requests: 10,000 take 0.38 G instructions, 40,000 take 5.7 G, 80,000 take 22.7 G (11.5 s; the last at f66a18c).
+**6. `collect_for` takes quadratic time for one process with many units.** Low. `unlink_parked` walks a list with the newest first, so collecting in the order of the requests is the worst case. One `all_of` over n requests: 10,000 take 0.38 G instructions, 40,000 take 5.7 G, 80,000 take 22.7 G (11.5 s; the last at 081eecc).
 
 ## 2. Comparison with SimPy
 
-- `differential/`: seeds 1 to 5,000 agree, and so do 600,000 more (f66a18c).
+- `differential/`: seeds 1 to 5,000 agree, and so do 600,000 more (081eecc).
 - A second generator, written for this review and not committed. Its processes choose at run time: random trees of `any_of` and `all_of` up to four conditions deep, with holds, signals, ends of processes, requests, fills, draws, members given twice, empty conditions, and tickets kept from earlier conditions; interrupts with all four reactions, including a pause and going back to a single member; resources of 1 to 3 units; children spawned in the run. After every wake it compares the state of all members, the level, `in_use` and `queue_len`.
-- 180,000 models agree (26 million log entries). So do 23,000 with random `cancel` calls on holds, signals and conditions, and 10,000 with such calls that run in 60 segments with `run_until`. All at f66a18c; at 6b158b9 only 3,000 were run, and agree. Three constructions had to be left out: findings 1, 2 and 3.
+- 180,000 models agree (26 million log entries). So do 23,000 with random `cancel` calls on holds, signals and conditions, and 10,000 with such calls that run in 60 segments with `run_until`. All at 081eecc; at 885fb15 only 3,000 were run, and agree. Three constructions had to be left out: findings 1, 2 and 3.
 - With requests in inner conditions that a process goes back to, 399 of 20,000 differ: 140 by finding 1; 259 because the inner condition is dead. In those SimPy waits for ever and keeps the unit, and simpulse reports the grant. That fits the documented difference on rule 2.4.
 
 Not reached by the repository's generator, and the reason it misses 1 to 3: a request, a get or a fill inside an *inner* condition; going back to a member; going back later than in the step of the interrupt; a member that is over when the condition is made; tickets used again.
@@ -49,7 +49,7 @@ Not reached by the repository's generator, and the reason it misses 1 to 3: a re
 | both | 25 |
 | neither | 48 |
 
-The 48 were run again at 6b158b9. The store tests catch one of them (a result in a dead condition is parked). Three are equivalent:
+The 48 were run again at 885fb15. The store tests catch one of them (a result in a dead condition is parked). Three are equivalent:
 
 - A hold leaves its condition before it counts for it: `settle` changes nothing that `member_happened` reads unless the condition is over or dead, and then nothing is counted.
 - `settle` does not mark a dead condition: it has no members left, so nothing can meet it.
@@ -138,7 +138,7 @@ Handled: stale tickets after a slot is used again (serial numbers), and NaN, neg
 
 ## 6. Claims in the documents
 
-False, incomplete or stale at 6b158b9:
+False, incomplete or stale at 885fb15:
 
 | Claim | Found |
 | --- | --- |
@@ -174,13 +174,13 @@ True: 372 library tests and 22 in the differential package pass, and there are 4
 
 `examples/queue`, 1,000,000 customers. `blood profile`, median of 6 runs:
 
-| | main (021663b) | f66a18c | |
+| | main (92b3f79) | 081eecc | |
 | --- | --- | --- | --- |
 | instructions | 2.330 G | 3.342 G | +43% |
 | cycles | 652 M | 768 M | +18% |
 | resident memory | 146 MiB | 193 MiB | +33% |
 
-a1517fa takes 3.33 G and 6b158b9 3.36 G (`/usr/bin/time -l`). "About 20% slower" is right for cycles; the instruction count rose by more than twice as much.
+9755569 takes 3.33 G and 885fb15 3.36 G (`/usr/bin/time -l`). "About 20% slower" is right for cycles; the instruction count rose by more than twice as much.
 
 Small loops: a hold and its wake cost 209 instructions on `main` and 404 now; a request with its grant, `collect` and `release` 510 and 1,075; a spawn with its start about 1,440 and 1,630. For each customer that is about 390 more for two holds, 565 for the request and 180 for the start, 1,135 in all against a measured increase of 1,012: enough to explain it, but an estimate.
 
@@ -195,6 +195,6 @@ Taking out these three pieces, the checks in `may_wait` (21 M) and the branches 
 ## 8. Not done
 
 - `priority.blood`, `store.blood`, `pyheap.blood`, `web/` and `examples/` were out of scope. Stores appear only in cases 05 and 06; the second generator has neither stores nor priorities.
-- The faults were planted at f66a18c. The 73 that were caught there were not run again at 6b158b9.
+- The faults were planted at 081eecc. The 73 that were caught there were not run again at 885fb15.
 - Instructions for each function.
 - Findings 4 to 6 and the misuse cases have no committed reproduction; the programs were scratch files.

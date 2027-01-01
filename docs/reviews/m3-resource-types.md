@@ -1,6 +1,6 @@
 # Review of the M3 resource types
 
-Reviewed: `priority.blood`, `store.blood`, `container.blood`, the `Struck` and `Spent` states of `ask.blood`, their tests, and what the differential test and the documents say about them, at commit 9ae607b (30 December 2026, Blood 0.0.28, SimPy 4.1.2). The review was done by an agent that did not write the code. No library code was changed.
+Reviewed: `priority.blood`, `store.blood`, `container.blood`, the `Struck` and `Spent` states of `ask.blood`, their tests, and what the differential test and the documents say about them, at commit f22b080 (30 December 2026, Blood 0.0.28, SimPy 4.1.2). The review was done by an agent that did not write the code. No library code was changed.
 
 **No difference from SimPy in the order, time or value of events was found.** The defects below concern memory, tests, limits and documents.
 

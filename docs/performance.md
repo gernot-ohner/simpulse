@@ -1,10 +1,10 @@
 # Kernel performance
 
 Measured on 30 December 2026 with Blood 0.0.28 on Apple arm64. The optimisations were made on the
-branch `kernel-speed`, which starts from `m3-parity` at `f66a18c`, before the stores and before the
+branch `kernel-speed`, which starts from `m3-parity` at `081eecc`, before the stores and before the
 fixes of two reviews. They are now merged with the kernel that has both. In this document "main" is
-`d7d36f1`, that kernel without the optimisations; "branch" is `kernel-speed` by itself; "merged" is
-`beefd30`; and "now" is `ec2c2b6`, which has one more change. "M2" is the kernel before M3, with
+`2d28092`, that kernel without the optimisations; "branch" is `kernel-speed` by itself; "merged" is
+`5d1db29`; and "now" is `95e4073`, which has one more change. "M2" is the kernel before M3, with
 figures measured when the branch was made.
 
 For 1,000,000 customers in `examples/queue` the kernel executes 38 % fewer instructions than main and
@@ -37,7 +37,7 @@ fan-out and made it about 30 % slower (see "Taken back").
 
 `bench/trace_tests.blood` compares a checksum of the trace, the report and the observations of
 each benchmark at a small size with the value from the untuned kernel. The numbers were recorded at
-`f66a18c`. Main gives the same ones: its fixes do not touch what these three models do. The queue there is
+`081eecc`. Main gives the same ones: its fixes do not touch what these three models do. The queue there is
 a copy of the example as it was, whose customers do not end. A second test compares the example with it.
 
 ## Results
@@ -83,42 +83,42 @@ than main does. The steps were not measured one by one on the merged kernel.
 
 | state | queue | renege | fan-out |
 |---|---|---|---|
-| base `f66a18c` | 3.344 B | 5.368 B | 413.1 M |
-| `0c759f2` events at the current time skip the heap | 2.658 B | 4.224 B | 416.4 M |
-| `9a77920` first listener taken directly | 2.662 B | 4.224 B | 379.1 M |
-| `db6a6a6` new listener written once (taken back below) | 2.666 B | 4.234 B | 356.6 M |
-| `2bf8302` look for over signals only if there are any | 2.519 B | 4.094 B | 321.4 M |
-| `4ab66eb` one list of newborn processes | 2.313 B | 3.914 B | 323.8 M |
-| `4e6b7b5` heap entries of 40 bytes | 2.225 B | 3.770 B | 324.5 M |
-| `3685d37` cheaper queue (`fifo.blood`) | 2.173 B | 3.744 B | 323.3 M |
-| `7e01be7` `any_of`/`all_of` take a slice | 2.178 B | 3.533 B | 323.3 M |
-| `6d15816` a new member is looked up once | 2.176 B | 3.425 B | 323.5 M |
-| `e781f2e` a slot is released inline | 2.129 B | 3.403 B | 323.4 M |
-| `283daaf` `next_entry` inline | 1.996 B | 3.201 B | 323.2 M |
-| `77ad58f` `db6a6a6` taken back | **1.984 B** | **3.189 B** | **343.2 M** |
+| base `081eecc` | 3.344 B | 5.368 B | 413.1 M |
+| `7ce8671` events at the current time skip the heap | 2.658 B | 4.224 B | 416.4 M |
+| `5e663a1` first listener taken directly | 2.662 B | 4.224 B | 379.1 M |
+| `699236a` new listener written once (taken back below) | 2.666 B | 4.234 B | 356.6 M |
+| `1081b8a` look for over signals only if there are any | 2.519 B | 4.094 B | 321.4 M |
+| `d2e4886` one list of newborn processes | 2.313 B | 3.914 B | 323.8 M |
+| `f59c8eb` heap entries of 40 bytes | 2.225 B | 3.770 B | 324.5 M |
+| `44af042` cheaper queue (`fifo.blood`) | 2.173 B | 3.744 B | 323.3 M |
+| `a6d3eff` `any_of`/`all_of` take a slice | 2.178 B | 3.533 B | 323.3 M |
+| `4e88e79` a new member is looked up once | 2.176 B | 3.425 B | 323.5 M |
+| `bc51a28` a slot is released inline | 2.129 B | 3.403 B | 323.4 M |
+| `e194c47` `next_entry` inline | 1.996 B | 3.201 B | 323.2 M |
+| `87d6d81` `699236a` taken back | **1.984 B** | **3.189 B** | **343.2 M** |
 | change from the base | −41 % | −41 % | −17 % |
 
-Two kept commits cost the fan-out a little: `0c759f2` +0.8 % and `4ab66eb` +0.7 % instructions.
+Two kept commits cost the fan-out a little: `7ce8671` +0.8 % and `d2e4886` +0.7 % instructions.
 Its time did not change measurably with either.
 
 ## The merge
 
 All of these are in the merged kernel. Most went in as they were. Written again for the new code:
 
-- **First listener taken directly** (`9a77920`). The listener is taken off the head of the line in
+- **First listener taken directly** (`5e663a1`). The listener is taken off the head of the line in
   the same way. The ticket in the news is now that of the first listener of the wait
   (`Listener.home`), because a wait can have several.
-- **A new member is looked up once** (`6d15816`). `new_group` finds out whether a wait is over and
+- **A new member is looked up once** (`4e88e79`). `new_group` finds out whether a wait is over and
   tells `enlist`, as before. The other half of the commit handed the link to `unjoin`, a function
   that the fixes have removed, so it has no counterpart.
 
-Nothing was dropped, except that `db6a6a6` stays taken back. The new code of the fixes (`strike`,
+Nothing was dropped, except that `699236a` stays taken back. The new code of the fixes (`strike`,
 `leave_ask`, the stores and the containers) makes its events with `post` too, by way of `serve`,
 `announce_release` and `preempt_user`.
 
 One change was made after the merge:
 
-- **The result of a container or a store out of line** (`ec2c2b6`). With the stores, the compiler
+- **The result of a container or a store out of line** (`95e4073`). With the stores, the compiler
   had put `execute_result` and much of what it calls into `Model.execute`, whose frame was 976 bytes
   with about 200 spills, on the way of every event. With `@inline(never)` the queue went from 2.227
   to 2.104 B (−5.5 %).
@@ -130,14 +130,14 @@ Three small models that do only one thing show the cost of each operation, in in
 brackets, cycles. The process itself is included, the start of the program is not
 (`bench/single/main.blood`):
 
-| | base `f66a18c` | main | merged | now | branch |
+| | base `081eecc` | main | merged | now | branch |
 |---|---|---|---|---|---|
 | hold and wake | 417 (65) | 411 (89) | 354 (55) | 328 (49) | 294 (43) |
 | spawn and start | 680 (131) | 716 (169) | 386 (88) | 360 (82) | 316 (75) |
 | request, grant, collect, release | 1,117 (176) | 1,132 (239) | 790 (117) | 730 (102) | 701 (102) |
 
 An earlier version of this document had such a table with M2 in it, made with other test programs that
-were not kept: 211 instructions for a hold, 488 for a spawn and 515 for a request, where `f66a18c` had
+were not kept: 211 instructions for a hold, 488 for a spawn and 515 for a request, where `081eecc` had
 434, 734 and 1,154 in the same programs. So a spawn costs less than in M2, but **a hold and a
 request still cost more**: in M2 a request was a pid in a queue, and now it is a record in a table,
 with a ticket and a link, that is parked with its process until the unit is collected. A hold got a
@@ -163,13 +163,13 @@ out:
 
 ## Records that are used again
 
-Measured on the branch `bounded-memory`, which starts from `5a11c16`, the kernel that is "now" above.
+Measured on the branch `bounded-memory`, which starts from `355ec41`, the kernel that is "now" above.
 How it works is in `docs/m3-design.md`, section 7.
 
 Memory of the whole program after 1,000,000 rounds of a loop, in MB (largest resident size; a program
 that does nothing takes 1.6):
 
-| in each round | `5a11c16` | now | after 10,000,000 |
+| in each round | `355ec41` | now | after 10,000,000 |
 |---|---|---|---|
 | a process is spawned and ends | 248.2 | 88.0 | 862 |
 | the same, and the process type `closes_quietly` | 248.2 | 2.2 | 3.1 |
@@ -189,7 +189,7 @@ A long hold took 115 MB in the review of M3; the calendar of the speed work had 
 
 The benchmarks, for 1,000,000 units (`blood profile`, both measured in one session):
 
-| | instructions, `5a11c16` | now | change | allocations | cycles |
+| | instructions, `355ec41` | now | change | allocations | cycles |
 |---|---|---|---|---|---|
 | queue | 2.103 B | 2.088 B | −0.7 % | 125, 125 | 424 M, 417 M |
 | renege | 3.660 B | 3.640 B | −0.5 % | 124, 124 | 954 M, 920 M |
@@ -202,7 +202,7 @@ No process ends in these models, so they do not show what it costs to use the re
 signal again. The loops above do. Millions of instructions for 1,000,000 rounds, and seconds for 3,000,000
 (median of 7):
 
-| loop | instructions, `5a11c16` | now | time | now |
+| loop | instructions, `355ec41` | now | time | now |
 |---|---|---|---|---|
 | spawned and ends | 1,768 | 2,422 | 0.27 | 0.42 |
 | `any_of([wait(s), hold(1)])` | 1,707 | 1,954 | 0.23 | 0.26 |
@@ -220,7 +220,7 @@ The next section has newer numbers for the first loop.
 
 ## Processes that end
 
-Measured on 31 December 2026 on the branch `lab-engine`, which starts from `e8acdfa`, the kernel of the
+Measured on 31 December 2026 on the branch `lab-engine`, which starts from `2ddef4f`, the kernel of the
 section above ("before"). The customers of `examples/queue` and of the live lab call `sim.end` now, and
 their types say `closes_quietly`. For 1,000,000 customers of the example, median of nine runs:
 
@@ -283,8 +283,8 @@ code went over them, and small functions on the way of every event became calls.
 | `--opt 3 --lto full` | 99,850 | 338 ms | 525 ms |
 | `--opt s --lto full` | 80,456 | 455 ms | 704 ms |
 
-**Size.** By commit: `8d8d4ed` (asks) +22.8 KB, `afb697b` (signals and conditions) +2.6, `de5a6fd` (pages of
-signals) +0.9, `919c136` (processes) +23.2, `ec6e2cc` +1.1. The search for asks was the largest single piece.
+**Size.** By commit: `bf98c0a` (asks) +22.8 KB, `b5e7084` (signals and conditions) +2.6, `c94a72b` (pages of
+signals) +0.9, `11d5c43` (processes) +23.2, `5b6064c` +1.1. The search for asks was the largest single piece.
 Any request can start it, and it goes through the queues of all kinds, so a model with nothing but a resource
 got the code for containers and stores. Much of that was `std.VecDeque`, which turns a list round, once for
 each type in it. Containers and stores have the kernel's own `Fifo` for their queues now, and the search moves
@@ -307,10 +307,10 @@ about 10 %, renege by 14 % and the fan-out by 23 %.
 
 ## Taken back
 
-`db6a6a6` wrote a new listener once, with its place in the line, instead of writing it and then
+`699236a` wrote a new listener once, with its place in the line, instead of writing it and then
 looking it up again. That saved 6 % of the instructions of the fan-out. But the fan-out went from 85
 to 112 ms for 5,000,000 wakes, and instructions per cycle fell. It was found only at the end, by
-timing every commit, and `77ad58f` takes it back. The cause is not known. A load that has to wait
+timing every commit, and `87d6d81` takes it back. The cause is not known. A load that has to wait
 for a store of another width would fit, but that was not measured. If you cherry-pick, leave out both.
 
 The same timing of every commit showed no other loss.
@@ -336,7 +336,7 @@ The work stopped there, after more than three failures in a row. On the branch:
 | build the trace record in the calendar only if there is a trace | queue −0.7 %, others +0.2 %: the compiler had done most of it |
 | move `cal` to the end of `Sim` | no effect |
 | `@inline(never)` or `@cold` on rare paths, to win back the 0.8 % of the fan-out | only moved the loss |
-| cancellable entries with slots in the lists for the current time | about −5 % and −13 %; replaced by `0c759f2` |
+| cancellable entries with slots in the lists for the current time | about −5 % and −13 %; replaced by `7ce8671` |
 | keep the link of a hold in the slot table of the calendar | renege −2.0 %, but queue +0.5 % |
 | `Model.step` or `Model.wake` inline | `step`: queue +7 %, renege +6 %; `wake`: no gain |
 | leave `drop_member` early while a condition has members | renege −1.1 %, queue −0.7 % |
@@ -357,7 +357,7 @@ The work stopped after four failures in a row.
 - Grant a free unit without putting the request into the queue first. In the queue benchmark only
   about 9 % of the requests find a free unit, so a less loaded model should be measured too.
 - Do not put a granted unit into the list of its process if the process collects it in the same step.
-- Find out why `db6a6a6` is slow. The answer may apply to other small records.
+- Find out why `699236a` is slow. The answer may apply to other small records.
 - Measure a model with many holds pending at once. The queue and the fan-out have only a few.
 
 ## Open points
