@@ -30,6 +30,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
       <a href="./" aria-current="page">Overview</a>
       <a href="lab.html">Queue lab</a>
       <!-- part: links -->
+      <a href="https://github.com/gernot-ohner/simpulse">GitHub</a>
       <!-- end of part -->
     </nav>
   </div>
@@ -46,7 +47,7 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
       </div>
       <div class="release">
         <!-- part: status -->
-        <p>The first release is in preparation.</p>
+      <p>Version 0.1.0 is out, open source under the MIT licence.</p>
         <!-- end of part -->
       </div>
     </div>
@@ -73,6 +74,11 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
       </figcaption>
     </figure>
     <!-- part: install -->
+    <section id="install" aria-labelledby="install-heading" tabindex="-1">
+      <h2 id="install-heading">Install</h2>
+      <div class="command"><code id="command">blood pkg add <span>github:gernot-ohner/simpulse@v0.1.0</span> --caps Scheduler</code><button type="button" class="needs-script" id="copy-command">Copy</button></div>
+      <p>Needs Blood 0.0.29.</p>
+    </section>
     <!-- end of part -->
   </section>
 
@@ -125,7 +131,14 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
         <h2 id="docs-heading">Documentation</h2>
         <p>All seven SimPy resource types, random-number streams, statistics and parallel experiments come in one package.</p>
         <!-- part: guides -->
-        <p>The full SimPy-to-simpulse table, porting guide and examples will be available with the first release.</p>
+      <ul class="guides">
+        <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/simpy-to-simpulse.md">SimPy-to-simpulse table</a></li>
+        <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/porting-from-simpy.md">Porting guide</a></li>
+        <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/concepts.md">Concepts</a></li>
+        <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/experiments.md">Experiments</a></li>
+        <li><a href="https://github.com/gernot-ohner/simpulse/tree/main/examples">Examples</a></li>
+        <li><a href="https://github.com/gernot-ohner/simpulse/tree/main/differential">Differential tests</a></li>
+      </ul>
         <!-- end of part -->
       </div>
       <div class="notes">

@@ -7,7 +7,7 @@
 //
 // DIRECTORY is the site, web/site when it is left out. Running the switch twice changes
 // nothing. Until it has run, no published file names the repository, so the parts are kept
-// here and not in the pages. docs/maintaining.md, "When the repository goes public", has the steps.
+// here and not in the pages. docs/maintaining.md, "Releasing", has the steps.
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

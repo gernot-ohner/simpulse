@@ -1,0 +1,68 @@
+namespace shop
+
+// A counter that belongs to a machine, handed on by the jobs that use the machine. The machine is a store
+// with a single item: who has the item has the machine, and the handle of the item is the counter.
+
+@derive(Copy)
+enum Job {
+    // Puts the item into the store. A store starts empty.
+    Opening { press: simpulse.StoreId },
+    Coming { press: simpulse.StoreId, at: f64 },
+    Waiting { press: simpulse.StoreId },
+    // Has the press. `strokes` counts this one too.
+    Pressing { press: simpulse.StoreId, strokes: u64 },
+    Gone,
+}
+
+// Every third stroke takes 5 instead of 1.
+const EVERY: u64 = 3
+
+impl simpulse.Process for Job {
+    fn step(move j: Job, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Job>) -> Job {
+        match j {
+            .Opening { press } => {
+                sim.put(press, simpulse.Item { key: 0.0, handle: 0 }, pid)
+                sim.end(pid, 0.0)
+                Job.Gone
+            }
+            .Coming { press, at } => {
+                if wake is .Start {
+                    sim.hold(pid, at)
+                    return Job.Coming { press, at }
+                }
+                sim.get(press, pid)
+                Job.Waiting { press }
+            }
+            .Waiting { press } => {
+                let .Got { item, .. } = wake else { return Job.Waiting { press } }
+                let strokes = item.handle + 1
+                sim.hold(pid, if strokes % EVERY == 0 { 5.0 } else { 1.0 })
+                Job.Pressing { press, strokes }
+            }
+            .Pressing { press, strokes } => {
+                sim.observe(strokes, sim.now())
+                // Gives the press to the next job, with the new count.
+                sim.put(press, simpulse.Item { key: 0.0, handle: strokes }, pid)
+                sim.end(pid, 0.0)
+                Job.Gone
+            }
+            .Gone => Job.Gone
+        }
+    }
+
+    fn close(move j: Job, pid: u64, mut sim: simpulse.Sim) {}
+    fn closes_quietly() -> bool { true }
+}
+
+test "a machine that is a store with one item counts what it has done" {
+    let m = simpulse.Model.new<Job>()
+    let press = m.sim.add_store(1)
+    m.spawn(Job.Opening { press })
+    // The first four come together and queue. The last two find the press free.
+    for at in [0.0f64, 0.0, 0.0, 0.0, 20.0, 30.0] { m.spawn(Job.Coming { press, at }) }
+    m.run()
+    let report = simpulse.Model.finish(move m)?
+    assert [o.key for o in report.observations] == [1, 2, 3, 4, 5, 6]
+    assert [o.value for o in report.observations] == [1.0, 2.0, 7.0, 8.0, 21.0, 35.0]
+    assert report.unfinished == 0
+}

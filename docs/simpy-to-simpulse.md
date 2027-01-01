@@ -1,6 +1,6 @@
 # From SimPy to simpulse
 
-A lookup for people and coding agents who know SimPy: for each part of SimPy 4.1.2 that a model touches, the simpulse call that does the same, or "no counterpart" and what to do instead. simpulse is at version 0.1.0 and needs Blood 0.0.28.
+A lookup for people and coding agents who know SimPy: for each part of SimPy 4.1.2 that a model touches, the simpulse call that does the same, or "no counterpart" and what to do instead. simpulse is at version 0.1.0 and needs Blood 0.0.29.
 
 The code in the simpulse column is compiled and tested: [docs/code/](code/) has every piece of it, word for word, and CI fails when a name on this page is not in the library. For the reasons behind the differences see [section 6 of the M3 design](m3-design.md#6-gaps); for whole models see [porting-from-simpy.md](porting-from-simpy.md) and [examples/](../examples/).
 
@@ -68,7 +68,7 @@ Both note a pause at 5, 11 and 17.
 - **An enum without a unit has one of two forms.** If its variants hold only numbers, ids and tickets, it is `@derive(Copy)`, as above. If one owns an `RngStream` or a `Dist`, it is a plain `enum`, taken apart with `match move`, with an empty `close`; [shop.blood](../examples/job_shop/shop.blood) has one. The compiler refuses `@derive(Copy)` for it, and `linear enum` for both.
 - **Collect in the step that hears of it.** A process that is granted a unit and does not call `sim.collect` or `sim.collect_for` in that step ends the run with `ModelError.UncollectedGrant`.
 - **An interrupted `sim.get` still takes an item.** After an interrupt, a get stays in line but wakes nobody: the next item leaves the store and is lost, without an error. In the step that hears of the interrupt, call `sim.rejoin(job)` with the ticket of the get, or `sim.cancel(job)`. The same goes for `sim.draw`. Only a `sim.request` still wakes the process.
-- **A process ends with `sim.end`.** Returning a last state is not enough for those who wait for its end: they wait for ever, and nothing reports it.
+- **A process ends with `sim.end`.** Call it in the step that returns the last state. The results are the same without it, but whoever waits for the end waits for ever, nothing reports it, and the memory of the process is not used again during the run.
 - **Mistakes come out at the end.** No call on `sim` fails. The first mistake stops the run, `m.sim.failure()` shows it, and `simpulse.Model.finish` fails with it. Catch that and print it, as [the README's first model](../README.md#a-first-model) does: a failure that leaves `main` prints only the name of its type. A `Model` is linear too and has to be finished, so make everything that can fail with `?`, such as a distribution, before the model.
 - **Numbers, not objects.** Times are `f64`. Causes of interrupts and values of signals and ends are `f64` too; an item is a key and a number.
 - **No output and no shared variables in `step`.** Note what happens with `sim.observe(key, value)` and print it after the run.
@@ -167,6 +167,8 @@ Both note a pause at 5, 11 and 17.
 | `c.level` | `sim.level(c)` | |
 | `simpy.Store(env, capacity=5)` | `m.sim.add_store(5)`, `m.sim.add_store(std.u64.MAX)` | The second one is SimPy's default, no limit. |
 | `yield s.put(item)` | `sim.put(s, first, pid)` | Wakes with `Wake.Stored`. An item is `simpulse.Item { key: 9.0, handle: 1 }`: `handle` is for you, for example an index into a table. |
+| `yield s.put(item)` into a full store | `sim.put(rack, simpulse.Item { key, handle: pid }, pid)` | The same call. The process waits for room and keeps each `Unit` that it has, so a machine stands blocked. Puts that wait enter in the order of the calls, in a priority store too, as in SimPy. [The porting guide](porting-from-simpy.md#a-buffer-that-blocks-the-machine-before-it) has the whole pattern. |
+| Some go ahead of others into a full store | `sim.request_with(r, pid, priority, preempt)` | A put has no priority, in SimPy neither. Make the places a priority resource and ask for one, as [examples/flow_line](../examples/flow_line/) does. |
 | `item = yield s.get()` | `sim.get(s, pid)`, `.Got { item, .. }` | Wakes with `Wake.Got`. |
 | `put.cancel()`, `get.cancel()`, or the end of a `with` block | `sim.cancel(got)` | `false` if it has been served. |
 | `len(s.items)` | `sim.stored(s)` | |
@@ -203,7 +205,8 @@ Both note a pause at 5, 11 and 17.
 | A log of all events, by patching `env.step` | `m.sim.trace.start()`, `report.trace` | A line for each wake. |
 | `print` in a process | | No counterpart. Observe, and print after the run. |
 | A list that all processes read | `m.sim.add_series([2.5, 1.5])`, `sim.series_value(s, i)` | |
-| A variable that all processes change | | No counterpart. [porting-from-simpy.md](porting-from-simpy.md#model-data) has a workaround. |
+| A counter that belongs to one machine | `sim.put(press, simpulse.Item { key: 0.0, handle: strokes }, pid)` | The machine is a store with one item, which carries the counter. See [Model data](porting-from-simpy.md#model-data). |
+| A variable that all processes change | | No counterpart. [Model data](porting-from-simpy.md#model-data) has a workaround. |
 | A subclass of `Resource` or `Store`, a patched `request` | | No counterpart. |
 
 ## A longer example: customers who give up
@@ -237,11 +240,13 @@ impl simpulse.Process for Customer {
                 }
                 .None => {
                     sim.leave(ask)
+                    sim.end(pid, 0.0)
                     Customer.Done
                 }
             },
             .Served { unit } => {
                 sim.release(move unit)
+                sim.end(pid, 0.0)
                 Customer.Done
             }
             .Done => Customer.Done

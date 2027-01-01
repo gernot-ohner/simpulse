@@ -4,7 +4,7 @@ For people who work on simpulse itself. How to use it is in the [README](../READ
 
 ## Development
 
-The Blood version is pinned to 0.0.28 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
+The Blood version is pinned to 0.0.29 by the `toolchain` field of `workspace.blood`, as section 4.9 of the spec requires. The commands below cover every package of the workspace.
 
 ```
 blood check
@@ -12,13 +12,16 @@ blood test
 blood lint
 ```
 
-`blood test` last gave 757 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
+`blood lint` is clean. `blood-lint.json` turns one rule off, `shared_core_fan_in`: it objects to three public functions over one private helper, and the two places it names are meant that way. `add_store`, `add_filter_store` and `add_priority_store` are SimPy's three store types, and `RngState.after`, `stream` and `substream` are three different jumps.
+
+`blood test` last gave 777 passed, 0 failed and 3 skipped. The three skipped tests are in the spike packages and show limits of Blood; `spike/run.sh` runs them.
 
 `ci/check_docs.py` fails when
 
-- a marked block of code or output in the README, [concepts.md](concepts.md), [the SimPy table](simpy-to-simpulse.md), [the porting guide](porting-from-simpy.md) or the README of the job shop differs from the code in [docs/code/](code/) or `examples/job_shop`, or from what it prints;
+- a marked block of code or output in the README, [concepts.md](concepts.md), [the SimPy table](simpy-to-simpulse.md), [the porting guide](porting-from-simpy.md), [the experiments guide](experiments.md) or the README of the job shop or the flow line differs from the code in [docs/code/](code/), `examples/job_shop` or `examples/flow_line`, or from what it prints;
 - the SimPy table has a name that the library does not have, or code that is not compiled;
 - an example in a doc comment of the library is not in docs/code, or the one of `simpulse.Model` is not the first model of the README;
+- an example or a file of docs/code lets a process reach its last state without `sim.end`;
 - the command of [Install](../README.md#install) does not give a package that `blood check` accepts.
 
 `ci/check_docs_tests.py` plants the faults it has to notice.
@@ -40,15 +43,15 @@ python3 -m venv .venv
 
 `spike/run.sh` reproduces every result of the feasibility spike, including the SimPy checks. `differential/run.sh` compares 5,000 random models with SimPy, and `differential/simpy_cases/check.sh` compares the recorded cases with what SimPy does now. `examples/compare.sh [COUNT]` runs every ported example and its SimPy original on the same random draws, 200 seeds each by default. All four need the Python environment above. `examples/job_shop/check.sh` compares the job shop with a program in plain Python and needs only `python3`. The cases were recorded with Python 3.11.
 
-Every push to any branch runs the [CI workflow](../.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks that every public item has a doc comment (`ci/check_api_docs.py`), checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third has Python and runs `spike/run.sh`, `differential/run.sh`, `differential/simpy_cases/check.sh`, `examples/compare.sh 40` and `examples/job_shop/check.sh`. A separate workflow, [Newest Blood](../.github/workflows/newest-blood.yml), runs once a day and repeats the checks on the newest Blood release when that is newer than the pin; it blocks nothing. CI restores no cache and installs Blood with [ci/install-blood.sh](../ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](../ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
+Every push to any branch runs the [CI workflow](../.github/workflows/ci.yml) on GitHub Actions. One job typechecks, lints and tests the workspace, checks that every public item has a doc comment (`ci/check_api_docs.py`), checks the documentation, and runs the library's own tests on both test engines (without the `slow` and `native-only` tests on the VM) and in a release build. Another checks that `lab.wasm` matches its sources and tests the engine and the page of the live queue lab. The third has Python and runs `spike/run.sh`, `differential/run.sh`, `differential/simpy_cases/check.sh`, `examples/compare.sh 40`, `examples/job_shop/check.sh` and `examples/flow_line/check.sh`. A separate workflow, [Newest Blood](../.github/workflows/newest-blood.yml), runs once a day and repeats the checks on the newest Blood release when that is newer than the pin; it blocks nothing. CI restores no cache and installs Blood with [ci/install-blood.sh](../ci/install-blood.sh), which takes the version from `workspace.blood` and refuses an archive whose hash is not in [ci/blood-toolchain.sha256](../ci/blood-toolchain.sha256); a toolchain upgrade therefore needs a new line in that file.
 
 The package is a library with no `entry:` field and no `@export` functions, so `blood build` has nothing to produce on its own.
 
 ## Live queue lab
 
-The library home page in `web/site/index.html` introduces simpulse to simulation programmers and coding agents, and `web/site/lab.html` hosts the interactive queue lab on its own page, sharing an identical top header. The home page pairs the headline with a live 3-lane WebAssembly queue replay (2, 3 and 4 workers running side by side), compares speed and event order with SimPy, shows a selection from the [SimPy table](simpy-to-simpulse.md), and explains compile-time resource safety and parallel experiments. Top navigation links point to real pages (`./`, `lab.html`, and GitHub once public). `page.test.mjs` checks header alignment across both pages, the table, replay, release state and claims against the repository. Measurement details belong in [Speed](../README.md#speed) and [Performance](performance.md).
+The library home page in `web/site/index.html` introduces simpulse to simulation programmers and coding agents, and `web/site/lab.html` hosts the interactive queue lab on its own page, sharing an identical top header. The home page pairs the headline with a live 3-lane WebAssembly queue replay (2, 3 and 4 workers running side by side), compares speed and event order with SimPy, shows a selection from the [SimPy table](simpy-to-simpulse.md), and highlights key advantages over SimPy. Top navigation links point to real pages (`./`, `lab.html`, and GitHub). `page.test.mjs` checks header alignment across both pages, the table, replay, release state and claims against the repository. Measurement details belong in [Speed](../README.md#speed) and [Performance](performance.md).
 
-`web/lab` is an M/M/c queue on simpulse. Its WebAssembly file, `web/site/lab.wasm`, is 96,969 bytes. The lab page runs it in a Web Worker, charts the results beside the Erlang C steady state and counts waits that differ from the Kiefer-Wolfowitz recursion. The count should be zero. The lab has its own random-number generator and does not use the library’s streams or experiment runner. Neither page has external dependencies or makes requests to other hosts.
+`web/lab` is an M/M/c queue on simpulse. Its WebAssembly file, `web/site/lab.wasm`, is 96,553 bytes. The lab page runs it in a Web Worker, charts the results beside the Erlang C steady state and counts waits that differ from the Kiefer-Wolfowitz recursion. The count should be zero. The lab has its own random-number generator and does not use the library’s streams or experiment runner. Neither page has external dependencies or makes requests to other hosts.
 
 The hero demo runs 2, 3 and 4 workers on the same 480 customers (`REPLAY_MODEL` in `web/site/settings.js`, average waits 57.6 h, 3.34 h and 31.0 min) live in WebAssembly, plays once at `1×` (with `1×`, `10×` and `100×` speed controls and `Pause`/`Play`) when in view, and rests at the longest queue. Without JavaScript or with reduced motion, it stays still (with `Play` and speed controls available when JavaScript is enabled).
 
@@ -60,7 +63,7 @@ python3 -m http.server --directory web/site 8765
 
 Then open `http://localhost:8765`. A run of 1,000,000 customers, including the check, took about 260 ms in Chrome on an Apple M1 Pro (31 December 2026). The page was checked in Chrome only.
 
-The lab is published at <https://simpulse.ohner.dev>, as the static assets of a Cloudflare Worker named `simpulse-lab` (first published 30 December 2026). Nothing republishes it automatically. It was last republished on 31 December 2026, from `main` at commit 6e181f9, with the previous machine-shop introduction and the library as of M4 and the experiment runner of M5. To republish after a change, follow Cloudflare's [direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/) steps:
+The lab is published at <https://simpulse.ohner.dev>, as the static assets of a Cloudflare Worker named `simpulse-lab` (first published 30 December 2026). Nothing republishes it automatically. It was last republished on 31 December 2026, from `main` at commit 5b9e4d4, with the previous machine-shop introduction, and the engine built by Blood 0.0.29 from the library as of M4 and the experiment runner of M5. To republish after a change, follow Cloudflare's [direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/) steps:
 
 1. `node web/publish.mjs manifest` prints the manifest of the fifteen files a visitor needs. Tests, the mock engine and build records are left out.
 2. Start an upload session for the Worker with that manifest (`POST /accounts/{account}/workers/scripts/simpulse-lab/assets-upload-session`). This call needs the account's authorization.
@@ -71,27 +74,21 @@ A new version took under a minute to reach the address; in the first seconds som
 
 `web/build.sh` rebuilds `lab.wasm`; it needs `wasm-ld` from LLVM 21 or later (`BLOOD_WASM_LD` names it), which CI does not have. The file is therefore committed, with a fingerprint of its sources in `web/site/lab.wasm.sources`. CI runs `web/sources.sh --check`, which fails when the library or the model has changed without a rebuild, then `node web/site/engine.test.mjs` and `node web/site/page.test.mjs`. The second also drives the page in headless Chrome.
 
-## When the repository goes public
+## Releasing
 
-The page keeps quiet about this repository while it is private. The first screen shows the release status. The install command, updated status and links to the source, guides, examples and tests live in `web/when-public/`, outside the published files. `web/release.mjs` renders those fragments in memory for `web/go-public.mjs` and for the page tests, which exercise the public layout on a temporary copy. `node web/go-public.mjs --check` prints `private` or `public`.
+A release is a tag: Blood has no central registry, and `blood pkg add` reads the package straight from this repository at the tag. Version 0.1.0 was the first; the repository became public on 31 December 2026.
 
-1. Make the repository public, and turn on private vulnerability reporting in its settings, because [SECURITY.md](../SECURITY.md) points to it.
-2. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`.
-3. Try the command of [Install](../README.md#install) in a new package, without your own access to the repository.
-4. Run `node web/go-public.mjs`. Running it again changes nothing.
-5. In [Install](../README.md#install) of the README, take out that there is no tag yet, and remove the section [Before the release](#before-the-release) here.
-6. Run `node web/site/page.test.mjs`. It tests the page in the state it is in, and fails when the page, the README, this file and `package.blood` disagree about the version.
-7. Commit, and republish the page as described above.
+The page has two states. Until the first release it did not name this repository. The install command, the status and the links to the source, guides, examples and tests live in `web/when-public/`, and `node web/go-public.mjs` puts them into `web/site/index.html` and `web/site/lab.html`; running it again changes nothing. `web/release.mjs` renders the same fragments in memory for that script and for the page tests. `node web/go-public.mjs --check` prints `private` or `public`, and it prints `public` since the release commit of 0.1.0. When a fragment in `web/when-public/` was changed and the script has not run since, it prints `mixed` and fails, and the page tests do not start.
 
-## Before the release
+The order matters: the tag must point at a tree that already describes itself as released, because that tree is what `blood pkg add` gives people.
 
-simpulse can be installed as described under [Install](../README.md#install) once this repository is public and the release is tagged `v0.1.0`. Until then only people with access can install it, and with a commit in place of the tag, after `gh auth login` and `gh auth setup-git`:
+1. Make the release commit. Set `version` in `package.blood`. Write the new version in the install command of the README, in `web/when-public/install.html` and `web/when-public/status.html`, and in the tag command of step 3 here. Run `node web/go-public.mjs` and `node web/site/page.test.mjs`; the test fails when one of these disagrees with `package.blood`. No test reads the sentence "simpulse is at version ..." in the README, [SECURITY.md](../SECURITY.md), [porting-from-simpy.md](porting-from-simpy.md) and [simpy-to-simpulse.md](simpy-to-simpulse.md): change it by hand. Merge to `main`.
+2. Wait until CI is green on the commit that `main` now points to. After a merge that is the merge commit.
+3. Tag that commit of `main`, the one CI checked, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+4. Try the command of [Install](../README.md#install) in a new package, without your own access to GitHub: with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, so that Git has no credential helper, and with `BLOOD_PKG_CACHE` set to an empty directory. Then `blood check` and `blood run` with the README's first model. This was done on 31 December 2026 against the release commit of 0.1.0, on Blood 0.0.29, and the program printed what the README shows.
+5. Republish the page as described above.
 
-```sh
-blood pkg add github:gernot-ohner/simpulse@<40-digit commit> --caps Scheduler
-```
-
-This was done on 30 December 2026 in a fresh package made with `blood new`, against commit 8466774 of this repository, which did not need `--caps` yet, and with the program of [The kernel](concepts.md#the-kernel): adding, `blood check`, `blood test` and `blood run` all worked. `ci/check_docs.py` repeats adding and `blood check` with the first model, from a local clone in place of GitHub.
+Private vulnerability reporting must stay on in the repository's settings, because [SECURITY.md](../SECURITY.md) points to it.
 
 ## Map of the repository
 
@@ -123,6 +120,7 @@ This was done on 30 December 2026 in a fresh package made with `blood new`, agai
 - [examples/queue/](../examples/queue/): the single-server queue of [Speed](../README.md#speed), with its tests.
 - [examples/mmc/](../examples/mmc/): an experiment, a clinic with two doctors run thirty times.
 - [examples/job_shop/](../examples/job_shop/): mills that break down, rush jobs, and what a fourth mill buys. `check.sh` there compares it with `independent.py`.
+- [examples/flow_line/](../examples/flow_line/): two lathes, a rack that blocks them when it is full, a grinder, a shared setter and rework; it also shows a shop that cannot keep up. `check.sh` there compares it with a replay in plain Python.
 - Seven models of the SimPy documentation, each with the SimPy original beside the port, which prints the same lines: [bank_renege](../examples/bank_renege/) (a request with a time limit), [carwash](../examples/carwash/) (waiting for another process), [gas_station](../examples/gas_station/) (`Container`), [machine_shop](../examples/machine_shop/) (interrupts and preemption), [movie_renege](../examples/movie_renege/) (a shared signal), [process_communication](../examples/process_communication/) and [event_latency](../examples/event_latency/) (`Store`). Run one with `blood run carwash.main`.
 - [examples/porting/](../examples/porting/): what the ports share (recorded random draws, Python's number formats), and SimPy's MIT licence.
 - [docs/experiments.md](experiments.md): how to write an experiment and what its results guarantee.

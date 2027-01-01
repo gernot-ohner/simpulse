@@ -1,0 +1,144 @@
+namespace flow_line
+
+pub const SHIFT: f64 = 480.0
+/// Five shifts.
+pub const WEEK: f64 = 5.0 * SHIFT
+/// A time that is longer than any run. `simpulse.Dist` has no infinity.
+pub const NEVER: f64 = 1.0e12
+
+/// A lognormal time with this mean and a standard deviation of `spread` times the mean, a usual choice
+/// for work: never negative, and now and then a long one.
+pub fn about(mean: f64, spread: f64) -> Time fails { simpulse.DistError } {
+    let variance = std.f64.ln(1.0 + spread * spread)
+    Time { mean, dist: simpulse.Dist.lognormal(std.f64.ln(mean) - variance / 2.0, std.f64.sqrt(variance))? }
+}
+
+/// An exponential time with this mean, for what comes when it likes.
+pub fn random(mean: f64) -> Time fails { simpulse.DistError } { Time { mean, dist: simpulse.Dist.exponential(mean)? } }
+
+/// The customer's shop, with a blank every `gap` minutes on average.
+pub fn customers_shop(setters: u64, rack: u64, gap: f64) -> Shop fails { simpulse.DistError } {
+    Shop {
+        lathes: 2,
+        setters,
+        rack,
+        stock: 0,
+        gap: random(gap)?,
+        setup: about(4.0, 0.5)?,
+        turn: about(14.0, 0.3)?,
+        grind: about(8.0, 0.5)?,
+        dress: about(30.0, 0.3)?,
+        dress_every: 25,
+        fail_share: 0.06,
+    }
+}
+
+/// A shop that is worse in every way: all times exponential, much dressing and much rework. It blocks
+/// often, so it exercises every rule of the model.
+pub fn rough_shop(setters: u64, rack: u64) -> Shop fails { simpulse.DistError } {
+    Shop { setup: random(4.0)?, turn: random(14.0)?, grind: random(7.0)?, dress: random(10.0)?, dress_every: 5, fail_share: 0.15, ..customers_shop(setters, rack, 10.0)? }
+}
+
+/// The load of each step: the work that arrives for it, divided by what it can do if nothing holds it
+/// up. At 1.0 or more it cannot keep up, whatever the others do. Below 1.0 it can still be held up, so
+/// this is a first look, and `most` in main.blood is the answer.
+@derive(Copy, Eq, Show)
+pub struct Loads {
+    pub lathes: f64,
+    pub grinder: f64,
+    pub setters: f64,
+}
+
+pub fn loads(shop: Shop) -> Loads {
+    // A part that fails with probability p needs 1 / (1 - p) passes on average.
+    let passes = 1.0 / (1.0 - shop.fail_share)
+    let dressing = passes / shop.dress_every.to_f64() * shop.dress.mean
+    Loads {
+        // The setter works while the lathe stands still, so the setup is work for both.
+        lathes: (shop.setup.mean + shop.turn.mean) / shop.lathes.to_f64() / shop.gap.mean,
+        grinder: (passes * shop.grind.mean + dressing) / shop.gap.mean,
+        setters: (shop.setup.mean + dressing) / shop.setters.to_f64() / shop.gap.mean,
+    }
+}
+
+/// The same shop with so many blanks at the door that a lathe never waits for one, up to `time`. What
+/// it makes is the most that the line can make.
+pub fn never_short(shop: Shop, time: f64) -> Shop fails { simpulse.DistError } {
+    // A quarter more than the lathes could turn if nothing held them up.
+    let stock = 1.25 * time * shop.lathes.to_f64() / (shop.setup.mean + shop.turn.mean)
+    Shop { stock: stock.to_u64(), gap: Time { mean: NEVER, dist: simpulse.Dist.constant(NEVER)? }, ..shop.clone() }
+}
+
+/// What one run measures after the warm-up.
+@derive(Copy, Eq, Show)
+pub struct Figures {
+    /// Brackets done per shift.
+    pub made: f64,
+    /// Minutes from the arrival of a blank until it is done.
+    pub to_done: f64,
+    /// The share of their time that the lathes stand blocked, and that they wait for the setter.
+    pub blocked: f64,
+    pub unset: f64,
+}
+
+impl simpulse.Measures for Figures {
+    fn list(f: Figures) -> Vec<simpulse.Measure> {
+        [
+            simpulse.Measure { name: "made", value: f.made },
+            simpulse.Measure { name: "to done", value: f.to_done },
+            simpulse.Measure { name: "blocked", value: f.blocked },
+            simpulse.Measure { name: "unset", value: f.unset },
+        ]
+    }
+}
+
+/// Runs the shop once and measures it.
+pub fn run_line(shop: Shop, r: simpulse.Replication) -> Figures fails { simpulse.ModelError } {
+    let report = simulate(shop, draw(shop, r), r)?
+    let time = report.now - r.warm_up
+    let lathe_time = shop.lathes.to_f64() * time
+    Figures {
+        made: report.tally(TO_DONE, r.warm_up).count().to_f64() / time * SHIFT,
+        to_done: r.mean(report, TO_DONE),
+        blocked: lathe_minutes(report, BLOCKED, r.warm_up) / lathe_time,
+        unset: lathe_minutes(report, UNSET, r.warm_up) / lathe_time,
+    }
+}
+
+/// The weeks that are looked at when a shop cannot keep up.
+pub const WEEKS: [u64; 4] = [1, 5, 10, 20]
+
+/// How a shop that cannot keep up falls behind, one entry for each of `WEEKS`.
+pub struct Growth {
+    /// Minutes from the arrival of a blank until it is done, for those done in that week.
+    pub to_done: Vec<f64>,
+    /// Blanks that wait for a lathe at the end of the week.
+    pub pile: Vec<f64>,
+}
+
+impl simpulse.Measures for Growth {
+    fn list(g: Growth) -> Vec<simpulse.Measure> {
+        let all: Vec<simpulse.Measure> = []
+        for i in 0..WEEKS.len() {
+            all.push(simpulse.Measure { name: "to done, week ${WEEKS[i]}", value: g.to_done[i] })
+            all.push(simpulse.Measure { name: "pile, week ${WEEKS[i]}", value: g.pile[i] })
+        }
+        all
+    }
+}
+
+/// Runs the shop once from its opening and looks at it week by week.
+pub fn run_weeks(shop: Shop, r: simpulse.Replication) -> Growth fails { simpulse.ModelError } {
+    let report = simulate(shop, draw(shop, r), r)?
+    let g = Growth { to_done: [], pile: [] }
+    for week in WEEKS {
+        let end = week.to_f64() * WEEK
+        let times = simpulse.Tally.new()
+        for o in report.observations {
+            if o.key == TO_DONE && o.time >= end - WEEK && o.time < end { times.add(o.value) }
+        }
+        g.to_done.push(times.mean() ?? std.f64.NAN)
+        g.pile.push(count_at(report, WAITING, end))
+    }
+    g
+}

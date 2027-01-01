@@ -105,3 +105,5 @@ jobs:
       # The machine shop has no SimPy original. The program it is compared with is plain Python.
       - name: Compare the job shop with a program that does not use simpulse
         run: examples/job_shop/check.sh
+      - name: Compare the flow line with a program that does not use simpulse
+        run: examples/flow_line/check.sh

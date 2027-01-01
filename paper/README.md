@@ -37,7 +37,7 @@ paper/measure.sh env queue parallel wasm memory   # what the wall-clock times ne
 4. **Category.** Candidates: cs.SE (testing and debugging, the main argument), cs.MS (mathematical software), cs.PF (its description names "queueing, and simulation"). A primary category and cross-lists can be combined.
 5. **Licence of the paper.** arXiv offers CC BY 4.0, CC BY-SA 4.0, CC BY-NC-SA 4.0, CC BY-NC-ND 4.0, its own non-exclusive licence, and CC0. The choice cannot be changed later.
 6. **SimPy's maintainers.** Section 5 lists behaviour of SimPy that nobody has reported from here. Decide whether to write to them before the paper is public.
-7. **The repository.** It is private. The paper promises a script that reproduces its figures, so it should not appear before the repository does; section 9 has a place for the address, a tag and an archived copy.
+7. **The repository.** It is public since 31 December 2026, at <https://github.com/gernot-ohner/simpulse>. The paper promises a script that reproduces its figures; section 9 has a place for the address, a tag and an archived copy.
 
 ## Which version the paper describes
 

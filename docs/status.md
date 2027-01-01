@@ -2,7 +2,7 @@
 
 What has been built, milestone by milestone, and what has not. The [README](../README.md) says how to use simpulse; its known limits are [there](../README.md#known-limits) too.
 
-The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.28), and the spec marks which of its statements about Blood were verified against that compiler and which are still proposals.
+The event-scheduling core (milestone M1), the process layer and `Resource` (M2), and the other resource types, interrupts and condition events of SimPy (M3) are built. Random-number streams, variates, statistics and an experiment runner (M4 and the first part of M5) are built too. Blood is pre-alpha (0.0.29), and the spec marks which of its statements about Blood were verified against a compiler and which are still proposals.
 
 - M0, a feasibility spike, is complete. It answered every question it was given; the answers, and the questions opened since, are in [section 6 of the spec](spec.md#6-open-questions). The main result is that processes are written as state machines, because Blood tasks run in virtual time only inside its test VM. The experiments are in [spike/](../spike/README.md).
 - M1 is merged into `main`. It has the calendar, a naive reference kernel, the trace and their tests.
@@ -18,6 +18,7 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2),
   - the collectors `Tally`, `TimeWeighted` and `Counter`, and confidence intervals from Student's t (`Estimate`, `compare_paired`).
 - The first part of M5 is merged into `main`: experiments. An `Experiment` runs a model several times, in turn or on worker tasks, and gives an interval for each measure. The results are the same, bit for bit, for any number of workers. [docs/experiments.md](experiments.md) is the guide, and [examples/mmc/](../examples/mmc/) the example.
 - The three examples of M5 are built. [examples/mmc/](../examples/mmc/) is the queue with several servers. [examples/job_shop/](../examples/job_shop/) is the job shop and the machine repair in one: mills that break down, rush jobs, and what a fourth mill buys. It is compared with Erlang C, with Cobham's formula for priorities, with the Pollaczek-Khinchine formula for a machine that breaks down, and with a second program in plain Python.
+- [examples/flow_line/](../examples/flow_line/) came out of a second test with a user who had only the public material: two machines in series, a small rack that blocks the first, a shared setter, service after every 25 parts, and rework. It is compared with shops worked out by hand, with Erlang C and Jackson's theorem, with the exact Markov chain of a line that blocks, and with a second program in plain Python.
 - Model checking of protocols, the rest of M5, is not built.
 - The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
 

@@ -2,7 +2,7 @@
 
 For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) The rows of the table on random numbers, results and replications come from `examples/mmc`, which is not a port. What was not tried is not described, or is marked as such.
 
-simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.28). Names can change.
+simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.29). Names can change.
 
 ## The shift
 
@@ -117,14 +117,15 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 | `Container(env, capacity, init=level)` | `m.sim.add_container(capacity, level)` | [station.blood:130](../examples/gas_station/station.blood#L130) |
 | `yield c.get(x)`, `yield c.put(x)` | `sim.draw(c, x, pid)`, `sim.fill(c, x, pid)` | [station.blood:60](../examples/gas_station/station.blood#L60), [station.blood:96](../examples/gas_station/station.blood#L96) |
 | `c.level`, `c.capacity` | `sim.level(c)`; the model has to remember the capacity | [station.blood:76](../examples/gas_station/station.blood#L76) |
+| `Store(env, capacity=n)` in front of a machine | `m.sim.add_store(n)`; see "A buffer that blocks the machine before it" | [buffer_tests.blood](code/buffer_tests.blood) |
 | `Store(env)` | `m.sim.add_store(std.u64.MAX)` | [cable.blood:56](../examples/event_latency/cable.blood#L56) |
 | `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | [cable.blood:33](../examples/event_latency/cable.blood#L33), [cable.blood:38](../examples/event_latency/cable.blood#L38) |
 | `env.now` | `sim.now()` | [bank.blood:48](../examples/bank_renege/bank.blood#L48) |
 | `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:94](../examples/bank_renege/bank.blood#L94), [carwash.blood:99](../examples/carwash/carwash.blood#L99) |
 | constants of the module | `const`, or a struct that each state carries | [bank.blood:7](../examples/bank_renege/bank.blood#L7) |
 | variables of the module, attributes of shared objects | no direct form; see "Model data" | [theater.blood:70](../examples/movie_renege/theater.blood#L70) |
-| `random.expovariate(1 / mean)` | `stream.draw(dist)` with `simpulse.Dist.exponential(mean)?`, made before the model; the process owns the `RngStream`. See "When random draws happen" | [clinic.blood:36](../examples/mmc/clinic.blood#L36) |
-| `waits.append(x)` and a mean at the end | `sim.observe(KEY, x)`; after the run `report.tally(KEY, 0.0).mean()`, or `r.mean(report, KEY)` in a replication | [clinic.blood:107](../examples/mmc/clinic.blood#L107) |
+| `random.expovariate(1 / mean)` | `stream.draw(dist)` with `simpulse.Dist.exponential(mean)?`, made before the model; the process owns the `RngStream`. See "When random draws happen" | [clinic.blood:39](../examples/mmc/clinic.blood#L39) |
+| `waits.append(x)` and a mean at the end | `sim.observe(KEY, x)`; after the run `report.tally(KEY, 0.0).mean()`, or `r.mean(report, KEY)` in a replication | [clinic.blood:114](../examples/mmc/clinic.blood#L114) |
 | a loop over seeds | `simpulse.Experiment`, which also gives confidence intervals; see [experiments.md](experiments.md) | [main.blood:14](../examples/mmc/main.blood#L14) |
 | `print` in a process | `sim.observe(key, value)`, and print after the run | [bank.blood:41](../examples/bank_renege/bank.blood#L41), [bank.blood:105](../examples/bank_renege/bank.blood#L105) |
 
@@ -148,7 +149,7 @@ priv struct Mill {
 
 // The processes: one source and the mills. No state holds a `simpulse.Unit`, so this is not a `linear
 // enum`; a `Mill` owns random streams, so it cannot be `@derive(Copy)` either. It is a plain enum,
-// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.28 moves only
+// taken apart with `match move`. `mill` stands last in every variant, because Blood 0.0.29 moves only
 // the last owned field of a pattern and copies the others.
 enum Actor {
     // Waits for the arrival of job `next`.
@@ -245,19 +246,114 @@ If a machine fails with others, by the calendar or while it is idle, another pro
 
 **`sim.rejoin(job)` is the line that is easy to forget.** Without it the next job leaves the queue for a mill that never hears of it. The run ends without an error, with no job in the store and nobody unfinished; the only sign is a job too few in the results.
 
+## A buffer that blocks the machine before it
+
+A lathe puts its parts on a rack in front of a grinder, and the rack holds five. When it is full, the finished part stays in the lathe and the lathe stands still. In a model this needs nothing special: **the part keeps the `Unit` of its lathe while it waits for room, and releases it when it has some.** There are two ways to wait.
+
+**If nobody goes ahead of anybody**, the rack is a store with a limit, `m.sim.add_store(5)`. A `sim.put` into a full store waits, as `yield store.put(x)` does. These are the two arms of the part, from [buffer_tests.blood](code/buffer_tests.blood):
+
+<!-- part of: docs/code/buffer_tests.blood -->
+```blood
+.OnLathe { rack, key, lathe } => {
+    // Waits while the rack is full. The lathe goes into the next state and is not released.
+    sim.put(rack, simpulse.Item { key, handle: pid }, pid)
+    Part.Unloading { lathe }
+}
+.Unloading { lathe } => {
+    // `Wake.Stored`: the part is on the rack.
+    sim.release(move lathe)
+    sim.observe(UNLOADED, pid.to_f64())
+    sim.end(pid, 0.0)
+    Part.Gone
+}
+```
+
+And the grinder, a process that takes one part after the other:
+
+<!-- part of: docs/code/buffer_tests.blood -->
+```blood
+.Grinder { rack } => {
+    if wake is .Got { item, .. } {
+        sim.observe(TAKEN, item.handle.to_f64())
+        sim.hold(pid, 10.0)
+    } else {
+        // The start, or the end of a pass.
+        sim.get(rack, pid)
+    }
+    Part.Grinder { rack }
+}
+```
+
+Puts that wait enter in the order of the calls. That is so in a priority store too: the key decides which part leaves first and not which one gets in. SimPy does the same.
+
+**If some parts go ahead**, for example rework before what is still in the lathes, make the places on the rack a priority resource, `m.sim.add_priority_resource(5)`. A part asks for a place with its priority, and gives it back when the grinder takes it. From [examples/flow_line](../examples/flow_line/), where a failed part asks with `FIRST`:
+
+<!-- part of: examples/flow_line/shop.blood -->
+```blood
+.Turning { part, floor, lathe } => {
+    // The part asks for a place and keeps its lathe. This is all it takes to block.
+    sim.observe(BLOCKED, 1.0)
+    sim.request_with(floor.places, pid, SECOND, false)
+    Actor.Blocking { part, floor, lathe }
+}
+.Blocking { part, floor, lathe } => match sim.collect() {
+    .Some(place) => {
+        // If a place was free, this is the same moment, and the two changes cancel.
+        sim.observe(BLOCKED, -1.0)
+        sim.release(move lathe)
+        sim.get(floor.grinder, pid)
+        let pass = number_of(mut sim, floor, part, FIRST_PASS).to_u64()
+        Actor.OnRack { part, pass, floor, place }
+    }
+    .None => Actor.Blocking { part, floor, lathe }
+},
+```
+
+Then the rack is no store that a grinder could take from. In the example the part goes and gets the grinder itself; "A counter that belongs to a machine" below shows how.
+
+The two `sim.observe` lines measure how long the lathes stand blocked; see [How long a machine stands still](experiments.md#how-long-a-machine-stands-still).
+
 ## Pitfalls
 
 ### Model data
 
 A SimPy model keeps its data in module-level variables, dictionaries or objects, and every process can change them. simpulse has no place for such data. A process state belongs to one process. `sim.add_series` holds numbers that all processes can read, but nobody can change them.
 
-Two of the seven examples need shared variables: the number of tickets left in Movie Renege and the flag `broken` in Machine Shop. Reading random draws from a tape needs one too. The ports use a workaround, [board.blood](../examples/porting/board.blood): the first entries of `sim.observations`, a list that a model can write to, serve as variables. This works, but the list was not made for it, the values are all doubles, and code that reads the observations has to skip those entries.
+Two of the seven examples need shared variables: the number of tickets left in Movie Renege and the flag `broken` in Machine Shop. Reading random draws from a tape needs one too. The ports use a workaround, [board.blood](../examples/porting/board.blood): the first entries of `sim.observations`, a list that a model can write to, serve as variables. This works, but the list was not made for it, the values are all doubles, and code that reads the observations has to skip those entries. Look first whether the variable belongs to somebody.
 
-Data that never changes belongs in constants or in a small struct of ids that each state carries, such as `Bank` or `Shop`.
+**A variable that belongs to one process** is a field of its states. A machine that is a process counts its own parts there.
+
+**A counter that belongs to a machine** which the parts use in turn can be handed on from part to part. Make the machine a store with a single item: who has the item has the machine, and the `handle` of the item is the counter. "Every third stroke takes longer", from [counter_tests.blood](code/counter_tests.blood):
+
+<!-- part of: docs/code/counter_tests.blood -->
+```blood
+.Waiting { press } => {
+    let .Got { item, .. } = wake else { return Job.Waiting { press } }
+    let strokes = item.handle + 1
+    sim.hold(pid, if strokes % EVERY == 0 { 5.0 } else { 1.0 })
+    Job.Pressing { press, strokes }
+}
+.Pressing { press, strokes } => {
+    sim.observe(strokes, sim.now())
+    // Gives the press to the next job, with the new count.
+    sim.put(press, simpulse.Item { key: 0.0, handle: strokes }, pid)
+    sim.end(pid, 0.0)
+    Job.Gone
+}
+```
+
+A store starts empty, so a process puts the item in when the run begins. [examples/flow_line](../examples/flow_line/) has its grinder serviced after every 25 parts in this way. Two things to know: the machine has to be got before its counter can be read, so nobody else can look at it; and `sim.get` is a wait, even if it ends at the same time, so a port that must repeat the order of the original's events may not be able to use it.
+
+**Data that never changes** belongs in constants or in a small struct of ids that each state carries, such as `Bank` or `Shop`. Each id and each number takes 8 bytes, and `blood lint` reports a `@derive(Copy)` struct of more than 64 (`large_copy_struct`), so there is room for eight. If yours is larger:
+
+- Make a `const` of what is the same in every run.
+- Put numbers that belong together into one series and not into several. In `examples/flow_line` the numbers of part `n` are the entries from `n * NUMBERS` on, so one id does for five numbers.
+- Give a state only the ids that it and the states after it need.
+- Keep one id for a row of resources or stores that were added one after the other; see "a list of resources or stores" in the table above.
 
 ### States hold small values only
 
-In Blood 0.0.28, `match move` moves only the last binding of a pattern and copies the other owned ones. A list or a text in a state is therefore copied each time the process is woken. The ports avoid this: their states hold numbers, ids, tickets and units, and lists are given to `sim.add_series`. For the measurement see `spike/copies`.
+In Blood 0.0.29, `match move` moves only the last binding of a pattern and copies the other owned ones. A list or a text in a state is therefore copied each time the process is woken. The ports avoid this: their states hold numbers, ids, tickets and units, and lists are given to `sim.add_series`. For the measurement see `spike/copies`.
 
 ### Printing
 
@@ -347,11 +443,17 @@ For a port of a `with` block use `leave`. In Bank Renege and Movie Renege, `canc
 
 A call that gives nothing up at all shows at once: Bank Renege stopped with a model error.
 
-### A process that is finished must call `sim.end`
+### A process that is finished should call `sim.end`
 
-A generator ends when it returns. A state machine ends when it calls `sim.end`. Returning a last state such as `Gone` is not enough: without `sim.end` in the washing process, the cars of Carwash waited for ever, and simpulse reported no error.
+A generator ends when it returns. A state machine ends when it calls `sim.end`. After a last state such as `Gone` without it, the process is asleep and not over. Times, observations and `Report.unfinished` are the same as with it, and no error is reported, but:
 
-Call it also when nobody waits for the process. One that never ends stays in memory until the run is over. The kernel still keeps the last state of a process that has ended, to give it to `close`, unless the type says that `close` does nothing with such a state: `fn closes_quietly() -> bool { true }` ([bank.blood:85](../examples/bank_renege/bank.blood#L85)). It is right if a process holds no unit when it ends. The ports whose processes end say so.
+- **Who waits for its end waits for ever.** Without `sim.end` in the washing process, the cars of Carwash did.
+- `sim.has_ended` stays `false`, and `sim.interrupt` wakes the process instead of ending the run with `ModelError.EndedProcess`.
+- **Its memory is not used again before the run is over**, whatever `closes_quietly` says. A clinic with a million patients took 1,118 MB without `sim.end`, 628 MB with it, and 51 MB with it and `closes_quietly` (Apple M1 Pro, one run each, nothing observed).
+
+[ending_tests.blood](code/ending_tests.blood) shows all of this except the megabytes. So call it always, in the step that returns the last state, also if nobody waits for the process.
+
+The kernel still keeps the last state of a process that has ended, to give it to `close`, unless the type says that `close` does nothing with such a state: `fn closes_quietly() -> bool { true }` ([bank.blood:85](../examples/bank_renege/bank.blood#L85)). It is right if a process holds no unit when it ends. The ports whose processes end say so.
 
 After `sim.end` the process is never woken again. If it left a request in a queue, the grant is a model error, so give the request up with `sim.leave` first.
 
@@ -383,7 +485,7 @@ In Carwash the three are the setup process, the last car and its washing process
 
 Met while porting:
 
-- **Variables that all processes share**, except through the workaround above.
+- **Variables that many processes read and change at any time**, except through the workaround above. A counter that belongs to one process or one machine needs none; see "Model data".
 - **Output during the run.**
 - **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Text cannot be sent. Several numbers could go into a series that the sender adds with `sim.add_series`, with its index as the item; this was not tried.
 - **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one. For stores, containers and resources `sim.store_at`, `sim.container_at` and `sim.resource_at` do this; for a signal the port writes `simpulse.SignalId { index: .. }`.
