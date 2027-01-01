@@ -1,3 +1,5 @@
+/// What the ports of the SimPy examples share: the tape of random draws and Python's number
+/// formats.
 namespace porting
 
 /// The random draws of a SimPy run, in the order in which it made them. The port takes them

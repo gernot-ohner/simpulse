@@ -100,6 +100,8 @@ pub enum ModelError {
     BadSpawn { pid: u64 },
     /// `Sim.stock` was given an item for store `store`, which has no room for it.
     FullStore { store: u64 },
+    /// `series` is the index of a series that the model does not have.
+    UnknownSeries { series: u64 },
 }
 
 /// Names a list of numbers that the simulation state keeps, as `sim.add_series` returns it.
@@ -349,12 +351,21 @@ pub fn Sim.add_series(mut sim: Sim, move values: Vec<f64>) -> SeriesId {
     SeriesId { index: sim.series.len() - 1 }
 }
 
-/// The number of values in series `s`.
-pub fn Sim.series_len(sim: Sim, s: SeriesId) -> u64 { sim.series[s.index].len() }
+// Whether there is a series `index`. If not, that is a model error.
+priv fn has_series(mut sim: Sim, index: u64) -> bool {
+    if index < sim.series.len() { return true }
+    fault(mut sim, .UnknownSeries { series: index })
+    false
+}
+
+/// The number of values in series `s`. A series that the model does not have is a model error
+/// and has none.
+pub fn Sim.series_len(mut sim: Sim, s: SeriesId) -> u64 { if has_series(mut sim, s.index) { sim.series[s.index].len() } else { 0 } }
 
 /// Value number `i` of series `s`, counted from 0. A position past the end is a model error and
-/// gives 0.
+/// gives 0, and so does a series that the model does not have.
 pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
+    if !has_series(mut sim, s.index) { return 0.0 }
     if i >= sim.series[s.index].len() {
         fault(mut sim, .OutOfSeries { series: s.index, index: i })
         return 0.0
@@ -364,8 +375,10 @@ pub fn Sim.series_value(mut sim: Sim, s: SeriesId, i: u64) -> f64 {
 
 /// Changes value number `i` of series `s`, counted from 0, to `value`. Whoever reads it from now
 /// on gets the new value; nobody is woken. A position past the end is a model error and changes
-/// nothing: a series keeps the length it was added with.
+/// nothing: a series keeps the length it was added with. A series that the model does not have is
+/// a model error too.
 pub fn Sim.set_series_value(mut sim: Sim, s: SeriesId, i: u64, value: f64) {
+    if !has_series(mut sim, s.index) { return }
     if i >= sim.series[s.index].len() {
         fault(mut sim, .OutOfSeries { series: s.index, index: i })
         return

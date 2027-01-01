@@ -468,7 +468,7 @@ raise(pos, x):  while pos > 0 and x < h[parent(pos)]:  h[pos] = h[parent(pos)]; 
 
 **Traps**
 
-- A run made in two parts is not always the same as one run: a process that waits for the `until` event is resumed with priority -1, ahead of its place in the original order (10.2).
+- Between the two parts of a run the `until` event counts as not processed, and the waiters that were attached after the call have not been resumed. The next run resumes them before anything else, with priority -1 (10.2), which is where they would have been resumed without the stop: the run as a whole is the same as one run (checked on 1 January 2027 with waiters that spawn, interrupt and wait in conditions). An earlier version of this page said that the order changes.
 - `run(until=process)` returns before processes that began to wait for the same process during the run have been told (10.1).
 
 **Accidental:** the return of an exception in 10.4 and the lost waiters of 10.5.

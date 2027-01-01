@@ -86,8 +86,9 @@ Both note a pause at 5, 11 and 17.
 | `env.now` | `sim.now()`, `m.sim.now()` | The second one outside `step`. |
 | `env.process(gen(env))`, `simpy.Process(env, gen(env))` | `m.spawn(Guest.Parent)`, `sim.spawn(mut born, Guest.Arriving { d: 2.0 })` | The first one before the run, the second one in a `step`. Both return the pid. As in SimPy, the new process does not run before the current step is over. Wakes with `Wake.Start`. |
 | `env.run()` | `m.run()` | Then `let report = simpulse.Model.finish(move m)?`, which closes the processes and returns what was observed. |
-| `env.run(until=20)` | `m.run_until(20.0)` | Events at exactly 20 do not happen, as in SimPy. It can be called again with a later time. |
-| `env.run(until=proc)` | `m.run_until_ended(p)` | Stops when `p` has ended and all who waited for its end have been told; `m.sim.end_value(p)` has the value. SimPy stops before it tells those who began to wait after `run` was called. If `p` never ends the run stops when nothing is left, where SimPy raises a `RuntimeError`: ask `m.sim.has_ended(p)`. |
+| `env.run(until=20)` | `m.run_until(20.0)` | Events at exactly 20 do not happen, as in SimPy. It can be called again with a later time. The stop is at exactly that time. SimPy computes it from the delay, which can round up: `run(until=0.9)` after a run to 0.3 still executes an event at 0.9 there, and not here. |
+| `raise simpy.core.StopSimulation(3)` in a process | `sim.fire(s, 3.0)` | No call in a step stops the run. Fire a signal, and run with `m.run_until_fired(s)`. |
+| `env.run(until=proc)` | `m.run_until_ended(p)` | Stops when `p` has ended and every process that waits for its end has been woken; `m.sim.end_value(p)` has the value. SimPy returns earlier, before it resumes the processes that began to wait after `run` was called; the next run resumes them first, so the whole is the same. A process that waits in `sim.any_of` is woken after the stop, in both. If `p` never ends the run stops when nothing is left, where SimPy raises a `RuntimeError`: ask `m.sim.has_ended(p)`. |
 | `env.run(until=event)` | `m.run_until_fired(s)` | The same for a signal; `m.sim.signal_value(s)` has the value. |
 | `env.step()` | | No counterpart for a model. `Calendar`, the event list without processes, has `Calendar.step`. |
 | `env.peek()` | | No counterpart for a model. `Calendar.peek` returns the next event or `.None`. |
@@ -107,7 +108,8 @@ Both note a pause at 5, 11 and 17.
 | `ev.succeed(3)` | `sim.fire(s, 3.0)` | The value has to be given. A second time is `ModelError.FiredTwice`. |
 | `v = yield ev` | `sim.wait(s, pid)`, `.Signalled { value, .. }` | Wakes with `Wake.Signalled`. If the signal has been fired and told, `step` is called again at once. |
 | `ev.triggered`, `ev.value` | `sim.signal_value(s)` | `.None` until it is fired. |
-| `ev.processed` | `sim.happened(a)` | Takes the ticket of a wait. `false` for a request whose grant has not been told yet. |
+| `ev.processed` | `sim.happened(a)` | Takes the ticket of a wait. `false` for a request whose grant has not been told yet. `true` also for a wait that was given up. |
+| One event that several processes yield, such as a shared `deadline = env.timeout(5)` | `sim.wait(s, pid)` | A ticket belongs to the process that asked for it, and the ticket of another process is `ModelError.NotYourTicket`. Only a signal can be shared: one process holds and fires it, the others wait for it. That is one event later than SimPy's timeout. |
 | `ev.fail(exc)`, `ev.ok`, `ev.defused` | | No counterpart. Fire the signal with a value that means failure. |
 | `ev.trigger(other)` | | No counterpart. A process that waits for the one and fires the other does it. |
 | `ev.callbacks.append(f)`, `simpy.util.subscribe_at(ev)` | | No counterpart. Spawn a process that waits for the signal. |
@@ -124,6 +126,7 @@ Both note a pause at 5, 11 and 17.
 | `proc.target`, `proc.name` | | No counterpart. The state says what the process waits for. |
 | An exception that leaves the generator | | No counterpart. End with a value that means failure. |
 | `proc.interrupt(cause)` | `sim.interrupt(target, 1.0)` | Takes the pid of the other process. The cause has to be given. Interrupting a process that has ended is `ModelError.EndedProcess`. |
+| An interrupt that the generator does not catch | | No counterpart. In SimPy the process fails and the run ends with the exception. A step that ignores `Wake.Interrupted` is not woken again by what it waited for, except by a request, and nothing reports it. |
 | `except simpy.Interrupt as i:` and `i.cause` | `if wake is .Interrupted { cause, .. }` | In the arm of the state that waited. A hold no longer wakes the process then. A request still does, so give it up with `sim.leave`. A get takes an item without waking it, so go back to it with `sim.rejoin(job)` or give it up with `sim.cancel(job)`. |
 | `yield` the same event again after an interrupt | `sim.rejoin(t)` | `false` if it has happened in the meantime; then go on in this step. |
 
@@ -134,7 +137,7 @@ Both note a pause at 5, 11 and 17.
 | `yield a \| b`, `env.any_of([a, b])`, `AnyOf(env, [a, b])` | `sim.any_of(pid, [ask, limit])` | Takes tickets. Wakes with `Wake.Met`. As in SimPy, nothing is cancelled. |
 | `yield a & b`, `env.all_of([a, b])`, `AllOf(env, [a, b])` | `sim.all_of(pid, [a, b])` | Wakes with `Wake.Met`. |
 | `yield (a & b) \| c` | `let both = sim.all_of(pid, [a, b])`, `sim.any_of(pid, [both, c])` | |
-| `ev in result` | `sim.happened(a)` | |
+| `ev in result` | `sim.happened(a)` | The answer of the moment of the call: ask in the step that is woken with `Wake.Met`, and keep the answer in the state if it is needed later. |
 | `req in result` | `sim.collect_for(ask)` | `.Some(unit)` or `.None`. |
 | `result[get]` of a store | `sim.collect_item(got)` | `.Some(item)` or `.None`. |
 | `result.values()`, `result.todict()` | | No counterpart. Ask for each ticket. |
@@ -148,6 +151,7 @@ Both note a pause at 5, 11 and 17.
 | `req = r.request()`, `yield req` | `sim.request(r, pid)`, `match sim.collect()` | Wakes with `Wake.Granted`, also if a unit is free at once. Then `sim.collect` hands over the `Unit`. |
 | `r.release(req)`, or the end of a `with` block | `sim.release(move unit)` | |
 | `yield r.release(req)` | `sim.release(move unit)` | `sim.release` returns nothing to wait on. Leave the `yield` out and carry on with the next line of the same `step` call. |
+| `r.release(req)` by another process | | No counterpart. The `Unit` belongs to the process that collected it and can move only into a process that this one spawns. Tell the holder to release it, with a signal or an interrupt. |
 | `req.cancel()` | `sim.cancel(ask)` | `false` if the unit has been granted by then; it still comes and has to be collected. |
 | The end of a `with` block without the unit | `sim.leave(ask)` | Right in every state before the unit is collected. |
 | `r.count` | `sim.in_use(r)` | |
@@ -155,7 +159,7 @@ Both note a pause at 5, 11 and 17.
 | `r.capacity` | `sim.capacity(r)` | |
 | `r.users`, `r.queue` as lists | | No counterpart. `sim.in_use(r)` and `sim.queue_len(r)` count them. |
 | `simpy.PriorityResource(env, 1)` | `m.sim.add_priority_resource(1)` | Requests of equal priority are served in the order in which they were made. |
-| `r.request(priority=2)` | `sim.request_with(r, pid, priority, preempt)` | Priorities are `i64`, smaller first, as in SimPy. `preempt` has to be given; SimPy's default is `true`. |
+| `r.request(priority=2)` | `sim.request_with(r, pid, priority, preempt)` | Priorities are `i64`, smaller first, as in SimPy, which also takes floats and tuples: scale a due date to a whole number. `preempt` has to be given; SimPy's default is `true`. |
 | `simpy.PreemptiveResource(env, 1)` | `m.sim.add_preemptive_resource(1)` | |
 | `except simpy.Interrupt as i:` with `Preempted` as the cause; `i.cause.by`, `i.cause.usage_since` | `if wake is .Preempted { by, since, .. }` | A wake of its own, `Wake.Preempted`. `by` is a pid. The victim still has its `Unit` and releases it, which frees nothing. |
 
@@ -176,7 +180,7 @@ Both note a pause at 5, 11 and 17.
 | `put.cancel()`, `get.cancel()`, or the end of a `with` block | `sim.cancel(got)` | `false` if it has been served. |
 | `len(s.items)` | `sim.stored(s)` | |
 | `s.capacity` | `sim.store_capacity(s)` | `std.u64.MAX` for a store without a limit. |
-| `s.items.append(item)` before the run | `m.sim.stock(s, item)` | Puts the item in without a process. A priority store puts it in its order. A full store is `ModelError.FullStore`. |
+| `s.items.append(item)` before the run, `heapq.heappush(s.items, item)` for a `PriorityStore` | `m.sim.stock(s, item)` | Puts the item in without a process. A priority store puts it in its order. A full store is `ModelError.FullStore`, and a process that waits for an item gets it; SimPy's list checks neither. |
 | `s.items` as a list, `put_queue`, `get_queue` | | No counterpart. |
 | `simpy.FilterStore(env, 5)` | `m.sim.add_filter_store(5)` | |
 | `s.get(lambda item: ...)` | `sim.get_where(s, filter, pid)` | The filter is `simpulse.Filter.KeyIs { key: 4.0 }`, `simpulse.Filter.KeyBetween { low: 3.0, high: 5.0 }`, `simpulse.Filter.HandleIs { handle: 2 }` or `simpulse.Filter.Any`. There are no functions as filters. |
@@ -199,6 +203,7 @@ Both note a pause at 5, 11 and 17.
 | `float('inf')` as a time that never comes | `simpulse.Dist.constant(1.0e12)?` | Infinity is refused. Take a constant longer than any run. |
 | `random.weibullvariate(3, 1.5)` | `simpulse.Dist.weibull(1.5, 3.0)?` | Shape, scale. Python has the scale first. |
 | `random.choices(values, weights)` | `simpulse.Dist.discrete([1.0, 2.0], [0.7, 0.3])?` | |
+| `random.betavariate`, `paretovariate`, `vonmisesvariate`, `randint`, `shuffle`, `sample` | | No counterpart. `simpulse.Dist.discrete` takes whole numbers with their weights, `simpulse.Dist.empirical` a sample of your own, and `stream.next()` gives a number between 0 and 1 for a formula of your own. |
 | A loop over seeds | `simpulse.replicate(20) { r => mean_wait(2, gap, service, r)? }?` | One number for each replication. `r` counts from 0; move each stream with `reset_to_substream(r)`, as the README's model does. |
 | Mean and interval by `numpy` or `scipy` | `a.estimate(0.95)?` | An `Estimate` with `mean`, `half_width`, `e.low()` and `e.high()`, from Student's t. |
 | Two systems on the same seeds | `simpulse.compare_paired(a.values, b.values, 0.95)?` | The interval of the difference. |
@@ -208,7 +213,7 @@ Both note a pause at 5, 11 and 17.
 | `statistics.mean(waits)` | `report.tally(0, 0.0).mean()` | The key, and the time before which nothing counts. |
 | A queue length averaged over time | `report.time_weighted(0, 0.0, 0.0)?.mean()` | The key, the level at time 0, and the end of the warm-up. Observe the level each time it changes. |
 | A log of all events, by patching `env.step` | `m.sim.trace.start()`, `report.trace` | A line for each wake. |
-| `print` in a process | | No counterpart. Observe, and print after the run. |
+| `print` in a process | | No counterpart. Observe, and print after the run. While looking for a mistake, `dbg(sim.now())` prints the line and the value to the error stream in a dev build. |
 | A list that all processes read | `m.sim.add_series([2.5, 1.5])`, `sim.series_value(s, i)` | |
 | A counter that belongs to one machine | `sim.put(press, simpulse.Item { key: 0.0, handle: strokes }, pid)` | The machine is a store with one item, which carries the counter. See [Model data](porting-from-simpy.md#model-data). |
 | A variable that all processes change | `m.sim.add_series([50.0])`, `sim.series_value(s, 0)`, `sim.set_series_value(s, 0, left)` | A series of one number, or of one number for each movie or machine. The values are `f64`. See [Model data](porting-from-simpy.md#model-data). |

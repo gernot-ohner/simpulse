@@ -65,7 +65,8 @@ test "a run to a signal stops when all who waited for it have been told" {
     let _ = Model.finish(move m)?
 }
 
-// A run made in two parts is the same as one run. In SimPy it is not (rules 10.1 and 10.2).
+// A run made in two parts is the same as one run. So it is in SimPy, where the stop comes
+// earlier (rules 10.1 and 10.2).
 test "a run to a signal and the rest of the run give what one run gives" {
     let whole = ""
     for parts in [false, true] {
@@ -110,4 +111,34 @@ test "a run to a signal that the model does not have is a model error" {
     m.spawn(Ear.Bystander { at: 1.0 })
     assert m.run_until_fired(SignalId { index: 2 }) == 0
     assert fault_of(move m) == .Some(ModelError.UnknownSignal { signal: 2 })
+}
+
+// A wait that is made between two runs for something that is over is woken when the next run
+// begins. A run to an end that has been told is not such a run: it leaves the clock and the wait.
+test "a run to an end that has been told leaves a wait made since then for the next run" {
+    let m = Model.new<Ear>()
+    let bell = m.sim.add_signal()
+    let worker = m.spawn(Ear.Mortal { at: 1.0 })
+    let idle = m.spawn(Ear.Deaf { signal: bell })
+    m.run_until(8.0)
+    m.sim.await_end(worker, idle)
+    assert m.run_until_ended(worker) == 0
+    assert m.sim.now() == 8.0
+    assert m.sim.observations.is_empty()
+    assert m.run() == 1
+    assert moments(Model.finish(move m)?) == "401@8.0 "
+}
+
+// The event of a condition comes after the end that met it, as in SimPy.
+test "a run to an end stops before a process that waits for it in a condition is woken" {
+    let m = play_model([
+        [.Hold { d: 3.0, to: 1 }, .Sleep, .End],
+        [.Await { pid: 0, to: 1 }, .Hold { d: 100.0, to: 2 }, .AnyOf { of: 21, to: 3 }, .Sleep],
+        [.Await { pid: 0, to: 1 }, .Sleep],
+    ])
+    m.run_until_ended(0)
+    // Process 2 waits for the end itself and has heard of it. Process 1 has not yet.
+    assert play_words(m.sim) == "0:hold1@3.0 2:ended1@3.0 "
+    m.run()
+    assert play_log(move m) == "0:hold1@3.0 2:ended1@3.0 1:met3@3.0 "
 }

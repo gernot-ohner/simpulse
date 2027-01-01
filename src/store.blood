@@ -167,10 +167,15 @@ pub fn Sim.stored(mut sim: Sim, s: StoreId) -> u64 {
 pub fn Sim.store_capacity(mut sim: Sim, s: StoreId) -> u64 { if has_store(mut sim, s.index) { sim.stores[s.index].capacity } else { 0 } }
 
 /// Puts `item` into store `s` without a process and without a wait: for the items that are
-/// there when the run begins, where a SimPy model writes `store.items.append(item)`. Before the
-/// run it is `m.sim.stock(s, item)`. A priority store puts the item in its order. If a process
-/// waits for an item that this one can be, it gets it at the current time. A store that is full
-/// is the model error `FullStore`: an item that may have to wait for room needs `sim.put`.
+/// there when the run begins, where a SimPy model writes `store.items.append(item)`, or
+/// `heapq.heappush(store.items, item)` for a `PriorityStore`. Before the run it is
+/// `m.sim.stock(s, item)`.
+///
+/// It does more than SimPy's list does. A priority store puts the item in its order. If a
+/// process waits for an item that this one can be, it gets it at the current time. A store that
+/// is full is the model error `FullStore`: an item that may have to wait for room needs
+/// `sim.put`. The item does not stand in line, so it can take the room that a put was waiting
+/// for.
 pub fn Sim.stock(mut sim: Sim, s: StoreId, item: Item) {
     if !has_store(mut sim, s.index) { return }
     if !sim.stores[s.index].accept(item) {

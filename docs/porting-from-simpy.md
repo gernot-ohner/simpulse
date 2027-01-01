@@ -122,6 +122,7 @@ All processes of a model are variants of one enum. SimPy's `source` and `custome
 | `yield s.put(x)`, `x = yield s.get()` | `sim.put(s, item, pid)`, `sim.get(s, pid)`; the wake `.Got { item, .. }` has the item | [cable.blood:33](../examples/event_latency/cable.blood#L33), [cable.blood:38](../examples/event_latency/cable.blood#L38) |
 | `env.now` | `sim.now()` | [bank.blood:48](../examples/bank_renege/bank.blood#L48) |
 | `env.run()`, `env.run(until=t)` | `m.run()`, `m.run_until(t)`. Events at exactly `t` do not happen, as in SimPy | [bank.blood:94](../examples/bank_renege/bank.blood#L94), [carwash.blood:99](../examples/carwash/carwash.blood#L99) |
+| `env.run(until=proc)`, `env.run(until=event)` | `m.run_until_ended(p)`, `m.run_until_fired(s)` | [simpy_table_tests.blood](code/simpy_table_tests.blood) |
 | constants of the module | `const`, or a struct that each state carries | [bank.blood:7](../examples/bank_renege/bank.blood#L7) |
 | variables of the module, attributes of shared objects | a series: `sim.series_value(s, i)`, `sim.set_series_value(s, i, x)`; see "Model data" | [theater.blood:70](../examples/movie_renege/theater.blood#L70) |
 | `random.expovariate(1 / mean)` | `stream.draw(dist)` with `simpulse.Dist.exponential(mean)?`, made before the model; the process owns the `RngStream`. See "When random draws happen" | [clinic.blood:39](../examples/mmc/clinic.blood#L39) |
@@ -342,7 +343,7 @@ A SimPy model keeps its data in module-level variables, dictionaries or objects,
 }
 ```
 
-Put the item in before the run, with `m.sim.stock(press, simpulse.Item { key: 0.0, handle: 0 })`. [examples/flow_line](../examples/flow_line/) has its grinder serviced after every 25 parts in this way. Two things to know: the machine has to be got before its counter can be read, so nobody else can look at it; and `sim.get` is a wait, even if it ends at the same time, so a port that must repeat the order of the original's events may not be able to use it. A counter that others read at any time is a value of a series.
+Put the item in before the run, with `m.sim.stock(press, simpulse.Item { key: 0.0, handle: 0 })`. [examples/flow_line](../examples/flow_line/) has a grinder of this kind, which is serviced after every 25 parts. Two things to know: the machine has to be got before its counter can be read, so nobody else can look at it; and `sim.get` is a wait, even if it ends at the same time, so a port that must repeat the order of the original's events may not be able to use it. A counter that others read at any time is a value of a series.
 
 **Data that never changes** belongs in constants or in a small struct of ids that each state carries, such as `Bank` or `Shop`. Each id and each number takes 8 bytes, and `blood lint` reports a `@derive(Copy)` struct of more than 64 (`large_copy_struct`), so there is room for eight. If yours is larger:
 
@@ -357,7 +358,7 @@ In Blood 0.0.30, `match move` moves only the last binding of a pattern and copie
 
 ### Printing
 
-`step` cannot print. The compiler refuses it, because the trait gives a process no access to the console. A port notes what happened with `sim.observe`, which adds the time, and prints when the run is over. An observation is a key and one number, so the ports pack the kind of line and the number of the customer into the key.
+`step` cannot print. The compiler refuses it, because the trait gives a process no access to the console. (Blood's `dbg(expr)` is the exception: in a dev build it writes the line and the value to the error stream, which helps while looking for a mistake and is silent in a release build.) A port notes what happened with `sim.observe`, which adds the time, and prints when the run is over. An observation is a key and one number, so the ports pack the kind of line and the number of the customer into the key.
 
 The lines come out only if the run succeeds. If the model makes an error, `Model.finish` fails and the observations are lost with it.
 
@@ -371,7 +372,7 @@ To give the same results as the original, a port must make its draws in the same
 - `env.process(..)` and `sim.spawn(..)` do not run the new process at once. In `source`, the time to the next customer is drawn before the new customer draws its patience, although the line stands below the call.
 - A draw in the argument of a `yield`, as in `yield env.timeout(random.expovariate(..))`, happens before the wait. It belongs to the arm that calls `sim.hold`, not to the arm that is woken.
 
-The ports have to repeat Python's numbers. A model that need not do so takes its numbers from `simpulse.RngStream`, one stream for each source of randomness, each owned by the process that draws from it. The results then agree with SimPy's on average and not line by line. A stream can also read recorded numbers (`RngStream.from_variates`), but it belongs to one process; here all processes draw from one sequence, as they do from Python's `random`, so the ports share a tape through the board ([tape.blood](../examples/porting/tape.blood)).
+The ports have to repeat Python's numbers. A model that need not do so takes its numbers from `simpulse.RngStream`, one stream for each source of randomness, each owned by the process that draws from it. The results then agree with SimPy's on average and not line by line. A stream can also read recorded numbers (`RngStream.from_variates`), but it belongs to one process; here all processes draw from one sequence, as they do from Python's `random`, so the ports share a tape, whose place is a value of a series ([tape.blood](../examples/porting/tape.blood)).
 
 The ports read draws that the original recorded, and fail if any are left over. For Movie Renege and Machine Shop, which print only a summary, that check says more than the output.
 
@@ -486,6 +487,9 @@ In Carwash the three are the setup process, the last car and its washing process
 Met while porting:
 
 - **Output during the run.**
+- **A helper that waits**, SimPy's `yield from use(machine)`. A part of a process that waits cannot be written once and called from several kinds of process: its states are variants of each enum that uses it.
+- **Functions in a state.** A state cannot hold a function, so a rule that SimPy code passes as a callable becomes a variant or a number that a `match` decides on.
+- **A unit that changes hands.** Only the process that collected a `Unit` can release it, and it can pass it on only to a process that it spawns.
 - **Objects as messages.** An item of a store is a number and an index. The messages of the two store examples depend only on the time at which they were sent, so the time is the item. Text cannot be sent. Several numbers could go into a series that the sender adds with `sim.add_series`, with its index as the item; this was not tried.
 - **Lists in the shared data.** Movie Renege has a dictionary of events. The port adds the three signals one after the other and computes their ids from the first one. For stores, containers and resources `sim.store_at`, `sim.container_at` and `sim.resource_at` do this; for a signal the port writes `simpulse.SignalId { index: .. }`.
 

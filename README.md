@@ -14,7 +14,7 @@ blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
 
 The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library.
 
-These pages describe `main`, which is ahead of version 0.1.0: `Model.run_until_ended`, `Model.run_until_fired`, `Sim.set_series_value`, `Sim.stock` and the three capacities come with the next version. To use them now, replace `@v0.1.0` with `--branch main`.
+These pages describe `main`, which is ahead of version 0.1.0: `Model.run_until_ended`, `Model.run_until_fired`, `Sim.set_series_value`, `Sim.stock`, `Sim.capacity`, `Sim.store_capacity` and `Sim.container_capacity` come with the next version. To use them now, replace `@v0.1.0` with `--branch main`.
 
 ## A first model
 
@@ -149,7 +149,7 @@ This is twenty independent runs of 10,000 customers for each number of clerks. Q
 
 What the library does is compared with other sources:
 
-- **SimPy 4.1.2.** `differential/run.sh` runs 5,000 random models on both sides and compares them event by event; none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows.
+- **SimPy 4.1.2.** `differential/run.sh` runs 5,000 random models on both sides and compares, entry by entry, what every process does and what wakes it; none differs. `differential/simpy_cases` has 124 small SimPy programs with their recorded logs, which the design follows and the unit tests repeat. [docs/status.md](docs/status.md) says what the comparison leaves out.
 - **Queueing theory.** The waits of simulated queues equal the Lindley and Kiefer-Wolfowitz recursions exactly, and random queues are compared with Erlang C. The machine shop is compared with the formulas for priorities and for breakdowns, and the production line with those for queues in series and with the exact Markov chain of a line that blocks. A second program in plain Python repeats each of the two.
 - **A second implementation.** The event list is compared with a naive one, and the random-number generator with one in Python, bit for bit.
 
@@ -167,7 +167,9 @@ Some differences from SimPy are deliberate:
 - **Messages are numbers.** So are the causes of interrupts and the values of signals and ends. An item in a store is a key and a number, for example an index into lists that you add with `sim.add_series`. A filter is one of four fixed kinds, not a function.
 - **Giving a unit back is not something to wait for.** In SimPy a process can write `yield res.release(req)` and pause until the unit has been handed back. `sim.release(unit)` returns nothing to wait on: leave the `yield` out and let the process carry on with its next line.
 - **A request stays in its queue** when its process no longer wants it, and still wakes the process when it is granted. Give it up with `sim.leave`; ignoring the unit is the model error `UncollectedGrant`. In SimPy such a unit is lost without a word.
-- **An item can still be lost without a word.** That happens when a process is interrupted during `sim.get` and does not go back to it, and when a condition has collected an item and the process does not take it in the step in which it hears of that.
+- **An item can still be lost without a word.** That happens when a process is interrupted during `sim.get` and does not go back to it, when a get or its condition has brought an item and the process does not take it in the step in which it hears of that, when it gave the get up too late, and when it ends first. An amount that `sim.draw` took for a process that does not hear of it is lost too.
+- **An interrupt has to be answered.** A SimPy process that does not catch an interrupt fails, and the run ends. A simpulse process that ignores `Wake.Interrupted` is not woken again by the hold, the signal or the item it was waiting for, and nothing reports it: go back to the wait with `sim.rejoin`, or give it up.
+- **A ticket belongs to one process.** Two SimPy processes can yield the same timeout or request. Here only a signal is shared, so a common deadline is a process that holds and then fires one.
 - A container refuses an amount that is infinite or not a number.
 - An id or a ticket of another model is not always noticed, and can then name the wrong object.
 

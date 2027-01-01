@@ -105,3 +105,19 @@ test "changing a value past the end of a series is a model error and changes not
     assert m.sim.series_value(s, 1) == 0.5
     assert fault_of(move m) == .Some(ModelError.OutOfSeries { series: 1, index: 2 })
 }
+
+// An id is a number, and one of another model can be past the end of this one's series.
+test "a series that the model does not have is a model error" {
+    for call in 0..3 {
+        let m = Model.new<Reader>()
+        let _ = m.sim.add_series([1.0])
+        let far = SeriesId { index: 3 }
+        match call {
+            0 => { assert m.sim.series_value(far, 0) == 0.0 }
+            1 => { assert m.sim.series_len(far) == 0 }
+            _ => { m.sim.set_series_value(far, 0, 2.0) }
+        }
+        assert m.sim.series_value(SeriesId { index: 0 }, 0) == 1.0
+        assert fault_of(move m) == .Some(ModelError.UnknownSeries { series: 3 })
+    }
+}

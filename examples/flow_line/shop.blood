@@ -144,8 +144,6 @@ priv fn number_of(mut sim: simpulse.Sim, floor: Floor, part: u64, what: u64) -> 
 // The processes: one source, the parts, and a dressing each time that the wheel is due. A state with a
 // `simpulse.Unit` makes this a `linear enum`. `pass` is the next pass of the part, an entry of `passes`.
 linear enum Actor {
-    // Puts the grinder into its store when the shop opens.
-    Opening { floor: Floor },
     // Waits for the arrival of part `next`.
     Source { next: u64, floor: Floor },
     Arriving { part: u64, floor: Floor },
@@ -177,11 +175,6 @@ priv fn free_grinder(mut sim: simpulse.Sim, pid: u64, floor: Floor, passes: u64)
 impl simpulse.Process for Actor {
     fn step(move a: Actor, wake: simpulse.Wake, pid: u64, mut sim: simpulse.Sim, mut born: Vec<Actor>) -> Actor {
         match move a {
-            .Opening { floor } => {
-                free_grinder(mut sim, pid, floor, 0)
-                sim.end(pid, 0.0)
-                Actor.Gone
-            }
             .Source { next, floor } => {
                 // The first wake is `Wake.Start`; every later one is an arrival.
                 if wake is .Held { .. } {
@@ -304,7 +297,6 @@ impl simpulse.Process for Actor {
             .Blocking { part: _, floor: _, lathe } => sim.release(move lathe),
             .OnRack { part: _, pass: _, floor: _, place } => sim.release(move place),
             .Dressing { passes: _, floor: _, setter } => sim.release(move setter),
-            .Opening { .. } => {}
             .Source { .. } => {}
             .Arriving { .. } => {}
             .WaitsForLathe { .. } => {}
@@ -342,7 +334,8 @@ pub fn simulate(shop: Shop, d: Draws, r: simpulse.Replication) -> simpulse.Repor
         passes: m.sim.add_series(move passes),
         dressings: m.sim.add_series(d.dressings.clone()),
     }
-    m.spawn(Actor.Opening { floor })
+    // The grinder is in its store when the shop opens, with no passes since its last dressing.
+    m.sim.stock(floor.grinder, simpulse.Item { key: 0.0, handle: 0 })
     m.spawn(Actor.Source { next: 0, floor })
     r.run(mut m)
     simpulse.Model.finish(move m)?
