@@ -486,7 +486,7 @@ Status on 30 December 2026:
 - M3: every construct is built: tickets and giving a wait up, interrupts, signals, the end of a process as something to wait for, conditions, `PriorityResource`, `PreemptiveResource`, `Container` and the three stores. The random models of section 4.4 use all of them and agree with SimPy.
 - M4, the experiment runner and the examples of M5 are built; [status.md](status.md) says what they contain. `examples/job_shop` is the job shop and the machine repair in one. Model checking of protocols is not built.
 
-The library has 469 tests, the example 4, the differential package 34 and `web/lab` 12.
+The library has 469 tests, the example 4, the differential package 34 and the model of the live lab, which was in `web/lab` then, 12.
 
 ## 6. Open questions
 

@@ -149,6 +149,21 @@ class Versions(unittest.TestCase):
 
     def test_a_tag_command_for_another_version(self):
         self.assertEqual(len(self.problems('docs/maintaining.md', 'git tag v0.2.0', 'git tag v0.1.0')), 1)
+        self.assertEqual(len(self.problems('docs/maintaining.md', 'origin v0.2.0', 'origin v0.2.0.1')), 1)
+        self.assertEqual(len(self.problems('docs/maintaining.md', 'Tag it:', 'Not `git tag v0.1.0 && git push origin v0.1.0`, but')), 1)
+
+    def test_a_version_with_more_behind_it(self):
+        self.assertEqual(len(self.problems('README.md', 'at version 0.2.0', 'at version 0.2.0-rc1')), 1)
+        self.assertEqual(len(self.problems('README.md', '@v0.2.0', '@v0.2.0-rc1')), 1)
+        self.assertEqual(len(self.problems('README.md', '@v0.2.0', '@v0.2.0.1')), 1)
+        self.assertEqual(len(self.problems(version='0.2')), 6)
+
+    def test_a_release_candidate_everywhere(self):
+        pages = {name: text.replace('0.2.0', '0.2.0-rc1') for name, text in self.PAGES.items()}
+        self.assertEqual(docs.version_problems('0.2.0-rc1', '0.0.29', pages), [])
+
+    def test_another_package_is_not_the_install_command(self):
+        self.assertEqual(self.problems('README.md', 'In a new package:', 'blood pkg add github:b/other@v9.0.0\n'), [])
 
     def test_another_blood_version_than_the_pin(self):
         self.assertEqual(len(self.problems(toolchain='0.0.30')), 1)

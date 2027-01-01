@@ -322,20 +322,27 @@ def install_problems(page, text, blood):
 
 # --- 7. The versions ---
 
+# A version as a page writes it, with what may follow the numbers, so that 0.1.0-rc1 and 0.1.0.1 are not read as 0.1.0.
+VERSION = r'\d+(?:\.\d+)*(?:-\w+(?:\.\w+)*)?'
+
 def version_problems(version, toolchain, pages):
     """`pages` has the text of README, MAINTAINING and the pages of VERSIONED, by path."""
     problems = []
     for page, text in pages.items():
-        said = re.findall(r'simpulse is at version (\d+(?:\.\d+)*)', text)
+        said = re.findall(rf'simpulse is at version ({VERSION})', text)
         if page in VERSIONED and not said:
             problems.append(f'{page}: no sentence "simpulse is at version ..."')
         problems += [f'{page}: says version {other}, and package.blood has {version}' for other in said if other != version]
         problems += [f'{page}: the install command has v{other}, and package.blood has {version}'
-                     for other in re.findall(r'blood pkg add \S+?@v(\d+(?:\.\d+)*)', text) if other != version]
+                     for other in re.findall(rf'blood pkg add \S+?/simpulse@v({VERSION})', text) if other != version]
     if f'You need Blood {toolchain}.' not in pages[README]:
         problems.append(f'{README}: no sentence "You need Blood {toolchain}.", the version that workspace.blood pins')
-    if f'git tag v{version} && git push origin v{version}' not in pages[MAINTAINING]:
-        problems.append(f'{MAINTAINING}: no command `git tag v{version} && git push origin v{version}`')
+    tags = re.findall(rf'git tag v({VERSION}) && git push origin v({VERSION})', pages[MAINTAINING])
+    others = [f'v{a} and v{b}' for a, b in tags if (a, b) != (version, version)]
+    if (version, version) not in tags:
+        problems.append(f'{MAINTAINING}: no command `git tag v{version} && git push origin v{version}`' + (f', but one for {", ".join(others)}' if others else ''))
+    elif others:
+        problems.append(f'{MAINTAINING}: a tag command for {", ".join(others)} too, and package.blood has {version}')
     return problems
 
 
@@ -374,7 +381,7 @@ def main():
         problems += ending_problems(path.relative_to(ROOT), path.read_text())
     problems += starter_problems(STARTER, read(STARTER), read(f'{CODE}/main.blood'))
     problems += install_problems(README, read(README), blood)
-    version = re.search(r'^\s*version: "([\d.]+)"', read('package.blood'), re.M)[1]
+    version = re.search(r'^\s*version: "([^"]+)"', read('package.blood'), re.M)[1]
     toolchain = re.search(r'toolchain: "([\d.]+)"', read('workspace.blood'))[1]
     problems += version_problems(version, toolchain, {page: read(page) for page in [*VERSIONED, MAINTAINING]})
     if problems:

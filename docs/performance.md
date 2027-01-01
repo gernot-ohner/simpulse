@@ -233,7 +233,9 @@ their types say `closes_quietly`. For 1,000,000 customers of the example, median
 
 The README gives 126 to 128 ms, the fastest and the slowest of the nine runs in the third row: a release build on an
 Apple M1 Pro. SimPy 4.1.2 took 5,547 ms for the same model on the same inputs (`spike/simpy/gg1.py`, 30 December
-2026), with identical results. Most of the memory is for the inputs and the waiting times. This is one model on one
+2026), with identical results. `gg1.py` calls `env.step()` from a loop of its own to count the events;
+driven by SimPy's own `env.run()` (`spike/simpy/gg1_run.py`), the same model took 5,868 ms where `gg1.py` took
+5,988 ms (medians of five in one session, 31 December 2026), so that loop costs SimPy about 2 percent. Most of the memory is for the inputs and the waiting times. This is one model on one
 machine; [section 3.3 of the spec](spec.md#33-kernel-in-two-layers) has the details.
 
 An end is one more event and one more record for each customer. The rest of the loss was in the kernel, and
@@ -271,8 +273,8 @@ Native programs did not get slower.
 
 **Time.** The work is the same. With `--lto full` the engine from before takes 306 ms and the one after it
 311. So the loss came from the limits of the default, thin LTO (see "What the compiler puts inline"): the new
-code went over them, and small functions on the way of every event became calls. The lab's build script now has
-`--opt 2 --lto full`. For the engine of today:
+code went over them, and small functions on the way of every event became calls. The lab has been built with
+`--opt 2 --lto full` since then; its build script is in the page's repository. For the engine of today:
 
 | flags | bytes | 3 servers | 64 servers |
 |---|---|---|---|

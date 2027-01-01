@@ -50,7 +50,7 @@ The package is a library with no `entry:` field and no `@export` functions, so `
 
 ## The page and the paper
 
-The library's home page and the live queue lab at <https://simpulse.ohner.dev> are not in this repository, and neither is the paper about the library. They were here until the first release and can be found in the history before the tag `v0.1.0`. They left so that `blood pkg add`, which copies the whole tree at the tag, gives people the library and what checks it, and so that work on the page does not meet work on the library in the same files. The lab's model is a package that depends on simpulse as any other does.
+The library's home page and the live queue lab at <https://simpulse.ohner.dev> are not in this repository, and neither is the paper about the library. They were here until the first release and can be found in the history before the tag `v0.1.0`. They left so that `blood pkg add`, which copies the whole tree at the tag, gives people the library and what checks it, and so that work on the page does not meet work on the library in the same files. The lab's model is a package that depends on simpulse as any other does. Since it left, nothing in this repository builds the library for WebAssembly: the page's repository does, and its tests run the engine. [spike/README.md](../spike/README.md) has what the build needs.
 
 ## Releasing
 
@@ -58,10 +58,10 @@ A release is a tag: Blood has no central registry, and `blood pkg add` reads the
 
 The order matters: the tag must point at a tree that already describes itself as released, because that tree is what `blood pkg add` gives people.
 
-1. Make the release commit. Set `version` in `package.blood`. Write the new version in the install command of the README, in the sentence "simpulse is at version ..." of the README, [SECURITY.md](../SECURITY.md), [porting-from-simpy.md](porting-from-simpy.md) and [simpy-to-simpulse.md](simpy-to-simpulse.md), and in the tag command of step 3 here. `ci/check_docs.py` fails when one of them disagrees with `package.blood`, or when the Blood version in a page is not the pin of `workspace.blood`. Merge to `main`.
+1. Make the release commit. Set `version` in `package.blood`. Write the new version in the install command of the README, in the sentence "simpulse is at version ..." of the README, [SECURITY.md](../SECURITY.md), [porting-from-simpy.md](porting-from-simpy.md) and [simpy-to-simpulse.md](simpy-to-simpulse.md), and in the tag command of step 3 here. `ci/check_docs.py` fails when one of them disagrees with `package.blood`, or when the README does not ask for the Blood version that `workspace.blood` pins; the Blood version in the other pages is changed by hand. Merge to `main`.
 2. Wait until CI is green on the commit that `main` now points to. After a merge that is the merge commit.
 3. Tag that commit of `main`, the one CI checked, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. Try the command of [Install](../README.md#install) in a new package, without your own access to GitHub: with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, so that Git has no credential helper, and with `BLOOD_PKG_CACHE` set to an empty directory. Then `blood check` and `blood run` with the README's first model. This was done on 31 December 2026 against the release commit of 0.1.0, on Blood 0.0.29, and the program printed what the README shows.
+4. Try the command of [Install](../README.md#install) in a new package, without your own access to GitHub: with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0`, so that Git has no credential helper, and with `BLOOD_PKG_CACHE` set to an empty directory. Then `blood check` and `blood run` with the README's first model. This was done on 31 December 2026 for 0.1.0, on Blood 0.0.29, against the commit that was then tagged, and the program printed what the README shows.
 5. Write the new version into the page's install command, in the page's repository, and republish the page.
 
 Private vulnerability reporting must stay on in the repository's settings, because [SECURITY.md](../SECURITY.md) points to it.
