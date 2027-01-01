@@ -7,7 +7,7 @@ const QUEUE_ROWS = 4;
 const PLACE = HEIGHT / QUEUE_ROWS; // the side of one customer's place
 const CUSTOMER_SIZE = 12;
 
-const SERVER_ROWS = 3;
+const SERVER_ROWS = 4;
 const SERVER_PLACE = HEIGHT / SERVER_ROWS;
 const SERVER_SHARE = 0.78; // of the place, so that the servers do not touch
 const TABLE_SHARE = 0.4; // the customer on a server, as a share of the server

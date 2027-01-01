@@ -6,9 +6,9 @@
 <title>simpulse | Discrete-event simulation in Blood</title>
 <meta name="description" content="simpulse is a discrete-event simulation library written in Blood. Keep SimPy’s event order, run 40× faster, and try the WebAssembly queue lab in your browser.">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f9f9fc" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131322" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23e93359' stroke-width='6'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c14" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath d='M0 23h8V8h10v15h10V8h8' fill='none' stroke='%23c81d4e' stroke-width='6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="lab.css">
 <script>
 // A shared-run link or #lab opens on lab.html, which home.js decides. Until then the page is
@@ -23,107 +23,114 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
 <body>
 <p class="visually-hidden" id="announce" role="status"></p>
 
-<header class="first wrap">
-  <h1>Discrete-event simulation, 40×&nbsp;faster than SimPy.</h1>
-  <div class="bar">
-    <p class="brand"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</p>
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 36 32"><path d="M0 23h8V8h10v15h10V8h8" fill="none" stroke="currentColor" stroke-width="5"/></svg>simpulse</a>
     <nav aria-label="Primary">
+      <a href="./" aria-current="page">Overview</a>
       <a href="lab.html">Queue lab</a>
       <!-- part: links -->
       <a href="https://github.com/gernot-ohner/simpulse">GitHub</a>
       <!-- end of part -->
     </nav>
   </div>
-  <div class="overview">
-    <p class="what">simpulse is written in Blood. It keeps SimPy’s event order and all seven resource types, with random streams, statistics and parallel experiments built in.</p>
-    <div class="actions">
-      <a class="try" href="lab.html">Run the queue lab</a>
-      <a href="#port">Port a model</a>
-    </div>
-    <div class="release">
-      <!-- part: status -->
+</header>
+
+<main>
+  <section class="first wrap">
+    <h1>Discrete-event simulation, 40×&nbsp;faster than SimPy.</h1>
+    <div class="overview">
+      <p class="what">simpulse is written in Blood. It keeps SimPy’s event order and all seven resource types, with random streams, statistics and parallel experiments built in.</p>
+      <div class="actions">
+        <a class="try" href="lab.html">Run the queue lab</a>
+        <a class="secondary" href="#port">Port a model</a>
+      </div>
+      <div class="release">
+        <!-- part: status -->
       <p>Version 0.1.0 is out, open source under the MIT licence.</p>
-      <!-- end of part -->
+        <!-- end of part -->
+      </div>
     </div>
-  </div>
-  <figure class="replay hero-replay">
-    <div class="replay-head">
-      <p class="replay-title">480 customers, 3 servers vs 4 servers.</p>
-      <p class="replay-sub">Both runs share the same arrivals. Adding a fourth server cuts the average wait by 84%. Small squares are waiting customers; large squares are servers.</p>
-    </div>
-    <!-- Recorded engine output for the two runs. Tested against lane.js. -->
-    <div class="views">
-      <div class="view"><p class="with">With 3 servers</p><div class="lane" data-servers="3"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M208.25 9.75h4m-2 -2v4M208.25 29.25h4m-2 -2v4M208.25 48.75h4m-2 -2v4M208.25 68.25h4m-2 -2v4M188.75 9.75h4m-2 -2v4M188.75 29.25h4m-2 -2v4M188.75 48.75h4m-2 -2v4M188.75 68.25h4m-2 -2v4M169.25 9.75h4m-2 -2v4M169.25 29.25h4m-2 -2v4M169.25 48.75h4m-2 -2v4M169.25 68.25h4m-2 -2v4M149.75 9.75h4m-2 -2v4M149.75 29.25h4m-2 -2v4M149.75 48.75h4m-2 -2v4M149.75 68.25h4m-2 -2v4M130.25 9.75h4m-2 -2v4M130.25 29.25h4m-2 -2v4M130.25 48.75h4m-2 -2v4M130.25 68.25h4m-2 -2v4M110.75 9.75h4m-2 -2v4M110.75 29.25h4m-2 -2v4M110.75 48.75h4m-2 -2v4M110.75 68.25h4m-2 -2v4M91.25 9.75h4m-2 -2v4M91.25 29.25h4m-2 -2v4M91.25 48.75h4m-2 -2v4M91.25 68.25h4m-2 -2v4M71.75 9.75h4m-2 -2v4M71.75 29.25h4m-2 -2v4M71.75 48.75h4m-2 -2v4M71.75 68.25h4m-2 -2v4M52.25 9.75h4m-2 -2v4M52.25 29.25h4m-2 -2v4M52.25 48.75h4m-2 -2v4M52.25 68.25h4m-2 -2v4M32.75 9.75h4m-2 -2v4M32.75 29.25h4m-2 -2v4M32.75 48.75h4m-2 -2v4M32.75 68.25h4m-2 -2v4M13.25 9.75h4m-2 -2v4M13.25 29.25h4m-2 -2v4M13.25 48.75h4m-2 -2v4M13.25 68.25h4m-2 -2v4"></path><rect class="customer" x="204.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="204.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="204.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="184.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="184.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="165.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="165.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="145.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="145.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="126.25" y="3.75" width="12" height="12"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="60.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
-      <div class="view"><p class="with">With 4 servers</p><div class="lane" data-servers="4"><svg viewBox="0 0 260 78" aria-hidden="true"><path class="places" d="M182.25 9.75h4m-2 -2v4M182.25 29.25h4m-2 -2v4M182.25 48.75h4m-2 -2v4M182.25 68.25h4m-2 -2v4M162.75 9.75h4m-2 -2v4M162.75 29.25h4m-2 -2v4M162.75 48.75h4m-2 -2v4M162.75 68.25h4m-2 -2v4M143.25 9.75h4m-2 -2v4M143.25 29.25h4m-2 -2v4M143.25 48.75h4m-2 -2v4M143.25 68.25h4m-2 -2v4M123.75 9.75h4m-2 -2v4M123.75 29.25h4m-2 -2v4M123.75 48.75h4m-2 -2v4M123.75 68.25h4m-2 -2v4M104.25 9.75h4m-2 -2v4M104.25 29.25h4m-2 -2v4M104.25 48.75h4m-2 -2v4M104.25 68.25h4m-2 -2v4M84.75 9.75h4m-2 -2v4M84.75 29.25h4m-2 -2v4M84.75 48.75h4m-2 -2v4M84.75 68.25h4m-2 -2v4M65.25 9.75h4m-2 -2v4M65.25 29.25h4m-2 -2v4M65.25 48.75h4m-2 -2v4M65.25 68.25h4m-2 -2v4M45.75 9.75h4m-2 -2v4M45.75 29.25h4m-2 -2v4M45.75 48.75h4m-2 -2v4M45.75 68.25h4m-2 -2v4M26.25 9.75h4m-2 -2v4M26.25 29.25h4m-2 -2v4M26.25 48.75h4m-2 -2v4M26.25 68.25h4m-2 -2v4"></path><rect class="server running" x="210.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="8.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="28.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="34.94" width="8.11" height="8.11"></rect><rect class="server running" x="210.86" y="54.86" width="20.28" height="20.28"></rect><rect class="on-table" x="216.94" y="60.94" width="8.11" height="8.11"></rect><rect class="server running" x="236.86" y="2.86" width="20.28" height="20.28"></rect><rect class="on-table" x="242.94" y="8.94" width="8.11" height="8.11"></rect></svg></div><span class="dimension" style="--share: 0.155" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
-    </div>
-    <figcaption>
-      <dl class="given">
-        <div><dt>Mean arrival gap</dt><dd>1 h</dd></div>
-        <div><dt>Mean service time</dt><dd>2.5 h</dd></div>
-        <div><dt>Seed</dt><dd>897</dd></div>
-      </dl>
-      <div class="replay-control"><span id="replay-moment">Longest queue at 376 h</span><button type="button" id="play-replay" hidden>Play both</button></div>
-      <p id="replay-source">Recorded simpulse runs.</p>
-      <details class="seed-note">
-        <summary>How much does the seed matter?</summary>
-        <p>We ran the three-server queue 2,000 times with different seeds. The average wait fell below 1.5&nbsp;h in the lowest tenth of runs and rose above 5.3&nbsp;h in the highest tenth.</p>
-      </details>
-    </figcaption>
-  </figure>
-  <!-- part: install -->
+    <figure class="replay hero-replay" data-source="recorded">
+      <div class="replay-head">
+        <p class="replay-title"><span class="live-dot" aria-hidden="true"></span><span id="replay-status">Live in browser</span></p>
+      </div>
+      <!-- Recorded engine output for 2, 3 and 4 workers at 376 h. Tested against lane.js. -->
+      <div class="views">
+        <div class="view"><p class="with">2 workers</p><div class="lane" data-servers="2"><svg viewBox="0 0 200 78" aria-hidden="true"><path class="places" d="M154.75 9.75h4m-2 -2v4M154.75 29.25h4m-2 -2v4M154.75 48.75h4m-2 -2v4M154.75 68.25h4m-2 -2v4M135.25 9.75h4m-2 -2v4M135.25 29.25h4m-2 -2v4M135.25 48.75h4m-2 -2v4M135.25 68.25h4m-2 -2v4M115.75 9.75h4m-2 -2v4M115.75 29.25h4m-2 -2v4M115.75 48.75h4m-2 -2v4M115.75 68.25h4m-2 -2v4M96.25 9.75h4m-2 -2v4M96.25 29.25h4m-2 -2v4M96.25 48.75h4m-2 -2v4M96.25 68.25h4m-2 -2v4M76.75 9.75h4m-2 -2v4M76.75 29.25h4m-2 -2v4M76.75 48.75h4m-2 -2v4M76.75 68.25h4m-2 -2v4M57.25 9.75h4m-2 -2v4M57.25 29.25h4m-2 -2v4M57.25 48.75h4m-2 -2v4M57.25 68.25h4m-2 -2v4M37.75 9.75h4m-2 -2v4M37.75 29.25h4m-2 -2v4M37.75 48.75h4m-2 -2v4M37.75 68.25h4m-2 -2v4M18.25 9.75h4m-2 -2v4M18.25 29.25h4m-2 -2v4M18.25 48.75h4m-2 -2v4M18.25 68.25h4m-2 -2v4"></path><rect class="customer" x="150.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="150.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="150.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="150.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="131.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="131.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="131.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="131.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="111.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="111.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="111.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="111.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="92.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="92.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="92.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="92.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="72.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="72.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="72.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="72.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="53.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="53.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="53.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="53.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="33.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="33.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="33.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="33.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="14.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="14.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="14.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="14.25" y="62.25" width="12" height="12"></rect><rect class="server running" x="182.65" y="2.14" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="6.71" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="21.64" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="26.21" width="6.08" height="6.08"></rect></svg></div><span class="dimension" style="--share: 1" aria-hidden="true"></span><p class="wait">average wait <b>57.6&nbsp;h</b></p></div>
+        <div class="view"><p class="with">3 workers</p><div class="lane" data-servers="3"><svg viewBox="0 0 200 78" aria-hidden="true"><path class="places" d="M154.75 9.75h4m-2 -2v4M154.75 29.25h4m-2 -2v4M154.75 48.75h4m-2 -2v4M154.75 68.25h4m-2 -2v4M135.25 9.75h4m-2 -2v4M135.25 29.25h4m-2 -2v4M135.25 48.75h4m-2 -2v4M135.25 68.25h4m-2 -2v4M115.75 9.75h4m-2 -2v4M115.75 29.25h4m-2 -2v4M115.75 48.75h4m-2 -2v4M115.75 68.25h4m-2 -2v4M96.25 9.75h4m-2 -2v4M96.25 29.25h4m-2 -2v4M96.25 48.75h4m-2 -2v4M96.25 68.25h4m-2 -2v4M76.75 9.75h4m-2 -2v4M76.75 29.25h4m-2 -2v4M76.75 48.75h4m-2 -2v4M76.75 68.25h4m-2 -2v4M57.25 9.75h4m-2 -2v4M57.25 29.25h4m-2 -2v4M57.25 48.75h4m-2 -2v4M57.25 68.25h4m-2 -2v4M37.75 9.75h4m-2 -2v4M37.75 29.25h4m-2 -2v4M37.75 48.75h4m-2 -2v4M37.75 68.25h4m-2 -2v4M18.25 9.75h4m-2 -2v4M18.25 29.25h4m-2 -2v4M18.25 48.75h4m-2 -2v4M18.25 68.25h4m-2 -2v4"></path><rect class="customer" x="150.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="150.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="150.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="150.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="131.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="131.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="131.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="131.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="111.75" y="3.75" width="12" height="12"></rect><rect class="customer" x="111.75" y="23.25" width="12" height="12"></rect><rect class="customer" x="111.75" y="42.75" width="12" height="12"></rect><rect class="customer" x="111.75" y="62.25" width="12" height="12"></rect><rect class="customer" x="92.25" y="3.75" width="12" height="12"></rect><rect class="customer" x="92.25" y="23.25" width="12" height="12"></rect><rect class="customer" x="92.25" y="42.75" width="12" height="12"></rect><rect class="customer" x="92.25" y="62.25" width="12" height="12"></rect><rect class="customer" x="72.75" y="3.75" width="12" height="12"></rect><rect class="server running" x="182.65" y="2.14" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="6.71" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="21.64" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="26.21" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="41.14" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="45.71" width="6.08" height="6.08"></rect></svg></div><span class="dimension" style="--share: 0.058" aria-hidden="true"></span><p class="wait">average wait <b>3.34&nbsp;h</b></p></div>
+        <div class="view"><p class="with">4 workers</p><div class="lane" data-servers="4"><svg viewBox="0 0 200 78" aria-hidden="true"><path class="places" d="M154.75 9.75h4m-2 -2v4M154.75 29.25h4m-2 -2v4M154.75 48.75h4m-2 -2v4M154.75 68.25h4m-2 -2v4M135.25 9.75h4m-2 -2v4M135.25 29.25h4m-2 -2v4M135.25 48.75h4m-2 -2v4M135.25 68.25h4m-2 -2v4M115.75 9.75h4m-2 -2v4M115.75 29.25h4m-2 -2v4M115.75 48.75h4m-2 -2v4M115.75 68.25h4m-2 -2v4M96.25 9.75h4m-2 -2v4M96.25 29.25h4m-2 -2v4M96.25 48.75h4m-2 -2v4M96.25 68.25h4m-2 -2v4M76.75 9.75h4m-2 -2v4M76.75 29.25h4m-2 -2v4M76.75 48.75h4m-2 -2v4M76.75 68.25h4m-2 -2v4M57.25 9.75h4m-2 -2v4M57.25 29.25h4m-2 -2v4M57.25 48.75h4m-2 -2v4M57.25 68.25h4m-2 -2v4M37.75 9.75h4m-2 -2v4M37.75 29.25h4m-2 -2v4M37.75 48.75h4m-2 -2v4M37.75 68.25h4m-2 -2v4M18.25 9.75h4m-2 -2v4M18.25 29.25h4m-2 -2v4M18.25 48.75h4m-2 -2v4M18.25 68.25h4m-2 -2v4"></path><rect class="server running" x="182.65" y="2.14" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="6.71" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="21.64" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="26.21" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="41.14" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="45.71" width="6.08" height="6.08"></rect><rect class="server running" x="182.65" y="60.64" width="15.21" height="15.21"></rect><rect class="on-table" x="187.21" y="65.21" width="6.08" height="6.08"></rect></svg></div><span class="dimension" style="--share: 0.009" aria-hidden="true"></span><p class="wait">average wait <b>31.0&nbsp;min</b></p></div>
+      </div>
+      <figcaption class="replay-control">
+        <span id="replay-moment">Longest queue at 376 h</span>
+        <div class="replay-actions" id="replay-actions" hidden>
+          <div class="replay-speeds" role="group" aria-label="Playback speed">
+            <button type="button" data-speed="1" aria-pressed="true">1×</button>
+            <button type="button" data-speed="10" aria-pressed="false">10×</button>
+            <button type="button" data-speed="100" aria-pressed="false">100×</button>
+          </div>
+          <button type="button" id="play-replay">Play</button>
+        </div>
+      </figcaption>
+    </figure>
+    <!-- part: install -->
     <section id="install" aria-labelledby="install-heading" tabindex="-1">
       <h2 id="install-heading">Install</h2>
       <div class="command"><code id="command">blood pkg add <span>github:gernot-ohner/simpulse@v0.1.0</span> --caps Scheduler</code><button type="button" class="needs-script" id="copy-command">Copy</button></div>
-      <p>simpulse needs Blood 0.0.29. Scheduler lets experiments run on worker tasks.</p>
+      <p>Needs Blood 0.0.29.</p>
     </section>
-  <!-- end of part -->
-</header>
-
-<main class="wrap story">
-  <section class="evidence" aria-labelledby="fast-heading">
-    <div>
-      <h2 id="fast-heading">A million customers in 0.13&nbsp;s.</h2>
-      <p>Both libraries ran the same single-server queue and gave identical results. The simpulse event loop was over 40×&nbsp;faster.</p>
-      <dl class="race">
-        <div><dt>simpulse</dt><dd>0.13&nbsp;s</dd></div>
-        <div><dt>SimPy</dt><dd>5.5&nbsp;s</dd></div>
-      </dl>
-    </div>
-    <div>
-      <h2>Same events, same order.</h2>
-      <p>We ran 5,000 random models in simpulse and SimPy 4.1.2 and compared the logs event by event. The logs showed <strong>0 differences</strong>.</p>
-      <p>124 recorded SimPy programs pin down edge cases like tie-breaking at equal timestamps. All seven SimPy tutorial ports print the exact same output as their Python originals.</p>
-    </div>
+    <!-- end of part -->
   </section>
 
-  <section id="port" tabindex="-1" aria-labelledby="port-heading">
-    <div>
-      <h2 id="port-heading">From SimPy to simpulse</h2>
-      <p>Turn each <code>yield</code> in your Python generator into a state in a Blood enum, carrying the local variables needed after that wait.</p>
-      <p>When an event fires, <code>step</code> receives the state and a <code>Wake</code>, schedules the next wait, and returns the next state. For a resource request, collect the granted <code>Unit</code> in that step.</p>
-      <p><strong>Compile-time resource safety comes built in.</strong> A granted <code>Unit</code> is a linear value, so Blood checks that every resource is released. Run models to completion or to a chosen time, and inspect model errors cleanly through <code>Model.finish</code>.</p>
-    </div>
-    <table class="mapping">
-      <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
-      <tbody>
-        <tr><td><code>env.now</code></td><td><code>sim.now()</code></td></tr>
-        <tr><td><code>yield env.timeout(d)</code></td><td><code>sim.hold(pid, d)</code></td></tr>
-        <tr><td><code>req = r.request()</code></td><td><code>sim.request(r, pid)</code></td></tr>
-        <tr><td><code>r.release(req)</code></td><td><code>sim.release(move unit)</code></td></tr>
-        <tr><td><code>proc.interrupt(cause)</code></td><td><code>sim.interrupt(target, 1.0)</code></td></tr>
-        <tr><td><code>len(r.queue)</code></td><td><code>sim.queue_len(r)</code></td></tr>
-        <tr><td><code>return 7</code></td><td><code>sim.end(pid, 7.0)</code></td></tr>
-        <tr><td><code>env.run(until=20)</code></td><td><code>m.run_until(20.0)</code></td></tr>
-        <tr><td><code>env.run()</code></td><td><code>m.run()</code></td></tr>
-      </tbody>
-    </table>
-  </section>
+  <div class="wrap story">
+    <section class="evidence" aria-labelledby="fast-heading">
+      <div>
+        <h2 id="fast-heading">A million customers in 0.13&nbsp;s.</h2>
+        <p>Same single-server queue, identical results, over 40×&nbsp;faster than SimPy.</p>
+        <dl class="race">
+          <div><dt>simpulse</dt><dd>0.13&nbsp;s</dd></div>
+          <div><dt>SimPy</dt><dd>5.5&nbsp;s</dd></div>
+        </dl>
+      </div>
+      <div>
+        <h2>Same events, same order.</h2>
+        <p>Tested event by event against SimPy across 5,000 random models with <strong>0 differences</strong>. All seven SimPy tutorial ports print the exact same output as their Python originals.</p>
+      </div>
+    </section>
 
-  <section id="docs" tabindex="-1" aria-labelledby="docs-heading">
-    <div>
-      <h2 id="docs-heading">Documentation</h2>
-      <p>Build models with all seven of SimPy’s resource types, interrupts and conditions. Run replications in parallel and get confidence intervals for each measure.</p>
-      <!-- part: guides -->
+    <section id="port" tabindex="-1" aria-labelledby="port-heading">
+      <div>
+        <h2 id="port-heading">From SimPy to simpulse</h2>
+        <p>Processes, resources, interrupts and conditions map straight across from SimPy, plus the simulation tooling SimPy leaves you to build yourself:</p>
+        <ul class="advantages">
+          <li><strong>No leaked resources.</strong> Forgotten releases are caught at compile time, and uncollected grants fail loudly instead of vanishing silently.</li>
+          <li><strong>Independent random streams.</strong> Dedicated streams per source and replication, common random numbers for paired comparisons, and eleven built-in distributions.</li>
+          <li><strong>Statistics and confidence intervals.</strong> Warm-up trimming, time-weighted averages, paired comparisons and confidence intervals out of the box.</li>
+          <li><strong>Deterministic parallel runs.</strong> Run replications across multiple cores with bit-for-bit identical results regardless of worker count.</li>
+          <li><strong>Runs in the browser.</strong> Compiles straight to WebAssembly. The live queue lab on this site runs the real library in your browser.</li>
+        </ul>
+      </div>
+      <table class="mapping">
+        <thead><tr><th scope="col">SimPy</th><th scope="col">simpulse</th></tr></thead>
+        <tbody>
+          <tr><td><code>env.now</code></td><td><code>sim.now()</code></td></tr>
+          <tr><td><code>yield env.timeout(d)</code></td><td><code>sim.hold(pid, d)</code></td></tr>
+          <tr><td><code>req = r.request()</code></td><td><code>sim.request(r, pid)</code></td></tr>
+          <tr><td><code>r.release(req)</code></td><td><code>sim.release(move unit)</code></td></tr>
+          <tr><td><code>proc.interrupt(cause)</code></td><td><code>sim.interrupt(target, 1.0)</code></td></tr>
+          <tr><td><code>len(r.queue)</code></td><td><code>sim.queue_len(r)</code></td></tr>
+          <tr><td><code>return 7</code></td><td><code>sim.end(pid, 7.0)</code></td></tr>
+          <tr><td><code>env.run(until=20)</code></td><td><code>m.run_until(20.0)</code></td></tr>
+          <tr><td><code>env.run()</code></td><td><code>m.run()</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="docs" tabindex="-1" aria-labelledby="docs-heading">
+      <div>
+        <h2 id="docs-heading">Documentation</h2>
+        <p>All seven SimPy resource types, random-number streams, statistics and parallel experiments come in one package.</p>
+        <!-- part: guides -->
       <ul class="guides">
         <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/simpy-to-simpulse.md">SimPy-to-simpulse table</a></li>
         <li><a href="https://github.com/gernot-ohner/simpulse/blob/main/docs/porting-from-simpy.md">Porting guide</a></li>
@@ -132,27 +139,24 @@ if (location.search || location.hash === '#lab' || location.hash === '#about-hea
         <li><a href="https://github.com/gernot-ohner/simpulse/tree/main/examples">Examples</a></li>
         <li><a href="https://github.com/gernot-ohner/simpulse/tree/main/differential">Differential tests</a></li>
       </ul>
-      <!-- end of part -->
-      <p>Once you’ve added simpulse, list every API signature with <code class="lookup">blood map --sig 'simpulse.*'</code></p>
-      <p><a href="lab.html">Open the live queue lab</a></p>
-    </div>
-    <div class="notes">
-      <details>
-        <summary>Resources, interrupts and conditions</summary>
-        <p>Use <code>Resource</code>, <code>PriorityResource</code> or <code>PreemptiveResource</code> for limited capacity, <code>Container</code> for quantities, and <code>Store</code>, <code>FilterStore</code> or <code>PriorityStore</code> for individual items.</p>
-        <p>Processes can interrupt each other, combine waits with <code>any_of</code> or <code>all_of</code>, and end waits early with <code>sim.cancel</code> or <code>sim.leave</code>.</p>
-      </details>
-      <details>
-        <summary>Random streams and statistics</summary>
-        <p>Give arrivals and service times separate random-number streams, with a dedicated substream per replication. Choose from eleven distributions and record observations for counts, sample means or time-weighted means.</p>
-      </details>
-      <details>
-        <summary>Experiments and confidence intervals</summary>
-        <p>The experiment runner repeats your model across worker tasks and computes a confidence interval for each measure. Results are identical bit for bit across worker counts.</p>
-        <p>To cross-check a ported model against SimPy event for event, feed both runs the same recorded random draws and compare their traces.</p>
-      </details>
-    </div>
-  </section>
+        <!-- end of part -->
+      </div>
+      <div class="notes">
+        <details>
+          <summary>Resources, interrupts and conditions</summary>
+          <p>Queues, priority and preemptive resources, containers, stores, process interrupts and combined wait conditions: all seven SimPy resource types (<code>Resource</code>, <code>PriorityResource</code>, <code>PreemptiveResource</code>, <code>Container</code>, <code>Store</code>, <code>FilterStore</code>, <code>PriorityStore</code>) plus <code>any_of</code> and <code>all_of</code>.</p>
+        </details>
+        <details>
+          <summary>Random streams and statistics</summary>
+          <p>Independent random-number streams per replication, eleven distributions, and collectors for counts, sample means and time-weighted means.</p>
+        </details>
+        <details>
+          <summary>Experiments and confidence intervals</summary>
+          <p>Run replications in parallel and get confidence intervals for each measure, with bit-for-bit identical results for any number of workers.</p>
+        </details>
+      </div>
+    </section>
+  </div>
 </main>
 
 <footer class="wrap">simpulse <a href="lab.html">Queue lab</a></footer>

@@ -257,7 +257,7 @@ export function referenceLabelY(lineY, labelLeft, points) {
 /** A group whose marks are cut off at the edges of the plot. */
 function clipped({ svg, left, right, top, bottom }, id) {
   const clip = svgElement('clipPath', { id });
-  clip.append(svgElement('rect', { x: left, y: top - 2, width: right - left, height: bottom - top + 4 }));
+  clip.append(svgElement('rect', { x: left, y: top - 2, width: Math.max(0, right - left), height: bottom - top + 4 }));
   const group = svgElement('g', { 'clip-path': `url(#${id})` });
   svg.append(clip, group);
   return group;
