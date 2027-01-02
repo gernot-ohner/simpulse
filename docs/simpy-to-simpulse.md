@@ -1,6 +1,6 @@
 # From SimPy to simpulse
 
-A lookup for people and coding agents who know SimPy: for each part of SimPy 4.1.2 that a model touches, the simpulse call that does the same, or "no counterpart" and what to do instead. simpulse is at version 0.1.0 and needs Blood 0.0.30.
+A lookup for people and coding agents who know SimPy: for each part of SimPy 4.1.2 that a model touches, the simpulse call that does the same, or "no counterpart" and what to do instead. simpulse is at version 0.2.0 and needs Blood 0.0.30.
 
 The code in the simpulse column is compiled and tested: [docs/code/](code/) has every piece of it, word for word, and CI fails when a name on this page is not in the library. For the reasons behind the differences see [section 6 of the M3 design](m3-design.md#6-gaps); for whole models see [porting-from-simpy.md](porting-from-simpy.md) and [examples/](../examples/).
 

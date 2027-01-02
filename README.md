@@ -1,6 +1,6 @@
 # simpulse
 
-simpulse is a discrete-event simulation library for the Blood language: processes that wait for time, for each other and for limited resources, on a simulated clock. Use it to simulate machine shops, factories, queues, networks or anything else in which things arrive, wait, take time and leave. It has the resource types, events and interrupts of SimPy, with SimPy's order of events, and adds random-number streams, replications and confidence intervals. Blood is pre-alpha and simpulse is at version 0.1.0, so names can still change.
+simpulse is a discrete-event simulation library for the Blood language: processes that wait for time, for each other and for limited resources, on a simulated clock. Use it to simulate machine shops, factories, queues, networks or anything else in which things arrive, wait, take time and leave. It has the resource types, events and interrupts of SimPy, with SimPy's order of events, and adds random-number streams, replications and confidence intervals. Blood is pre-alpha and simpulse is at version 0.2.0, so names can still change.
 
 ## Install
 
@@ -9,12 +9,10 @@ You need Blood 0.0.30. Blood has no central registry: a package is added straigh
 ```sh
 blood new shop
 cd shop
-blood pkg add github:gernot-ohner/simpulse@v0.1.0 --caps Scheduler
+blood pkg add github:gernot-ohner/simpulse@v0.2.0 --caps Scheduler
 ```
 
 The last command adds simpulse to `deps` in `package.blood` and pins it in `package.lock`. `--caps Scheduler` allows the library to run replications on worker tasks; without it `blood check` refuses the library.
-
-These pages describe `main`, which is ahead of version 0.1.0: `Model.run_until_ended`, `Model.run_until_fired`, `Sim.set_series_value`, `Sim.stock`, `Sim.capacity`, `Sim.store_capacity` and `Sim.container_capacity` come with the next version. To use them now, replace `@v0.1.0` with `--branch main`.
 
 ## A first model
 
