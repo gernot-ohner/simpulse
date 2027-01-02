@@ -2,7 +2,7 @@
 
 For readers who know SimPy and no Blood. Everything here comes from porting the seven examples of the SimPy 4.1.2 documentation to simpulse; the ports are in `examples/`. Each prints the same lines as its original, for the published seed and for 200 more. (Event Latency draws nothing; there it is 200 horizons.) The rows of the table on random numbers, results and replications come from `examples/mmc`, which is not a port. What was not tried is not described, or is marked as such.
 
-simpulse is at version 0.1.0 and Blood is pre-alpha (0.0.30). Names can change.
+simpulse is at version 0.2.0 and Blood is pre-alpha (0.0.30). Names can change.
 
 ## The shift
 

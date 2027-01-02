@@ -26,7 +26,7 @@ The event-scheduling core (milestone M1), the process layer and `Resource` (M2),
   - A model error is never compared: the run on the simpulse side ends with it.
   - The 124 cases are run in SimPy only. The unit tests that repeat them were written by hand and name their case.
 - Model checking of protocols, the rest of M5, is not built.
-- Since version 0.1.0, on `main` and in no release yet: a run that stops when a process has ended or a signal has been fired (`Model.run_until_ended`, `Model.run_until_fired`); numbers that all processes can change (`Sim.set_series_value`); items that are in a store before the run (`Sim.stock`); `Sim.capacity`, `Sim.store_capacity` and `Sim.container_capacity`. The files of the library are in `src/`.
+- Version 0.2.0 added a run that stops when a process has ended or a signal has been fired (`Model.run_until_ended`, `Model.run_until_fired`); numbers that all processes can change (`Sim.set_series_value`); items that are in a store before the run (`Sim.stock`); `Sim.capacity`, `Sim.store_capacity` and `Sim.container_capacity`. The files of the library are in `src/`.
 - The simulated queues of M4 and M5 are compared with queueing theory (Erlang C) at a confidence level of 0.999999, and a coverage test counts how often a 95 percent interval holds the true mean. `verification/stats/faults.py` plants mistakes in the statistics and the experiments and requires a test to notice each one.
 
 ## Milestones
